@@ -6,7 +6,8 @@ export default defineConfig({
     environment: "node",
     testTimeout: 60000,
     hookTimeout: 60000,
-    pool: "forks",
-    poolOptions: { forks: { singleFork: true } },
+    // Vitest 4: sequential execution in a single worker pool
+    fileParallelism: false,
+    maxWorkers: 1,
   },
 });

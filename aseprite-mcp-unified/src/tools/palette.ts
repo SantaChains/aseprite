@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { rampColors, hexToRgba } from "../core/color.js";
-import { luaColor } from "../core/security.js";
-import { bodyResult, json, type ToolDef } from "./registry.js";
+import { PALETTE_PRESETS } from "../core/palettes.js";
+import { luaColor, luaEscape } from "../core/security.js";
+import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
@@ -69,6 +70,178 @@ ok_result({ size = ${ramp.length} })
 `;
       const r = await bodyResult(ctx, body, { mutating: true });
       return r.isError ? r : json({ ramp, appliedTo: args.file });
+    },
+  },
+  {
+    name: "list_palette_presets",
+    description: "List the built-in retro palette presets with their colors (pico8, sweetie16, endesga32, gameboy, c64, dawnbringer16/32, ...).",
+    schema: {},
+    handler: async () => json(PALETTE_PRESETS),
+  },
+  {
+    name: "apply_palette_preset",
+    description:
+      "Set the sprite palette to a built-in preset. Only the palette changes; " +
+      "existing pixels keep their colors — run quantize_palette afterwards to snap them.",
+    schema: { file: fileArg, preset: z.string().describe("Preset name from list_palette_presets") },
+    handler: async (args, ctx) => {
+      const colors = PALETTE_PRESETS[args.preset.toLowerCase()];
+      if (!colors) {
+        return fail(`Unknown preset '${args.preset}'`, [`Available: ${Object.keys(PALETTE_PRESETS).join(", ")}`]);
+      }
+      const file = spritePath(args.file);
+      const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
+      const body = `
+${luaOpen(file)}
+local p = get_palette(spr)
+p:resize(${colors.length})
+${sets}
+spr:setPalette(p)
+save(spr)
+ok_result({ preset = "${luaEscape(args.preset.toLowerCase())}", size = ${colors.length} })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "quantize_palette",
+    description:
+      "Snap every opaque pixel to the nearest palette color (squared RGB distance). " +
+      "Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
+    schema: {
+      file: fileArg,
+      layer: z.string().optional().describe("Layer to quantize (default: all image layers)"),
+      start_frame: z.number().int().min(1).default(1),
+      end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+local pal = get_palette(spr)
+local colors = {}
+for i = 0, #pal - 1 do
+  local c = pal:getColor(i)
+  colors[#colors + 1] = { c.red, c.green, c.blue }
+end
+local function nearest(r, g, b)
+  local best, bestD = 0, math.huge
+  for i, c in ipairs(colors) do
+    local dr, dg, db = r - c[1], g - c[2], b - c[3]
+    local d = dr * dr + dg * dg + db * db
+    if d < bestD then best, bestD = i - 1, d end
+  end
+  return best
+end
+local from = ${args.start_frame}
+local to = ${args.end_frame ?? "#spr.frames"}
+if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
+local layers = {}
+${args.layer ? `local l = find_layer(spr, "${luaEscape(args.layer)}")
+if not l then error("Layer not found: ${luaEscape(args.layer)}") end
+layers[1] = l` : `for _, l in ipairs(spr.layers) do
+  if l.isImage then layers[#layers + 1] = l end
+end`}
+local count = 0
+app.transaction(function()
+  for _, layer in ipairs(layers) do
+    for fi = from, to do
+      local cel = layer:cel(spr.frames[fi])
+      if cel then
+        local img, commit = cel_img(cel)
+        local cache = {}
+        for y = 0, img.height - 1 do
+          for x = 0, img.width - 1 do
+            local v = img:getPixel(x, y)
+            local r, g, b, a = pixel_rgba(spr, v)
+            if r then
+              local idx = nearest(r, g, b)
+              local c = pal:getColor(idx)
+              local nv = pixel_value(spr, Color{ r = c.red, g = c.green, b = c.blue, a = a }, cache)
+              if nv ~= v then img:putPixel(x, y, nv); count = count + 1 end
+            end
+          end
+        end
+        commit()
+      end
+    end
+  end
+end)
+save(spr)
+ok_result({ changed = count, layers = #layers, frames = to - from + 1 })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "remap_colors",
+    description:
+      "Replace specific colors in a layer across a frame range with explicit from -> to mappings.",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      mappings: z.array(z.object({ from: z.string(), to: z.string() })).min(1),
+      start_frame: z.number().int().min(1).default(1),
+      end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const pairs = (args.mappings as { from: string; to: string }[])
+        .map((m) => `{ ${luaColor(m.from)}, ${luaColor(m.to)} }`)
+        .join(", ");
+      const body = `
+${luaOpen(file)}
+local layer = find_layer(spr, "${luaEscape(args.layer)}")
+if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
+local map = { ${pairs} }
+local from = ${args.start_frame}
+local to = ${args.end_frame ?? "#spr.frames"}
+if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
+local count = 0
+app.transaction(function()
+  for fi = from, to do
+    local cel = layer:cel(spr.frames[fi])
+    if cel then
+      local img, commit = cel_img(cel)
+      local cache = {}
+      for y = 0, img.height - 1 do
+        for x = 0, img.width - 1 do
+          local v = img:getPixel(x, y)
+          local r, g, b, a = pixel_rgba(spr, v)
+          if r then
+            for _, m in ipairs(map) do
+              if r == m[1].red and g == m[1].green and b == m[1].blue then
+                local nv = pixel_value(spr, Color{ r = m[2].red, g = m[2].green, b = m[2].blue, a = a }, cache)
+                if nv ~= v then img:putPixel(x, y, nv); count = count + 1 end
+                break
+              end
+            end
+          end
+        end
+      end
+      commit()
+    end
+  end
+end)
+save(spr)
+ok_result({ changed = count, mappings = ${args.mappings.length} })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "set_color_mode",
+    description: "Convert the sprite's color mode: 'rgb', 'grayscale', or 'indexed'.",
+    schema: { file: fileArg, mode: z.enum(["rgb", "grayscale", "indexed"]) },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+app.command.ChangePixelFormat { format = "${args.mode}" }
+save(spr)
+ok_result({ mode = "${args.mode}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
 ];

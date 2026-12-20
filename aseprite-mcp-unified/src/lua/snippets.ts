@@ -121,7 +121,85 @@ local function get_palette(spr)
 end
 `;
 
-export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS;
+// Color entry points, absorbed from sloplink handlers.lua so every pixel write
+// is color-mode correct: short/long hex parsing with a bounded cache, nearest
+// palette index (never the transparent index), and Color -> pixel-value
+// conversion per sprite color mode (RGB / GRAY / INDEXED).
+export const COLOR_HELPERS = `
+local pc = app.pixelColor
+local colorCache, cachedColors = {}, 0
+local function parse_color(s)
+  local c = colorCache[s]
+  if c then return c end
+  if cachedColors >= 4096 then colorCache, cachedColors = {}, 0 end
+  local h = tostring(s):gsub("^#", "")
+  if #h == 3 or #h == 4 then h = h:gsub(".", "%0%0") end
+  if not (#h == 6 or #h == 8) or h:find("[^%x]") then
+    error("Invalid color: " .. tostring(s))
+  end
+  c = Color{
+    r = tonumber(h:sub(1, 2), 16),
+    g = tonumber(h:sub(3, 4), 16),
+    b = tonumber(h:sub(5, 6), 16),
+    a = (#h == 8) and tonumber(h:sub(7, 8), 16) or 255,
+  }
+  colorCache[s] = c
+  cachedColors = cachedColors + 1
+  return c
+end
+-- Nearest palette entry by squared RGB distance, skipping the transparent index.
+local function palette_index(spr, c)
+  local pal, skip = get_palette(spr), spr.transparentColor
+  local best, bestD = nil, math.huge
+  for i = 0, #pal - 1 do
+    if i ~= skip then
+      local p = pal:getColor(i)
+      local dr, dg, db = p.red - c.red, p.green - c.green, p.blue - c.blue
+      local d = dr * dr + dg * dg + db * db
+      if d < bestD then best, bestD = i, d end
+      if d == 0 then break end
+    end
+  end
+  return best or skip
+end
+local function pixel_value(spr, c, cache)
+  local mode = spr.colorMode
+  if mode == ColorMode.INDEXED then
+    if c.alpha == 0 then return spr.transparentColor end
+    local v = cache and cache[c]
+    if not v then
+      v = palette_index(spr, c)
+      if cache then cache[c] = v end
+    end
+    return v
+  elseif mode == ColorMode.GRAY then
+    return pc.graya(c.gray, c.alpha)
+  else
+    return pc.rgba(c.red, c.green, c.blue, c.alpha)
+  end
+end
+-- Decode any pixel value to r,g,b,a for the sprite's mode; returns nil for
+-- fully transparent pixels. Needed because rgbaR/rgbaA only decode RGB values.
+local function pixel_rgba(spr, v)
+  local mode = spr.colorMode
+  if mode == ColorMode.INDEXED then
+    if v == spr.transparentColor then return nil end
+    local c = get_palette(spr):getColor(v)
+    return c.red, c.green, c.blue, 255
+  elseif mode == ColorMode.GRAY then
+    local a = pc.grayaA(v)
+    if a == 0 then return nil end
+    local g = pc.grayaV(v)
+    return g, g, g, a
+  else
+    local a = pc.rgbaA(v)
+    if a == 0 then return nil end
+    return pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), a
+  end
+end
+`;
+
+export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS;
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.

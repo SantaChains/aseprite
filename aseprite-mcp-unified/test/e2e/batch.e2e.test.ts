@@ -92,6 +92,50 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(ramp[2]).toBe("#b13e53");
       });
 
+      it("lists presets and applies one", async () => {
+        const list = parseText(await call(mode, "list_palette_presets", {}));
+        expect(Object.keys(list)).toContain("sweetie16");
+        const r = await call(mode, "apply_palette_preset", { file: file(), preset: "sweetie16" });
+        expect(r.isError).toBeFalsy();
+        const pal = parseText(await call(mode, "get_palette", { file: file() }));
+        expect(pal.size).toBe(16);
+        expect(pal.palette[0]).toBe("#1a1c2cff");
+        const bad = await call(mode, "apply_palette_preset", { file: file(), preset: "nope" });
+        expect(bad.isError).toBe(true);
+      });
+
+      it("quantizes off-palette pixels to the palette", async () => {
+        await call(mode, "pixel_map", { file: file(), palette: { k: "#123456" }, rows: ["k"], x: 14, y: 0 });
+        const q = await call(mode, "quantize_palette", { file: file(), start_frame: 1 });
+        expect(q.isError).toBeFalsy();
+        expect(parseText(q).changed).toBeGreaterThanOrEqual(1);
+        const read = parseText(await call(mode, "read_pixels", { file: file(), x: 14, y: 0, width: 1, height: 1 }));
+        expect(Object.values(read.palette)).not.toContain("#123456ff");
+      });
+
+      it("remaps colors on a layer", async () => {
+        await call(mode, "pixel_map", { file: file(), layer: "lines", palette: { k: "#ff0000" }, rows: ["k"], x: 10, y: 0 });
+        const r = await call(mode, "remap_colors", {
+          file: file(), layer: "lines",
+          mappings: [{ from: "#ff0000", to: "#0000ff" }],
+          start_frame: 1,
+        });
+        expect(r.isError).toBeFalsy();
+        expect(parseText(r).changed).toBe(1);
+        const read = parseText(await call(mode, "read_pixels", { file: file(), layer: "lines", x: 10, y: 0, width: 1, height: 1 }));
+        expect(Object.values(read.palette)).toContain("#0000ffff");
+      });
+
+      it("converts color mode to indexed and back", async () => {
+        // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
+        const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
+        expect(r.isError).toBeFalsy();
+        expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("2");
+        const back = await call(mode, "set_color_mode", { file: file(), mode: "rgb" });
+        expect(back.isError).toBeFalsy();
+        expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("0");
+      });
+
       it("adds frames and sets duration", async () => {
         await call(mode, "add_frame", { file: file() });
         const d = await call(mode, "set_frame_duration", { file: file(), duration: 100, all: true });
