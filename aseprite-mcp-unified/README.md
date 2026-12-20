@@ -27,7 +27,9 @@ npm start                                         # stdio MCP 服务器
 3. 打开 sprite，运行 File > MCP Unified Bridge...，粘贴令牌，Connect
 4. 服务器启动时自动监听（默认 127.0.0.1:9123）；编辑器连上后 `tools/list` 自动追加 `history / select / changes / backups` 并切换到 live 后端，断开则回落 batch
 
-扩展窗口另有 "Allow arbitrary Lua code" 开关，是 `run_lua` 的第二重 opt-in（第一重是服务端 `ASEPRITE_MCP_ALLOW_LUA=1`）。
+扩展窗口另有 "Allow arbitrary Lua" 开关，是 `run_lua` 的第二重 opt-in（第一重是服务端 `ASEPRITE_MCP_ALLOW_LUA=1`）。
+
+对话框布局是预算式设计：两条静态提示行固定窗口最小宽度，动态状态行限长（超宽省略号截断）且总长小于提示行，因此运行中改文本不会被窗口裁剪；勾选框等控件的说明文字拆到独立整行标签，避免双列布局挤压。
 
 MCP 客户端配置（Claude Desktop / Cursor / VS Code 等）：
 

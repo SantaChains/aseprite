@@ -37,9 +37,21 @@ local function trim(s)
   return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- Dynamic label text never resizes the window reliably (Dialog:modify does
+-- not re-layout), so the layout reserves width via the static hint rows in
+-- buildDialog and every dynamic status is clamped below that width.
+-- Budget: "Status: " (8) + 28 chars = 36 < the widest static hint row.
+local STATUS_MAX = 28
+
+local function clampStatus(s)
+  s = tostring(s or "")
+  if #s <= STATUS_MAX then return s end
+  return s:sub(1, STATUS_MAX - 1) .. "…"
+end
+
 local function setStatus(text)
-  statusText = text
-  if dlg then pcall(function() dlg:modify{ id = "status", text = text } end) end
+  statusText = clampStatus(text)
+  if dlg then pcall(function() dlg:modify{ id = "status", text = "Status: " .. statusText } end) end
 end
 
 local function send(sock, tbl)
@@ -249,7 +261,7 @@ OPS._changes = doChanges
 local function handleAuth(sock, msg, token)
   if msg.type == "challenge" then
     if msg.v ~= PROTOCOL then
-      setStatus("Protocol mismatch - update the extension or the server")
+      setStatus("Protocol mismatch - update")
       disconnect()
       return
     end
@@ -272,15 +284,14 @@ local function handleAuth(sock, msg, token)
     if S.equals(msg.mac, expected) then
       authed = true
       backupDir = type(msg.autosave) == "string" and msg.autosave or nil
-      setStatus("Connected")
-      if dlg then pcall(function() dlg:modify{ id = "hint", text = "Keep this window open to stay connected." } end) end
+      setStatus("Connected - keep open")
     else
-      setStatus("Server failed authentication - disconnected")
+      setStatus("Server auth failed")
       disconnect()
     end
 
   elseif msg.type == "denied" then
-    setStatus("Token rejected - check the token and press Connect")
+    setStatus("Token rejected")
     disconnect()
   end
 end
@@ -314,7 +325,7 @@ local function connect()
   disconnect()
   local token = trim(prefs.token)
   if #token < 16 then
-    setStatus("Paste the token first (run: aseprite-mcp-unified token)")
+    setStatus("Paste the token first")
     return
   end
   local port = math.floor(tonumber(prefs.port) or DEFAULT_PORT)
@@ -325,10 +336,10 @@ local function connect()
     if mt == WebSocketMessageType.OPEN then
       authed = false
       serverNonce, clientNonce = nil, nil
-      setStatus("Connected, waiting for challenge ...")
+      setStatus("Authenticating ...")
     elseif mt == WebSocketMessageType.CLOSE then
       authed = false
-      setStatus("Waiting for server on port " .. port .. " ...")
+      setStatus("Waiting for server on " .. port)
     elseif mt == WebSocketMessageType.ERROR then
       setStatus("Error: " .. tostring(err))
     elseif mt == WebSocketMessageType.TEXT then
@@ -350,7 +361,7 @@ local function connect()
     maxreconnectwait = 5,
   }
   ws = sock
-  setStatus("Connecting to port " .. port .. " ...")
+  setStatus("Connecting on port " .. port)
   sock:connect()
 end
 
@@ -393,6 +404,9 @@ local function showBackups()
 end
 
 local function buildDialog()
+  -- Layout contract: the two static hint rows fix the window's minimum width;
+  -- every dynamic status is clamped to STATUS_MAX so Dialog:modify can never
+  -- overflow it (modify does not reliably re-layout the window).
   dlg = Dialog{
     title = "MCP Unified Bridge",
     onclose = function()
@@ -400,28 +414,31 @@ local function buildDialog()
       dlg = nil
     end,
   }
-  dlg:label{ id = "status", label = "Status:", text = statusText }
-  dlg:label{ id = "hint", text = "Enter the token from: aseprite-mcp-unified token" }
+  dlg:label{ id = "status", text = "Status: " .. statusText }
+  dlg:label{ text = "Token from: aseprite-mcp-unified token" }
+  dlg:label{ text = "Keep this window open while connected." }
+  dlg:separator{ text = "Settings" }
   dlg:entry{
-    id = "token", label = "Token:", text = prefs.token or "",
+    id = "token", label = "Token", text = prefs.token or "",
     onchange = function() prefs.token = trim(dlg.data.token) end,
   }
   dlg:number{
-    id = "port", label = "Port:", text = tostring(prefs.port or DEFAULT_PORT), decimals = 0,
+    id = "port", label = "Port", text = tostring(prefs.port or DEFAULT_PORT), decimals = 0,
     onchange = function() prefs.port = math.floor(tonumber(dlg.data.port) or DEFAULT_PORT) end,
   }
   dlg:check{
-    id = "allowLua", text = "Allow arbitrary Lua code (run_lua)",
+    id = "allowLua", text = "Allow arbitrary Lua",
     selected = prefs.allowLua == true,
     onclick = function() prefs.allowLua = dlg.data.allowLua == true end,
   }
+  dlg:label{ text = "(needed only for the run_lua tool)" }
   dlg:separator{}
-  dlg:button{ text = "Connect", onclick = connect }
-  dlg:button{ text = "Backups...", onclick = showBackups }
+  dlg:button{ text = "Connect", focus = true, onclick = connect }
   dlg:button{ text = "Disconnect", onclick = function()
     disconnect()
     setStatus("Not connected")
   end }
+  dlg:button{ text = "Backups...", onclick = showBackups }
   dlg:button{ text = "Close", onclick = function() dlg:close() end }
   dlg:show{ wait = false }
 end
