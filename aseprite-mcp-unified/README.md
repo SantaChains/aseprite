@@ -8,7 +8,7 @@
 
 ## 状态
 
-M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（GUI 构建实测）。M3a 调色板域 5 工具（预设/量化/重映射/颜色模式，颜色入口函数自 handlers.lua 吸收进 Lua 单源）；M3b 质量域 4 工具（lint/边界/帧对比/颜色直方图，连通性分析在 TS core 可单测）；M3d 动画域 8 工具（内容锚定 tween 位置/透明度/缩放、正弦摆动、cel 定位、tag CRUD、帧复制，easing 曲线入单源）+ 帧插值；M3e 原生滤镜域 7 工具（描边/HSL/亮度对比度/反色/卷积/最优调色板提取，激活目标 + 选区作用域）；M3f slices 域 4 工具（CRUD + 9-patch/pivot/data + slice 区域像素读取）；M3g 导出域 2 工具（export_layer 引擎内单层渲染导出、export_tag 按 tag 导出帧序列/sheet）。M3 收尾批 16 工具：transform 域 4（翻转/旋转/平移环绕/层重排）、tilemap 域 5（tilemap 层/tileset 编辑/铺格/读取/信息，引擎绑定逐一核实）、scene 1（跨 sprite 层拷贝）、text 域 3（位图字体 TS 光栅化，font.json 引擎零依赖 + node:zlib PNG 解码）、drawing 域 3（Bayer 4x4 抖动渐变、draw_pixels 对称绘画）。共 72 工具。Godot/LDtk 导出等见路线图。
+M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（GUI 构建实测）。M3a 调色板域 5 工具（预设/量化/重映射/颜色模式，颜色入口函数自 handlers.lua 吸收进 Lua 单源）；M3b 质量域 4 工具（lint/边界/帧对比/颜色直方图，连通性分析在 TS core 可单测）；M3d 动画域 8 工具（内容锚定 tween 位置/透明度/缩放、正弦摆动、cel 定位、tag CRUD、帧复制，easing 曲线入单源）+ 帧插值；M3e 原生滤镜域 7 工具（描边/HSL/亮度对比度/反色/卷积/最优调色板提取，激活目标 + 选区作用域）；M3f slices 域 4 工具（CRUD + 9-patch/pivot/data + slice 区域像素读取）；M3g 导出域 2 工具（export_layer 引擎内单层渲染导出、export_tag 按 tag 导出帧序列/sheet）。M3 收尾批 16 工具：transform 域 4（翻转/旋转/平移环绕/层重排）、tilemap 域 5（tilemap 层/tileset 编辑/铺格/读取/信息，引擎绑定逐一核实）、scene 1（跨 sprite 层拷贝）、text 域 3（位图字体 TS 光栅化，font.json 引擎零依赖 + node:zlib PNG 解码）、drawing 域 3（Bayer 4x4 抖动渐变、draw_pixels 对称绘画）。billybasso 升级：export_bta——BTA v2 运行时二进制导出（magic/版本/段表/deflate RGBA/层元数据/帧层索引去重/tag/CRC32 尾，见 docs/../BTA-EXPORT-GUIDE.md §6 与 aseprite-docs/BTA-EXPORT-GUIDE.md §10），自研引擎资产管线的运行时格式。共 73 工具。Godot/LDtk 导出等见路线图。
 
 ## 快速开始
 

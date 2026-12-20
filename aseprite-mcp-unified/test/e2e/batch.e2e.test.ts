@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -470,6 +470,39 @@ maybe("batch e2e (real Aseprite)", () => {
         const info = parseText(await call(mode, "get_sprite_info", { file: dstF }));
         expect(info.layers.map((l: any) => l.name)).toContain("hero");
         expect(info.frames.length).toBe(2);
+      });
+
+      it("exports a BTA v2 runtime binary", async () => {
+        const f = join(dir, `${mode}-bta.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "add_layer", { file: f, name: "obj" });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ff0000" }, rows: ["kk"], x: 1, y: 1 });
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#0000ff" }, rows: ["kk"], x: 2, y: 2, frame: 2 });
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "set_tag", { file: f, name: "idle", from_frame: 1, to_frame: 3 });
+        await call(mode, "set_frame_duration", { file: f, duration: 120, all: true });
+
+        const out = join(dir, `${mode}.bta`);
+        const r = await call(mode, "export_bta", { file: f, output: out });
+        expect(r.isError).toBeFalsy();
+        const data = parseText(r);
+        expect(data.frames).toBe(3);
+        expect(data.layers).toBe(2);
+        expect(data.tags).toBe(1);
+        expect(data.unique_images).toBe(3); // bg cel + red 2x2 + blue 2x2 (frame 3 clones frame 2's cel)
+        expect(existsSync(out)).toBe(true);
+
+        const { parseBta } = await import("../../src/core/bta.js");
+        const bta = parseBta(readFileSync(out));
+        expect(bta.tags[0]).toMatchObject({ name: "idle", from: 1, to: 3 });
+        expect(bta.layers.map((l) => l.name)).toEqual(["Layer 1", "obj"]);
+        expect(bta.frames[0].durationMs).toBe(120);
+        // cels are canvas-normalized (8x8); the red cel pixels must survive the roundtrip
+        expect(bta.images.every((im) => im.width === 8 && im.height === 8)).toBe(true);
+        expect(bta.images.some((im) => im.rgba.includes(Buffer.from([255, 0, 0, 255])))).toBe(true);
+        // frame 3 clones frame 2's cel via add_frame -> same deduplicated image index
+        expect(bta.frames[2].imageIndex[0]).toBe(bta.frames[1].imageIndex[0]);
       });
 
       it("measures and draws text from a bitmap font", async () => {

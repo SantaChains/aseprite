@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
 import { luaEscape, resolveUserPath } from "../core/security.js";
 import { fail, json, text, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
+import { writeFileSync } from "node:fs";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 
@@ -159,6 +161,115 @@ error("Tag not found: ${luaEscape(args.tag)}")
       } catch (err) {
         return fail(`Tag export failed: ${(err as Error).message}`);
       }
+    },
+  },
+  {
+    name: "export_bta",
+    description:
+      "Export the sprite as BTA v2 (.bta): a versioned runtime binary (magic + section table + deflated RGBA " +
+      "images + layer metadata + per-frame layer image indices + tags + CRC32 trailer) for custom engines. " +
+      "Engine-facing successor of billybasso's Bean Tech Animation format - images are deduplicated across " +
+      "frames, empty cels carry NO_IMAGE, and every field is ABI-independent.",
+    schema: {
+      file: fileArg,
+      output: z.string().describe("Output path (.bta)"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const output = resolveUserPath(args.output);
+      const body = `
+${luaOpen(file)}
+local out = { width = spr.width, height = spr.height, frames = {}, layers = {}, tags = {} }
+for _, layer in ipairs(spr.layers) do
+  if not layer.isGroup then
+    local l = { name = layer.name, visible = layer.isVisible == true, blendMode = tonumber(layer.blendMode) or 0, opacity = 255 }
+    if layer.isTransparent then
+      l.opacity = layer.opacity
+    end
+    out.layers[#out.layers + 1] = l
+  end
+end
+for _, tag in ipairs(spr.tags) do
+  out.tags[#out.tags + 1] = { name = tag.name, from = tag.fromFrame.frameNumber, to = tag.toFrame.frameNumber, direction = tonumber(tag.aniDir) or 0 }
+end
+for fi, frame in ipairs(spr.frames) do
+  local f = { duration = math.floor(frame.duration * 1000 + 0.5), cells = {} }
+  for _, layer in ipairs(spr.layers) do
+    if not layer.isGroup then
+      local cel = layer:cel(frame)
+      if cel then
+        local img = cel.image
+        local hex = {}
+        for y = 0, img.height - 1 do
+          local row = {}
+          for x = 0, img.width - 1 do
+            row[#row + 1] = string.format("%02x%02x%02x%02x",
+              app.pixelColor.rgbaR(img:getPixel(x, y)),
+              app.pixelColor.rgbaG(img:getPixel(x, y)),
+              app.pixelColor.rgbaB(img:getPixel(x, y)),
+              app.pixelColor.rgbaA(img:getPixel(x, y)))
+          end
+          hex[#hex + 1] = table.concat(row)
+        end
+        f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
+      else
+        f.cells[#f.cells + 1] = false
+      end
+    end
+  end
+  out.frames[#out.frames + 1] = f
+end
+ok_result(out)
+`;
+      const r = await ctx.backend.exec(body);
+      if (!r.ok) return fail(r.error ?? "BTA collection failed");
+      const d = r.data as any;
+      if (!d || !d.ok) return fail("BTA collection returned no data");
+      const sprite: BtaSprite = { width: d.width, height: d.height, images: [], layers: d.layers, frames: [], tags: d.tags };
+      const imageIndex = new Map<string, number>();
+      for (const f of d.frames) {
+        const indices: number[] = [];
+        f.cells.forEach((cell: any) => {
+          if (!cell) {
+            indices.push(0xffffffff);
+            return;
+          }
+          const key = `${cell.w}x${cell.h}:${cell.pixels}`;
+          let idx = imageIndex.get(key);
+          if (idx === undefined) {
+            const rgba = Buffer.alloc(cell.w * cell.h * 4);
+            for (let i = 0; i < cell.w * cell.h; i++) {
+              const hex = cell.pixels.slice(i * 8, i * 8 + 8);
+              rgba[i * 4] = parseInt(hex.slice(0, 2), 16);
+              rgba[i * 4 + 1] = parseInt(hex.slice(2, 4), 16);
+              rgba[i * 4 + 2] = parseInt(hex.slice(4, 6), 16);
+              rgba[i * 4 + 3] = parseInt(hex.slice(6, 8), 16);
+            }
+            idx = sprite.images.length;
+            imageIndex.set(key, idx);
+            sprite.images.push({ width: cell.w, height: cell.h, rgba });
+          }
+          indices.push(idx);
+        });
+        sprite.frames.push({ durationMs: f.duration, imageIndex: indices });
+      }
+      let buf: Buffer;
+      try {
+        buf = packBta(sprite);
+      } catch (err) {
+        return fail((err as Error).message);
+      }
+      writeFileSync(output, buf);
+      const verify = parseBta(buf); // self-check: parse-back must match
+      return json({
+        output,
+        bytes: buf.length,
+        frames: verify.frames.length,
+        layers: verify.layers.length,
+        tags: verify.tags.length,
+        unique_images: verify.images.length,
+        dedup_ratio: d.frames.length * sprite.layers.length === 0 ? 1 : +(sprite.frames.length * sprite.layers.length / Math.max(1, sprite.images.length)).toFixed(2),
+      });
     },
   },
 ];
