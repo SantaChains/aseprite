@@ -1,0 +1,177 @@
+import { z } from "zod";
+import { luaColor, luaEscape } from "../core/security.js";
+import { bodyResult, fail, json, type ToolDef } from "./registry.js";
+import { luaOpen, spritePath } from "./common.js";
+
+const fileArg = z.string().describe("Sprite .aseprite file path");
+const frameArg = z.number().int().min(1).default(1);
+const regionArg = z.object({
+  x: z.number().int().min(0), y: z.number().int().min(0),
+  width: z.number().int().min(1), height: z.number().int().min(1),
+}).optional().describe("Scope the filter to this rect via a temporary selection");
+
+// Native app.command.* filters act on the ACTIVE sprite/layer/frame (and the
+// active selection), so the wrapper activates the target first — error-first
+// or the filter silently hits the wrong layer. Activating the sprite switches
+// to its tab in the live editor; that is inherent to the native commands.
+function nativeBody(file: string, layer: string, frame: number, region: { x: number; y: number; width: number; height: number } | undefined, cmd: string, result: string): string {
+  const hasRegion = !!region;
+  const body = `
+${luaOpen(file)}
+app.activeSprite = spr
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame}") end
+app.activeFrame = spr.frames[${frame}]
+${layer ? `local target = find_layer(spr, "${luaEscape(layer)}")
+if not target then error("Layer not found: ${luaEscape(layer)}") end
+app.activeLayer = target` : ""}
+${hasRegion ? `spr.selection = Selection(Rectangle(${region!.x}, ${region!.y}, ${region!.width}, ${region!.height}))` : ""}
+app.transaction(function()
+  ${cmd}
+end)
+${hasRegion ? "spr.selection:deselect()" : ""}
+save(spr)
+ok_result(${result})
+`;
+  return body;
+}
+
+export const fxTools: ToolDef[] = [
+  {
+    name: "outline",
+    description:
+      "Native Aseprite Outline around opaque pixels (app.command.Outline). Higher quality than a hand-rolled " +
+      "1px stroke: inside/outside placement plus a circle/square brush.",
+    schema: {
+      file: fileArg, layer: z.string().optional(), frame: frameArg,
+      color: z.string().default("#000000"),
+      place: z.enum(["outside", "inside"]).default("outside"),
+      matrix: z.enum(["circle", "square"]).default("circle"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, undefined,
+        `app.command.Outline{ui=false, color=${luaColor(args.color ?? "#000000")}, place="${args.place ?? "outside"}", matrix="${args.matrix ?? "circle"}"}`,
+        `{ outlined = true }`);
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "adjust_hsl",
+    description: "Native Hue/Saturation/Lightness filter (engine quality). hue -180..180, saturation/lightness -100..100.",
+    schema: {
+      file: fileArg, layer: z.string().optional(), frame: frameArg,
+      hue: z.number().int().min(-180).max(180).default(0),
+      saturation: z.number().int().min(-100).max(100).default(0),
+      lightness: z.number().int().min(-100).max(100).default(0),
+      region: regionArg,
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, args.region,
+        `app.command.HueSaturation{ui=false, hue=${args.hue ?? 0}, saturation=${args.saturation ?? 0}, lightness=${args.lightness ?? 0}, alpha=0}`,
+        `{ adjusted = true }`);
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "adjust_brightness_contrast",
+    description: "Native Brightness/Contrast filter. Both -100..100.",
+    schema: {
+      file: fileArg, layer: z.string().optional(), frame: frameArg,
+      brightness: z.number().int().min(-100).max(100).default(0),
+      contrast: z.number().int().min(-100).max(100).default(0),
+      region: regionArg,
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, args.region,
+        `app.command.BrightnessContrast{ui=false, brightness=${args.brightness ?? 0}, contrast=${args.contrast ?? 0}}`,
+        `{ adjusted = true }`);
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "invert_colors",
+    description: "Native color inversion (app.command.InvertColor), optionally scoped to a region.",
+    schema: { file: fileArg, layer: z.string().optional(), frame: frameArg, region: regionArg },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, args.region,
+        `app.command.InvertColor{ui=false}`, `{ inverted = true }`);
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "apply_convolution",
+    description:
+      "Native convolution filter (blur/sharpen/edges/emboss). matrix must be a built-in name from list_convolution_matrices.",
+    schema: {
+      file: fileArg, matrix: z.string().min(1),
+      layer: z.string().optional(), frame: frameArg, region: regionArg,
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      if (!CONVOLUTION_MATRICES.has(args.matrix)) {
+        return fail(`Unknown matrix '${args.matrix}'`, ["Call list_convolution_matrices for valid names"]);
+      }
+      const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, args.region,
+        `app.command.ConvolutionMatrix{ui=false, fromResource="${luaEscape(args.matrix)}"}`,
+        `{ matrix = "${luaEscape(args.matrix)}" }`);
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "list_convolution_matrices",
+    description: "List the built-in convolution-matrix names usable with apply_convolution.",
+    schema: {},
+    handler: async () => json([...CONVOLUTION_MATRICES].sort()),
+  },
+  {
+    name: "extract_palette",
+    description:
+      "Build an OPTIMAL palette from the sprite via native ColorQuantization, write it to the sprite and return it. " +
+      "True extraction (vs quantize_palette's nearest-snap). Requires RGB mode.",
+    schema: {
+      file: fileArg,
+      max_colors: z.number().int().min(1).max(256).default(16),
+      with_alpha: z.boolean().default(false),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+app.activeSprite = spr
+if spr.colorMode ~= ColorMode.RGB then error("extract_palette requires RGB mode; convert with set_color_mode first") end
+app.transaction(function()
+  app.command.ColorQuantization{ui=false, maxColors=${args.max_colors ?? 16}, withAlpha=${args.with_alpha ? "true" : "false"}}
+end)
+local p = get_palette(spr)
+local colors = {}
+for i = 0, #p - 1 do
+  local c = p:getColor(i)
+  colors[#colors + 1] = string.format("#%02x%02x%02x", c.red, c.green, c.blue)
+end
+save(spr)
+ok_result({ colors = colors, count = #colors })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+];
+
+// Built-in convolution-matrix resource names (Aseprite data/convmatr.def),
+// ported from diivi/aseprite-mcp native_fx.py (MIT).
+const CONVOLUTION_MATRICES = new Set([
+  "brightness", "contrast", "negative",
+  "blur-3x3", "blur-3x3-hard", "blur-5x5", "blur-7x7", "blur-9x9", "blur-17x17",
+  "blur-5x3-left", "blur-17x3-left", "blur-3x17-top",
+  "blur-5x5-diagonal(\\)", "blur-5x5-diagonal(/)",
+  "sharpen-3x3", "sharpen-5x5", "sharpen-7x7",
+  "edges-find", "edges-find-horizontal", "edges-find-vertical",
+  "misc-contour", "misc-texturize", "misc-emboss", "misc-marmolize",
+  "misc-rock", "misc-rock-edges",
+  "drunk-3x3_x", "drunk-3x3_+", "drunk-5x5_x", "drunk-5x5_+",
+  "drunk-7x7_x", "drunk-7x7_+", "drunk-9x9_x", "drunk-9x9_+",
+  "drunk-17x17_x", "drunk-17x17_+", "drunk-17x17_o",
+  "outline-transparent-layer-(cross)", "outline-transparent-layer-(square)",
+]);

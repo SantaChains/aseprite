@@ -205,6 +205,37 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(cp.isError).toBeFalsy();
       });
 
+      it("applies native fx filters and extracts a palette", async () => {
+        const f = join(dir, `${mode}-fx.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "pixel_map", { file: f, palette: { k: "#ff0000" }, rows: ["kk", "kk"], x: 2, y: 2 });
+
+        const inv = await call(mode, "invert_colors", { file: f });
+        expect(inv.isError).toBeFalsy();
+        const read = parseText(await call(mode, "read_pixels", { file: f, x: 2, y: 2, width: 1, height: 1 }));
+        expect(Object.values(read.palette)).toContain("#00ffffff"); // red inverted to cyan
+
+        const hsl = await call(mode, "adjust_hsl", { file: f, hue: 0, saturation: 0, lightness: 50, region: { x: 2, y: 2, width: 1, height: 1 } });
+        expect(hsl.isError).toBeFalsy();
+
+        const bc = await call(mode, "adjust_brightness_contrast", { file: f, brightness: 20, contrast: 10 });
+        expect(bc.isError).toBeFalsy();
+
+        const mats = parseText(await call(mode, "list_convolution_matrices", {}));
+        expect(mats).toContain("blur-3x3");
+        const conv = await call(mode, "apply_convolution", { file: f, matrix: "blur-3x3" });
+        expect(conv.isError).toBeFalsy();
+        const bad = await call(mode, "apply_convolution", { file: f, matrix: "nope" });
+        expect(bad.isError).toBe(true);
+
+        const out = await call(mode, "outline", { file: f, color: "#000000", place: "outside", matrix: "circle" });
+        expect(out.isError).toBeFalsy();
+
+        const pal = parseText(await call(mode, "extract_palette", { file: f, max_colors: 8 }));
+        expect(pal.count).toBeGreaterThan(0);
+        expect(pal.count).toBeLessThanOrEqual(8);
+      });
+
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
