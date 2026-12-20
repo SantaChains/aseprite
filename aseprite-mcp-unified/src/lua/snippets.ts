@@ -243,7 +243,22 @@ local function render_layers(spr, frame_idx, layerName)
 end
 `;
 
-export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS;
+// Easing curves for animation tools (ported from diivi/aseprite-mcp).
+export const EASE = `
+local function ease(t, mode)
+  if mode == "linear" then return t end
+  if mode == "ease_in" then return t * t end
+  if mode == "ease_out" then return 1 - (1 - t) * (1 - t) end
+  if mode == "ease_in_out" then
+    if t < 0.5 then return 2 * t * t end
+    local u = -2 * t + 2
+    return 1 - (u * u) / 2
+  end
+  return t * t * (3 - 2 * t) -- smoothstep
+end
+`;
+
+export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS + EASE;
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.

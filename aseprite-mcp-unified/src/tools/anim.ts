@@ -1,0 +1,345 @@
+import { z } from "zod";
+import { luaEscape } from "../core/security.js";
+import { bodyResult, fail, type ToolDef } from "./registry.js";
+import { luaOpen, spritePath } from "./common.js";
+
+const fileArg = z.string().describe("Sprite .aseprite file path");
+const easingArg = z.enum(["linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"]).default("smoothstep");
+
+// Lua block shared by the tween/oscillate tools: resolve the layer, pick or
+// create the per-frame cel (cloning the source frame's cel image when creating),
+// then apply the caller's per-frame callback.
+function celLoopLua(args: {
+  layer: string; start_frame: number; end_frame: number;
+  createMissing?: boolean; sourceFrame?: number;
+}, cb: string): string {
+  const create = args.createMissing ? "true" : "false";
+  const source = args.sourceFrame ?? "nil";
+  return `
+local layer = find_layer(spr, "${luaEscape(args.layer)}")
+if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
+local start_idx, end_idx = ${args.start_frame}, ${args.end_frame}
+if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then error("Frame range out of bounds") end
+local source_idx = ${source}
+if source_idx == nil then source_idx = start_idx end
+if source_idx < 1 or source_idx > #spr.frames then error("Source frame out of range") end
+app.transaction(function()
+  for fi = start_idx, end_idx do
+    local frame = spr.frames[fi]
+    local cel = layer:cel(frame)
+    if not cel and ${create} then
+      local src = layer:cel(spr.frames[source_idx])
+      if src then
+        cel = spr:newCel(layer, frame, src.image:clone(), src.position)
+      else
+        cel = spr:newCel(layer, frame, Image(spr.width, spr.height, spr.colorMode), Point(0, 0))
+      end
+    end
+    if cel then
+      ${cb}
+    end
+  end
+end)
+`;
+}
+
+export const animTools: ToolDef[] = [
+  {
+    name: "set_cel_position",
+    description:
+      "Set where a cel's visible content lands on a layer/frame (coordinates refer to the content's " +
+      "shrink bounds, so canvas-anchored and trimmed cels behave identically). Optionally creates the cel " +
+      "from another frame's cel.",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      frame: z.number().int().min(1),
+      x: z.number().int(), y: z.number().int(),
+      create: z.boolean().optional().describe("Create the cel from source_frame's cel if missing"),
+      source_frame: z.number().int().min(1).optional(),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const cb = `
+      local sb = cel.image:shrinkBounds()
+      local ox, oy = 0, 0
+      if not sb.isEmpty then ox, oy = sb.x, sb.y end
+      cel.position = Point(${args.x} - ox, ${args.y} - oy)`;
+      const body = `
+${luaOpen(file)}
+if ${args.frame} < 1 or ${args.frame} > #spr.frames then error("Frame out of range") end
+${celLoopLua({ ...args, start_frame: args.frame, end_frame: args.frame, createMissing: args.create, sourceFrame: args.source_frame ?? args.frame } as any, cb)}
+save(spr)
+ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${args.x}, y = ${args.y} })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "tween_cel_position",
+    description:
+      "Tween a cel's visible content across a frame range with easing (smoothstep default): start_x/y is " +
+      "where the content is at start_frame, end_x/y where it lands at end_frame. Coordinates refer to the " +
+      "content's shrink bounds, so canvas-anchored and trimmed cels behave identically. Missing cels are " +
+      "cloned from the source frame's cel.",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
+      start_x: z.number().int(), start_y: z.number().int(),
+      end_x: z.number().int(), end_y: z.number().int(),
+      easing: easingArg,
+      create: z.boolean().default(true),
+      source_frame: z.number().int().min(1).optional(),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const easing = args.easing ?? "smoothstep";
+      const cb = `
+      local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
+      local e = ease(t, "${easing}")
+      local x = math.floor(${args.start_x} + (${args.end_x} - ${args.start_x}) * e + 0.5)
+      local y = math.floor(${args.start_y} + (${args.end_y} - ${args.start_y}) * e + 0.5)
+      local sb = cel.image:shrinkBounds()
+      local ox, oy = 0, 0
+      if not sb.isEmpty then ox, oy = sb.x, sb.y end
+      cel.position = Point(x - ox, y - oy)`;
+      const body = `
+${luaOpen(file)}
+${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
+save(spr)
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, easing = "${easing}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "tween_cel_opacity",
+    description: "Tween a cel's opacity (0-255) across a frame range with easing.",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
+      start_opacity: z.number().int().min(0).max(255), end_opacity: z.number().int().min(0).max(255),
+      easing: easingArg,
+      create: z.boolean().default(true),
+      source_frame: z.number().int().min(1).optional(),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const easing = args.easing ?? "smoothstep";
+      const cb = `
+      local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
+      local e = ease(t, "${easing}")
+      cel.opacity = math.floor(${args.start_opacity} + (${args.end_opacity} - ${args.start_opacity}) * e + 0.5)`;
+      const body = `
+${luaOpen(file)}
+${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
+save(spr)
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, easing = "${easing}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "tween_cel_scale",
+    description:
+      "Tween a cel's scale across a frame range with easing: the cel's visible content is cropped, resized " +
+      "per frame and re-anchored. Anchor 'center' keeps the content center fixed ('topleft' keeps its top-left).",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
+      start_scale: z.number().gt(0), end_scale: z.number().gt(0),
+      easing: easingArg,
+      anchor: z.enum(["center", "topleft"]).default("center"),
+      replace: z.boolean().default(true),
+      source_frame: z.number().int().min(1).optional(),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const easing = args.easing ?? "smoothstep";
+      const anchor = args.anchor ?? "center";
+      const body = `
+${luaOpen(file)}
+local layer = find_layer(spr, "${luaEscape(args.layer)}")
+if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
+local start_idx, end_idx = ${args.start_frame}, ${args.end_frame}
+if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then error("Frame range out of bounds") end
+local source_idx = ${args.source_frame ?? "nil"}
+if source_idx == nil then source_idx = start_idx end
+local src = layer:cel(spr.frames[source_idx])
+if not src then error("Source cel not found") end
+-- Crop the cel to its visible content so scaling matches content-anchored
+-- expectations on both trimmed and canvas-anchored cels.
+local sb = src.image:shrinkBounds()
+local cw, ch = sb.width, sb.height
+if sb.isEmpty then error("Source cel is empty") end
+local base_img = Image(cw, ch, src.image.colorMode)
+base_img:drawImage(src.image, Point(-sb.x, -sb.y))
+local cx, cy = src.position.x + sb.x + cw / 2, src.position.y + sb.y + ch / 2
+local tlx, tly = src.position.x + sb.x, src.position.y + sb.y
+app.transaction(function()
+  for fi = start_idx, end_idx do
+    local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
+    local e = ease(t, "${easing}")
+    local s = ${args.start_scale} + (${args.end_scale} - ${args.start_scale}) * e
+    local w = math.max(1, math.floor(cw * s + 0.5))
+    local h = math.max(1, math.floor(ch * s + 0.5))
+    local dst = layer:cel(spr.frames[fi])
+    if dst and ${args.replace === false ? "false" : "true"} then
+      spr:deleteCel(dst); dst = nil
+    end
+    if not dst then
+      local img = base_img:clone()
+      img:resize(w, h)
+      local px, py = tlx, tly
+      if "${anchor}" == "center" then
+        px = math.floor(cx - w / 2 + 0.5)
+        py = math.floor(cy - h / 2 + 0.5)
+      end
+      spr:newCel(layer, spr.frames[fi], img, Point(px, py))
+    end
+  end
+end)
+save(spr)
+ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1, easing = "${easing}", anchor = "${anchor}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "oscillate_cel_position",
+    description:
+      "Offset cel positions along a sine wave across a frame range (e.g. bobbing, breathing). " +
+      "Applied as a delta on top of each cel's current position.",
+    schema: {
+      file: fileArg,
+      layer: z.string().describe("Layer name"),
+      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
+      amplitude_x: z.number().int().default(0), amplitude_y: z.number().int().default(0),
+      cycles: z.number().default(1),
+      phase_deg: z.number().default(0),
+      create: z.boolean().default(true),
+      source_frame: z.number().int().min(1).optional(),
+    },
+    handler: async (args, ctx) => {
+      if (!args.amplitude_x && !args.amplitude_y) {
+        return fail("At least one of amplitude_x / amplitude_y must be non-zero");
+      }
+      const file = spritePath(args.file);
+      const cb = `
+      local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
+      local angle = 2 * math.pi * ${args.cycles ?? 1} * t + (${args.phase_deg ?? 0}) * math.pi / 180
+      local dx = math.floor(${args.amplitude_x ?? 0} * math.sin(angle) + 0.5)
+      local dy = math.floor(${args.amplitude_y ?? 0} * math.cos(angle) + 0.5)
+      cel.position = Point(cel.position.x + dx, cel.position.y + dy)`;
+      const body = `
+${luaOpen(file)}
+${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
+save(spr)
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, cycles = ${args.cycles ?? 1} })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "set_tag",
+    description: "Create or update an animation tag. Direction: forward | reverse | pingpong | pingpong_reverse.",
+    schema: {
+      file: fileArg,
+      name: z.string().min(1),
+      from_frame: z.number().int().min(1), to_frame: z.number().int().min(1),
+      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).default("forward"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const aniDirMap: Record<string, string> = { forward: "AniDir.FORWARD", reverse: "AniDir.REVERSE", pingpong: "AniDir.PING_PONG", pingpong_reverse: "AniDir.PING_PONG_REVERSE" };
+      const aniDir = aniDirMap[args.direction ?? "forward"];
+      const body = `
+${luaOpen(file)}
+local from, to = ${args.from_frame}, ${args.to_frame}
+if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
+local tag = nil
+for _, t in ipairs(spr.tags) do
+  if t.name == "${luaEscape(args.name)}" then tag = t break end
+end
+if not tag then
+  tag = spr:newTag(from, to)
+else
+  tag.fromFrame = spr.frames[from]
+  tag.toFrame = spr.frames[to]
+end
+tag.name = "${luaEscape(args.name)}"
+tag.aniDir = ${aniDir}
+save(spr)
+ok_result({ name = "${luaEscape(args.name)}", from = from, to = to, direction = "${args.direction ?? "forward"}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "delete_tag",
+    description: "Delete an animation tag by name.",
+    schema: { file: fileArg, name: z.string().min(1) },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+local target = nil
+for _, t in ipairs(spr.tags) do
+  if t.name == "${luaEscape(args.name)}" then target = t break end
+end
+if not target then error("Tag not found: ${luaEscape(args.name)}") end
+spr:deleteTag(target)
+save(spr)
+ok_result({ deleted = "${luaEscape(args.name)}" })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "copy_frame",
+    description: "Copy all cels from a source frame to a target frame, or append a new frame when target is omitted.",
+    schema: {
+      file: fileArg,
+      source_frame: z.number().int().min(1),
+      target_frame: z.number().int().min(1).optional().describe("Omit to append a new frame"),
+      overwrite: z.boolean().default(true),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const hasTarget = args.target_frame != null;
+      const body = `
+${luaOpen(file)}
+local src_idx = ${args.source_frame}
+if src_idx < 1 or src_idx > #spr.frames then error("Source frame out of range") end
+${hasTarget
+    ? `local dst_frame = spr.frames[${args.target_frame}]
+if ${args.target_frame} < 1 or ${args.target_frame} > #spr.frames then error("Target frame out of range") end`
+    : `local dst_frame = spr:newFrame()`}
+app.transaction(function()
+  ${hasTarget && args.overwrite !== false
+    ? `for _, layer in ipairs(spr.layers) do
+    if not layer.isGroup then
+      local cel = layer:cel(dst_frame)
+      if cel then spr:deleteCel(cel) end
+    end
+  end`
+    : ""}
+  for _, layer in ipairs(spr.layers) do
+    if not layer.isGroup then
+      local cel = layer:cel(spr.frames[src_idx])
+      if cel then
+        spr:newCel(layer, dst_frame, cel.image:clone(), cel.position)
+      end
+    end
+  end
+end)
+save(spr)
+ok_result({ source = src_idx, target = ${hasTarget ? args.target_frame! : "nil"} })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+];

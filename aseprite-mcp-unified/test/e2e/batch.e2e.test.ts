@@ -159,6 +159,52 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(stats.top_colors[0]).toMatchObject({ color: "#ff0000", count: 4 });
       });
 
+      it("tweens and oscillates cels, manages tags", async () => {
+        const f = join(dir, `${mode}-anim.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 32, height: 32 });
+        await call(mode, "add_layer", { file: f, name: "obj" });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ff0000" }, rows: ["kk", "kk"], x: 10, y: 10 });
+        for (let i = 0; i < 3; i++) await call(mode, "add_frame", { file: f });
+
+        const tw = await call(mode, "tween_cel_position", {
+          file: f, layer: "obj", start_frame: 1, end_frame: 4,
+          start_x: 0, start_y: 0, end_x: 12, end_y: 12, easing: "linear",
+        });
+        expect(tw.isError).toBeFalsy();
+        const b4 = parseText(await call(mode, "get_bounds", { file: f, layer: "obj", frames: [4] })).frames[0];
+        expect(b4).toMatchObject({ x: 12, y: 12, width: 2, height: 2 });
+
+        const osc = await call(mode, "oscillate_cel_position", {
+          file: f, layer: "obj", start_frame: 1, end_frame: 4,
+          amplitude_x: 4, amplitude_y: 0, cycles: 2,
+        });
+        expect(osc.isError).toBeFalsy();
+
+        const op = await call(mode, "tween_cel_opacity", {
+          file: f, layer: "obj", start_frame: 1, end_frame: 4,
+          start_opacity: 255, end_opacity: 64,
+        });
+        expect(op.isError).toBeFalsy();
+
+        const sc = await call(mode, "tween_cel_scale", {
+          file: f, layer: "obj", start_frame: 1, end_frame: 4,
+          start_scale: 1, end_scale: 2, source_frame: 4,
+        });
+        expect(sc.isError).toBeFalsy();
+        const b4s = parseText(await call(mode, "get_bounds", { file: f, layer: "obj", frames: [4] })).frames[0];
+        expect(b4s.width).toBe(4);
+
+        const tag = await call(mode, "set_tag", { file: f, name: "walk", from_frame: 1, to_frame: 4, direction: "pingpong" });
+        expect(tag.isError).toBeFalsy();
+        const info = parseText(await call(mode, "get_sprite_info", { file: f }));
+        expect(info.tags[0]).toMatchObject({ name: "walk", from: 1, to: 4 });
+        const del = await call(mode, "delete_tag", { file: f, name: "walk" });
+        expect(del.isError).toBeFalsy();
+
+        const cp = await call(mode, "copy_frame", { file: f, source_frame: 1, target_frame: 4 });
+        expect(cp.isError).toBeFalsy();
+      });
+
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
