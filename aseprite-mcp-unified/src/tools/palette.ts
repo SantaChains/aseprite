@@ -244,4 +244,87 @@ ok_result({ mode = "${args.mode}" })
       return bodyResult(ctx, body, { mutating: true });
     },
   },
+  {
+    name: "sort_palette",
+    description:
+      "Sort the sprite palette. In RGB mode this is cosmetic reordering; in INDEXED mode pass remap_pixels=true " +
+      "to rewrite cel pixel indices so the artwork keeps its appearance after the reorder.",
+    schema: {
+      file: fileArg,
+      by: z.enum(["lightness", "hue", "saturation", "luminance", "rgb"]).default("lightness"),
+      reverse: z.boolean().default(false),
+      remap_pixels: z.boolean().default(true),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const keyLua = ({
+        lightness: "(r + g + b) / 3",
+        hue: "hue",
+        saturation: "sat",
+        luminance: "0.299 * r + 0.587 * g + 0.114 * b",
+        rgb: "r * 65536 + g * 256 + b",
+      } as Record<string, string>)[String(args.by ?? "lightness")];
+      const body = `
+${luaOpen(file)}
+local p = get_palette(spr)
+local n = #p
+local cols = {}
+for i = 0, n - 1 do
+  local c = p:getColor(i)
+  local r, g, b = c.red, c.green, c.blue
+  local mx, mn = math.max(r, g, b), math.min(r, g, b)
+  local sat = mx == mn and 0 or (mx - mn) / mx
+  local hue = 0
+  if mx ~= mn then
+    local d = mx - mn
+    if mx == r then hue = ((g - b) / d) % 6
+    elseif mx == g then hue = (b - r) / d + 2
+    else hue = (r - g) / d + 4 end
+    hue = hue * 60
+  end
+  cols[#cols + 1] = { i = i, r = r, g = g, b = b, a = c.alpha, sat = sat, hue = hue, key = ${keyLua} }
+end
+table.sort(cols, function(a, b)
+  if a.key == b.key then return a.i < b.i end
+  local lt = a.key < b.key
+  return ${args.reverse ? "not lt" : "lt"}
+end)
+app.transaction(function()
+  for j = 0, n - 1 do
+    local c = cols[j + 1]
+    p:setColor(j, Color{ r = c.r, g = c.g, b = c.b, a = c.a })
+  end
+  spr:setPalette(p)
+end)
+local remapped = 0
+if spr.colorMode == ColorMode.INDEXED and ${args.remap_pixels ? "true" : "false"} then
+  local old2new = {}
+  for new_i = 0, n - 1 do old2new[cols[new_i + 1].i] = new_i end
+  app.transaction(function()
+    for _, layer in ipairs(spr.layers) do
+      for _, frame in ipairs(spr.frames) do
+        local cel = layer:cel(frame)
+        if cel and not layer.isTilemap then
+          local img = Image(cel.image)
+          for y = 0, img.height - 1 do
+            for x = 0, img.width - 1 do
+              local v = img:getPixel(x, y)
+              if v >= 0 and v < n then
+                img:putPixel(x, y, old2new[v])
+                remapped = remapped + 1
+              end
+            end
+          end
+          cel.image = img
+        end
+      end
+    end
+  end)
+end
+save(spr)
+ok_result({ size = n, by = "${args.by}", reversed = ${args.reverse ? "true" : "false"}, remapped_pixels = remapped })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
 ];

@@ -2,7 +2,7 @@
 // Ported from sloplink/aseprite-mcp (MIT): hand-written CRC32/IDAT, checkerboard
 // behind transparency, optional pixel grid, and a multi-panel critique sheet.
 
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -113,4 +113,71 @@ export function critiqueSheet(grid: Grid, panels: CritiquePanel[], scale: number
 // Parse rows of "rrggbbaa" hex into a Grid.
 export function parseHexGrid(rows: string[]): Grid {
   return rows.map((row) => (row.match(/.{8}/g) ?? []).map((h) => [0, 2, 4, 6].map((i) => parseInt(h.slice(i, i + 2), 16))));
+}
+
+export interface RawImage { width: number; height: number; rgba: Buffer }
+
+// Minimal 8-bit PNG decoder (no interlace): gray / RGB / palette / gray+alpha / RGBA.
+// Enough to read bitmap font sheets without any external dependency.
+export function decodePng(buf: Buffer): RawImage {
+  if (buf.readUInt32BE(0) !== 0x89504e47) throw new Error("Not a PNG file");
+  let pos = 8;
+  let width = 0, height = 0, depth = 0, colorType = 0, interlace = 0;
+  let plte: Buffer | null = null, trns: Buffer | null = null;
+  const idat: Buffer[] = [];
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString("ascii", pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+      depth = data[8]; colorType = data[9]; interlace = data[12];
+    } else if (type === "PLTE") plte = Buffer.from(data);
+    else if (type === "tRNS") trns = Buffer.from(data);
+    else if (type === "IDAT") idat.push(data);
+    else if (type === "IEND") break;
+    pos += 12 + len;
+  }
+  if (depth !== 8) throw new Error(`Unsupported PNG bit depth: ${depth}`);
+  if (interlace !== 0) throw new Error("Interlaced PNG not supported");
+  const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+  if (!channels) throw new Error(`Unsupported PNG color type: ${colorType}`);
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(width * height * 4);
+  let prev = Buffer.alloc(stride);
+  for (let y = 0; y < height; y++) {
+    const base = y * (stride + 1);
+    const filter = raw[base];
+    const row = Buffer.from(raw.subarray(base + 1, base + 1 + stride));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? row[x - channels] : 0;
+      const b = prev[x];
+      const c = x >= channels ? prev[x - channels] : 0;
+      if (filter === 1) row[x] = (row[x] + a) & 255;
+      else if (filter === 2) row[x] = (row[x] + b) & 255;
+      else if (filter === 3) row[x] = (row[x] + ((a + b) >> 1)) & 255;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        row[x] = (row[x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+      }
+    }
+    prev = row;
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      let r: number, g: number, b: number, al: number;
+      if (colorType === 6) { r = row[x * 4]; g = row[x * 4 + 1]; b = row[x * 4 + 2]; al = row[x * 4 + 3]; }
+      else if (colorType === 2) { r = row[x * 3]; g = row[x * 3 + 1]; b = row[x * 3 + 2]; al = 255; }
+      else if (colorType === 4) { r = g = b = row[x * 2]; al = row[x * 2 + 1]; }
+      else if (colorType === 0) { r = g = b = row[x]; al = 255; }
+      else {
+        const idx = row[x];
+        r = plte ? plte[idx * 3] : 0; g = plte ? plte[idx * 3 + 1] : 0; b = plte ? plte[idx * 3 + 2] : 0;
+        al = trns && idx < trns.length ? trns[idx] : 255;
+      }
+      out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = al;
+    }
+  }
+  return { width, height, rgba: out };
 }

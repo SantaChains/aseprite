@@ -14,10 +14,14 @@ import { fxTools } from "./tools/fx.js";
 import { sliceTools } from "./tools/slices.js";
 import { exportTools } from "./tools/export.js";
 import { viewTools } from "./tools/view.js";
+import { transformTools } from "./tools/transform.js";
+import { tilemapTools } from "./tools/tilemap.js";
+import { sceneTools } from "./tools/scene.js";
+import { textTools } from "./tools/text.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
 import { fail, type ToolDef, type ToolResult } from "./tools/registry.js";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 export function allTools(): ToolDef[] {
   return [
@@ -31,6 +35,10 @@ export function allTools(): ToolDef[] {
     ...fxTools,
     ...sliceTools,
     ...exportTools,
+    ...transformTools,
+    ...tilemapTools,
+    ...sceneTools,
+    ...textTools,
     ...viewTools,
     ...liveTools,
     ...(ALLOW_LUA ? [runLuaTool] : []),

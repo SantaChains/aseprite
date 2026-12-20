@@ -342,4 +342,80 @@ ok_result({ source = src_idx, target = ${hasTarget ? args.target_frame! : "nil"}
       return bodyResult(ctx, body, { mutating: true });
     },
   },
+  {
+    name: "interpolate_frames",
+    description:
+      "Create count in-between frames between frame_a and frame_b by per-pixel linear interpolation " +
+      "(GhostFrames-style in-betweens; for pixel art keep count low, 1-3). New frames are inserted after frame_a. " +
+      "INDEXED sprites map interpolated colors to the nearest palette entry.",
+    schema: {
+      file: fileArg,
+      layer: z.string().optional().describe("Layer name (default: first layer); supports group/child paths"),
+      frame_a: z.number().int().min(1),
+      frame_b: z.number().int().min(1),
+      count: z.number().int().min(1).max(16).default(1),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const layerRef = args.layer ? `find_layer(spr, "${luaEscape(args.layer)}")` : "spr.layers[1]";
+      const body = `
+${luaOpen(file)}
+local layer = ${layerRef}
+if not layer then error("Layer not found${args.layer ? ": " + luaEscape(args.layer) : ""}") end
+if ${args.frame_a} > #spr.frames or ${args.frame_b} > #spr.frames then error("Frame out of range") end
+local fa, fb = spr.frames[${args.frame_a}], spr.frames[${args.frame_b}]
+normalize_cel(spr, layer, fa, true)
+normalize_cel(spr, layer, fb, true)
+local imgA = layer:cel(fa).image
+local imgB = layer:cel(fb).image
+local w, h, mode = spr.width, spr.height, spr.colorMode
+local pal, palN = nil, 0
+if mode == ColorMode.INDEXED then
+  pal = get_palette(spr)
+  palN = #pal
+end
+local created = {}
+app.transaction(function()
+  for i = 1, ${args.count} do
+    local f = spr:newEmptyFrame(${args.frame_a} + i)
+    local t = i / (${args.count} + 1)
+    local out = Image(w, h, mode)
+    for py = 0, h - 1 do
+      for px = 0, w - 1 do
+        local a = imgA:getPixel(px, py)
+        local b = imgB:getPixel(px, py)
+        local ar, ag, ab, aa = app.pixelColor.rgbaR(a), app.pixelColor.rgbaG(a), app.pixelColor.rgbaB(a), app.pixelColor.rgbaA(a)
+        local br, bg, bb, ba = app.pixelColor.rgbaR(b), app.pixelColor.rgbaG(b), app.pixelColor.rgbaB(b), app.pixelColor.rgbaA(b)
+        local r = math.floor(ar + (br - ar) * t + 0.5)
+        local g = math.floor(ag + (bg - ag) * t + 0.5)
+        local bl = math.floor(ab + (bb - ab) * t + 0.5)
+        local al = math.floor(aa + (ba - aa) * t + 0.5)
+        if mode == ColorMode.INDEXED then
+          if al < 128 then out:putPixel(px, py, 0)
+          else
+            local best, bd = 0, math.huge
+            for idx = 0, palN - 1 do
+              local c = pal:getColor(idx)
+              if c.alpha > 0 then
+                local d = (c.red - r) * (c.red - r) + (c.green - g) * (c.green - g) + (c.blue - bl) * (c.blue - bl)
+                if d < bd then best, bd = idx, d end
+              end
+            end
+            out:putPixel(px, py, best)
+          end
+        else
+          out:putPixel(px, py, app.pixelColor.rgba(r, g, bl, al))
+        end
+      end
+    end
+    spr:newCel(layer, f, out, Point(0, 0))
+    created[#created + 1] = f.frameNumber
+  end
+end)
+save(spr)
+ok_result({ created = created })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
 ];

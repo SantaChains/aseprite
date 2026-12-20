@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -338,6 +338,170 @@ maybe("batch e2e (real Aseprite)", () => {
       it("reports a structured error for a missing layer", async () => {
         const r = await call(mode, "draw_line", { file: file(), x1: 0, y1: 0, x2: 1, y2: 1, layer: "does-not-exist" });
         expect(r.isError).toBe(true);
+      });
+
+      it("flips, rotates, shifts and reorders", async () => {
+        const f = join(dir, `${mode}-transform.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "add_layer", { file: f, name: "obj" });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ff0000" }, rows: ["kk"], x: 0, y: 0 });
+
+        const flip = await call(mode, "flip_layer", { file: f, layer: "obj", direction: "horizontal" });
+        expect(flip.isError).toBeFalsy();
+        let read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 6, y: 0, width: 2, height: 1 }));
+        expect(Object.values(read.palette)).toContain("#ff0000ff");
+
+        const rot = await call(mode, "rotate_layer", { file: f, layer: "obj", angle: 90 });
+        expect(rot.isError).toBeFalsy();
+        read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 6, y: 6, width: 2, height: 2 }));
+        expect(Object.values(read.palette)).toContain("#ff0000ff");
+
+        const shift = await call(mode, "shift_cel", { file: f, layer: "obj", dx: 2, dy: 0, wrap: true });
+        expect(shift.isError).toBeFalsy();
+        // content column x=7 (after rotate) wraps to x=1
+        read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 1, y: 6, width: 1, height: 1 }));
+        expect(Object.values(read.palette)).toContain("#ff0000ff");
+
+        await call(mode, "add_layer", { file: f, name: "top" });
+        const reorder = await call(mode, "reorder_layer", { file: f, layer: "top", position: 1 });
+        expect(reorder.isError).toBeFalsy();
+        const info = parseText(await call(mode, "get_sprite_info", { file: f }));
+        expect(info.layers[0].name).toBe("top");
+      });
+
+      it("draws a bayer dither gradient with symmetry", async () => {
+        const f = join(dir, `${mode}-dither.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 16, height: 8 });
+        const r = await call(mode, "apply_dither_gradient", {
+          file: f, x: 0, y: 0, width: 8, height: 8,
+          color_start: "#000000", color_end: "#ffffff",
+        });
+        expect(r.isError).toBeFalsy();
+        const read = parseText(await call(mode, "read_pixels", { file: f, x: 0, y: 0, width: 8, height: 8 }));
+        const vals = Object.values(read.palette) as string[];
+        expect(vals).toContain("#000000ff");
+        expect(vals).toContain("#ffffffff");
+
+        const sym = await call(mode, "draw_pixels", {
+          file: f, pixels: [[0, 0, "#ff0000"]], symmetry: "x",
+        });
+        expect(sym.isError).toBeFalsy();
+        const back = parseText(await call(mode, "read_pixels", { file: f, x: 15, y: 0, width: 1, height: 1 }));
+        expect(Object.values(back.palette)).toContain("#ff0000ff");
+      });
+
+      it("sorts the palette", async () => {
+        const f = join(dir, `${mode}-sortpal.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 4, height: 4 });
+        await call(mode, "set_palette", { file: f, colors: ["#ffffff", "#000000", "#808080"] });
+        const r = await call(mode, "sort_palette", { file: f, by: "lightness", remap_pixels: false });
+        expect(r.isError).toBeFalsy();
+        const pal = parseText(await call(mode, "get_palette", { file: f }));
+        expect(pal.palette[0]).toBe("#000000ff");
+        expect(pal.palette[2]).toBe("#ffffffff");
+      });
+
+      it("interpolates in-between frames", async () => {
+        const f = join(dir, `${mode}-interp.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "add_layer", { file: f, name: "obj" });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#000000" }, rows: ["k"], x: 0, y: 0 });
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ffffff" }, rows: ["k"], x: 0, y: 0, frame: 2 });
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ffffff" }, rows: ["k"], x: 0, y: 0, frame: 3 });
+
+        const r = await call(mode, "interpolate_frames", { file: f, layer: "obj", frame_a: 1, frame_b: 2, count: 1 });
+        expect(r.isError).toBeFalsy();
+        const created = parseText(r).created;
+        expect(created).toEqual([2]);
+        // mid gray lands between black and white; and old frame 2 moved to 3
+        const read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 0, y: 0, width: 1, height: 1, frame: 2 }));
+        const mid = Object.keys(read.palette).length ? Object.values(read.palette)[0] : ".";
+        const m = (mid as string).match(/#(..)(..)(..)/)!;
+        const v = parseInt(m![1], 16);
+        expect(v).toBeGreaterThan(0x60);
+        expect(v).toBeLessThan(0xa0);
+      });
+
+      it("manages tilemaps", async () => {
+        const f = join(dir, `${mode}-tilemap.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 16, height: 16 });
+        const cr = await call(mode, "create_tilemap_layer", { file: f, layer: "map", tile_width: 8, tile_height: 8 });
+        expect(cr.isError).toBeFalsy();
+
+        const draw = await call(mode, "draw_on_tile", {
+          file: f, layer: "map", tile_index: 1,
+          pixels: [{ x: 0, y: 0, color: "#ff0000" }, { x: 7, y: 7, color: "#00ff00" }],
+        });
+        expect(draw.isError).toBeFalsy();
+
+        const place = await call(mode, "set_tiles", {
+          file: f, layer: "map",
+          tiles: [{ col: 0, row: 0, tile_index: 1 }, { col: 1, row: 1, tile_index: 1 }],
+        });
+        expect(place.isError).toBeFalsy();
+
+        const at = parseText(await call(mode, "get_tile_at", { file: f, layer: "map", col: 1, row: 1 }));
+        expect(at.tile_index).toBe(1);
+        const empty = parseText(await call(mode, "get_tile_at", { file: f, layer: "map", col: 1, row: 0 }));
+        expect(empty.tile_index).toBe(0);
+
+        const info = parseText(await call(mode, "get_tilemap_info", { file: f, layer: "map" }));
+        expect(info).toMatchObject({ tile_width: 8, tile_height: 8, tile_count: 1, map_cols: 2, map_rows: 2 });
+      });
+
+      it("copies layers between sprites", async () => {
+        const srcF = join(dir, `${mode}-scene-src.aseprite`);
+        const dstF = join(dir, `${mode}-scene-dst.aseprite`);
+        await call(mode, "create_sprite", { file: srcF, width: 8, height: 8 });
+        await call(mode, "add_layer", { file: srcF, name: "hero" });
+        await call(mode, "pixel_map", { file: srcF, layer: "hero", palette: { k: "#ff0000" }, rows: ["kk"], x: 1, y: 1 });
+        await call(mode, "add_frame", { file: srcF });
+        await call(mode, "create_sprite", { file: dstF, width: 8, height: 8 });
+
+        const r = await call(mode, "copy_layers_between_sprites", {
+          source: srcF, target: dstF, layer_names: ["hero", "missing-layer"],
+        });
+        expect(r.isError).toBeFalsy();
+        const data = parseText(r);
+        expect(data.copied).toEqual(["hero"]);
+        expect(data.missing).toEqual(["missing-layer"]);
+        const info = parseText(await call(mode, "get_sprite_info", { file: dstF }));
+        expect(info.layers.map((l: any) => l.name)).toContain("hero");
+        expect(info.frames.length).toBe(2);
+      });
+
+      it("measures and draws text from a bitmap font", async () => {
+        // build a minimal font fixture with the zero-dep encoder
+        const { encodePng } = await import("../../src/core/raster.js");
+        const fontDir = join(dir, `${mode}-font`);
+        mkdirSync(fontDir, { recursive: true });
+        const W = 8, H = 4;
+        const rgba = Buffer.alloc(W * H * 4, 0);
+        const put = (x: number, y: number) => rgba.set([0, 0, 0, 255], (y * W + x) * 4);
+        for (let y = 1; y <= 2; y++) for (let x = 0; x <= 1; x++) put(x, y); // 'A'
+        put(4, 0); // 'B'
+        writeFileSync(join(fontDir, "sheet.png"), encodePng(W, H, rgba));
+        writeFileSync(join(fontDir, "font.json"), JSON.stringify({
+          name: "e2efont", letter_gap: 1, space_width: 2,
+          sheets: [{ file: "sheet.png", cell_w: 4, cell_h: 4, ascent: 3, chars: ["AB"] }],
+        }));
+
+        const m = parseText(await call(mode, "measure_text", { text: "A", font: fontDir }));
+        expect(m).toMatchObject({ width: 2, height: 2 });
+
+        const f = join(dir, `${mode}-text.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 16, height: 16 });
+        const draw = await call(mode, "draw_text", {
+          file: f, text: "A", x: 2, y: 2, font: fontDir, color: "#ff0000",
+        });
+        expect(draw.isError).toBeFalsy();
+        const read = parseText(await call(mode, "read_pixels", { file: f, x: 2, y: 2, width: 2, height: 2 }));
+        expect(Object.values(read.palette)).toContain("#ff0000ff");
+
+        const list = parseText(await call(mode, "list_text_fonts", {}));
+        expect(Array.isArray(list.bitmap)).toBe(true);
       });
     });
   }

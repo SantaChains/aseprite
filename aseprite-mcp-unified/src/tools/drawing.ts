@@ -31,22 +31,36 @@ export const drawingTools: ToolDef[] = [
     schema: {
       file: fileArg,
       pixels: z.array(z.tuple([z.number().int(), z.number().int(), z.string()])).min(1).describe("List of [x, y, #hex]"),
+      symmetry: z.enum(["none", "x", "y", "xy"]).default("none")
+        .describe("Also draw each pixel mirrored around the canvas center (x = horizontally, y = vertically)"),
       layer: layerArg,
       frame: frameArg,
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const pts = pixelsLua(args.pixels as Pixel[]);
+      const sym = args.symmetry && args.symmetry !== "none" ? args.symmetry : null;
+      const symLua = !sym
+        ? ""
+        : sym === "xy"
+          ? `local mx, my = spr.width - 1 - p[1], spr.height - 1 - p[2]
+    pset(img, mx, my, p[3]); pset(img, p[1], my, p[3]); pset(img, mx, p[2], p[3])`
+          : sym === "x"
+            ? `pset(img, spr.width - 1 - p[1], p[2], p[3])`
+            : `pset(img, p[1], spr.height - 1 - p[2], p[3])`;
       const body = `
 ${luaOpen(file)}
 ${targetLua(args)}
 local pts = ${pts}
 app.transaction(function()
-  for _, p in ipairs(pts) do pset(img, p[1], p[2], p[3]) end
+  for _, p in ipairs(pts) do
+    pset(img, p[1], p[2], p[3])
+    ${symLua}
+  end
   commit_img()
 end)
 save(spr)
-ok_result({ drawn = #pts })
+ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -251,6 +265,49 @@ app.transaction(function()
 end)
 save(spr)
 ok_result({ filled = true })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "apply_dither_gradient",
+    description:
+      "Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering — the classic pixel-art blend " +
+      "that introduces no intermediate colors. Gradient runs color_start (top/left) to color_end (bottom/right).",
+    schema: {
+      file: fileArg,
+      x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1),
+      color_start: z.string(), color_end: z.string(),
+      horizontal: z.boolean().default(false),
+      layer: layerArg, frame: frameArg,
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const axis = args.horizontal ? `px - ${args.x}` : `py - ${args.y}`;
+      const span = args.horizontal ? args.width : args.height;
+      const body = `
+${luaOpen(file)}
+${targetLua(args)}
+local bayer = {
+  { 0,  8,  2, 10},
+  {12,  4, 14,  6},
+  { 3, 11,  1,  9},
+  {15,  7, 13,  5},
+}
+local c1 = ${luaColor(args.color_start)}
+local c2 = ${luaColor(args.color_end)}
+app.transaction(function()
+  for py = ${args.y}, ${args.y + args.height - 1} do
+    for px = ${args.x}, ${args.x + args.width - 1} do
+      local f = (${axis}) / math.max(1, ${span - 1})
+      local t = (bayer[(py % 4) + 1][(px % 4) + 1] + 0.5) / 16
+      pset(img, px, py, f >= t and c2 or c1)
+    end
+  end
+  commit_img()
+end)
+save(spr)
+ok_result({ filled = true, direction = "${args.horizontal ? "horizontal" : "vertical"}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
