@@ -19,10 +19,11 @@
 内层 fork：
 
     remote: https://github.com/billybasso/aseprite
-    HEAD:   e663fc399 trying to fix broken export (2021-02-07)
+    HEAD:   93d23fe Fixed null dereference when split layers is not selected（2026-12-21 复核）
     base:   v1.2.25
+    BTA 提交：e663fc399 之后另有 11 个（见 §10 增量分析；本指南 §3-§5 原基于 e663fc399 快照）
 
-Billy 的提交只有三个，全部在 2021-02-07：
+Billy 早期提交（2021-02-07）：
 
     50d192785 Added the ability to export Bean Tech animation files
     731d91c2b Merge branch 'bta-support' into master
@@ -304,3 +305,71 @@ linked 与 duplicated 图像未初始化。:1344 跳过这三类样例，但图�
     git -C aseprite show --stat 50d192785
     git -C aseprite show e663fc399 -- src/app/doc_exporter.cpp
     rg -n "createBTAFile|btaFilename" aseprite/src/app/doc_exporter.cpp
+
+## 10 增量分析：e663fc399 之后的 11 个提交（2026-12-21 补）
+
+原分析基于 2021-02-07 快照。复核发现 fork 此后继续演进到 `93d23fe`，共 11 个提交，核心是**两件事：BTA 格式补全层元数据，以及新增 Depth/Roughness 材质通道导出**。逐个拆解：
+
+### 10.1 提交时间线（旧 → 新）
+
+| 提交 | 内容 | 实质 |
+|---|---|---|
+| 2ffc7c7 adding bta support | BTA 旁路重新接入（pref.xml/导出对话框/strings），CMake 注册 | 重建 2021 那三笔的能力，与 e663fc399 前身并行 |
+| 75bac27 updating gitignore | 忽略导出目录 | 无 |
+| a1a647f frame positions sometimes zero | `doc_exporter.cpp` 两行 | 修帧坐标为零的取样 bug |
+| 851ee90 animation pointers to null | `anim->layers = nullptr` | 序列化后把残留指针字段清掉（防悬垂指针入文件） |
+| 93b81b7 **layer properties to bta** | +39/-7 | **格式实质增强**：层表加入 visible/name/blendMode/opacity |
+| 24bc726 exporter issues | +18/-11 | 导出器稳健性修补 |
+| 77546a3 animation format | 主要是误提交的 VS 工程文件（4286 行 asepriteSource/*） | 无实质（见 §10.4 缺陷） |
+| 3b7eb6f **Depth/Smoothness blend** | 新枚举 `DEPTH=19`、`SMOOTHNESS=20`；层属性对话框加项；默认导出目录 | **新能力第一笔** |
+| 51e8573 **depth/smoothness 贴图导出** | +328/-33：`renderMaterialSprite` 渲染旁路、材质贴图文档拼装、层配对 | **核心增量** |
+| 0e24fc9 **smoothness → roughness** | 改名 + roughness 预乘 alpha（`MUL_UN8(src_r, src_a)`） | 语义修正 |
+| 93d23fe split layers null deref | 两行空指针守卫 | 修复 |
+
+### 10.2 BTA 格式增量（93b81b7 + 851ee90）
+
+层表从"仅索引"补全为完整元数据：
+
+```
+anim->layers[i].visible   = layer->isVisible();
+anim->layers[i].name      = layer->name()            // strcpy，长度靠 BTA::Layer 固定缓冲
+anim->layers[i].blendMode = (ELayerBlendMode)static_cast<LayerImage*>(layer)->blendMode()
+anim->layers[i].opacity   = 透明层取自身；背景层强制 normal/255
+```
+
+要点：枚举直接复用 Aseprite 的 `BlendMode` 数值——**引擎侧必须按同一枚举表解释**，叉版本会错位；新增的 DEPTH/ROUGHNESS 也进了这张表。另外 BTA 是裸结构体 + memset 清零 + 手工偏移布局，层表排在 images 段之后（`layersOffset = imagesOffset + sizeof(Image)*numImages`）——仍是指针/ABI 入文件的形态，自研版本必须换成显式段表。
+
+### 10.3 材质通道：Depth / Roughness（3b7eb6f + 51e8573 + 0e24fc9）
+
+**"混合模式"其实是通道改写**，不是 alpha 合成。混合函数数学（`blend_funcs.cpp`）：
+
+```
+depth:      输出 = (src.R, backdrop.G, backdrop.B, backdrop.A)   // 深度写进红通道
+roughness:  输出 = (backdrop.R, src.G, backdrop.B, backdrop.A)   // 粗糙度写进绿通道
+roughness 预乘: src_r 先乘 src_a（MUL_UN8），透明像素不污染通道
+```
+
+即：把一张 depth 图设为 depth 混合模式叠在底图上，只有红通道被替换——一次 blend 拼出多通道材质图，不新增图像文档结构。**注意 depth 分支没有预乘 alpha**（只有 roughness 做了），半透明 depth 层会溢出，自研实现应统一预乘。
+
+导出链路（51e8573）：
+
+1. `renderMaterialSprite`（`render.cpp`）：照抄 `renderSample` 的取样路径，把整个图层组按 blend 规则渲进一张材质纹理；
+2. **层配对规则**：遍历图层，albedo/normal 层之后遇到同名 depth 层即 `captureDepthSampleForAdditive`——材质取样**复用 albedo sample 的 `inTextureBounds`**（同图集布局，引擎里两张贴图 UV 天然对齐）；
+3. 材质贴图拼装成独立 Doc，**底色清成绿色 `(0,255,0,255)` 作"无深度"标记色**，输出到 `../MaterialSprites/` 目录旁路保存。
+
+### 10.4 增量暴露的缺陷（接 §5）
+
+- `volatile int index = layerIndexMap[layer]`——volatile 当同步用，纯噪声；
+- `static_cast<LayerImage*>` 无 isTilemap/isGroup 检查，瓦片图层进导出会读越界；
+- depth 混合未预乘 alpha（见上）；
+- 77546a3 把 4286 行 IDE 工程文件误提交进仓库——fork 的提交卫生差，**按提交分析时要以 diff 内容为准，别信提交信息**；
+- `anim->layers = nullptr` 只清了导出后的运行时指针，文件里 Layer 段的指针字段形态未变。
+
+### 10.5 对自研管线的借鉴更新（接 §4/§6）
+
+1. **材质通道不要用混合模式实现**。这是把图集打包器当画布用的取巧：配对规则（同名约定）、标记色、通道语义全部隐式。自研版本在打包器里显式建模——每个 sample 声明 `channels: [albedo, depth, roughness]`，按通道分别渲进目标贴图的对应通道，零约定、零标记色。
+2. **材质贴图与 albedo 共用图集布局**（inTextureBounds 复用）这一点是对的，直接采纳：两张贴图一张 UV。
+3. "无深度"标记色改为引擎侧的 clear-value 约定或通道默认值，不要占用内容色。
+4. 层元数据（visible/name/blendMode/opacity）进运行时格式是正确方向，接 §6 的段表设计。
+
+（本节吸收完成，源克隆 `ref/billybasso-bta-export` 已删除；如需重审可从 https://github.com/billybasso/aseprite 重新拉取，提交列表见 §10.1。）
