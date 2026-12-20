@@ -1,24 +1,105 @@
 #!/usr/bin/env node
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { homedir } from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { BatchBackend } from "./backend/batch.js";
+import { LiveBackend } from "./backend/live.js";
+import { BackendRouter } from "./backend/router.js";
 import { detectAsepritePath, logDebug } from "./core/security.js";
-import { buildServer, VERSION } from "./server.js";
+import { buildServer, notifyToolsChanged, VERSION } from "./server.js";
+
+const TOKEN_FILE = join(homedir(), ".aseprite-mcp-unified", "token");
+const HELP = `aseprite-mcp-unified ${VERSION}
+
+  aseprite-mcp-unified               start the MCP server (stdio)
+  aseprite-mcp-unified token         print the live-bridge pairing token
+  aseprite-mcp-unified token --new   generate a new pairing token
+
+Environment:
+  ASEPRITE_PATH              Aseprite executable (required for batch mode)
+  ASEPRITE_MCP_PORT          live WebSocket port (default 9123)
+  ASEPRITE_MCP_TOKEN         live pairing token (else token file)
+  ASEPRITE_MCP_TOKEN_FILE    token file location (default ${TOKEN_FILE})
+  ASEPRITE_MCP_AUTOSAVE      backup copies folder, or "off" (default under os tmp)
+  ASEPRITE_MCP_AUTOSAVE_KEEP backup copies kept per sprite (default 5)
+  ASEPRITE_MCP_AUTOSAVE_DAYS delete backup copies older than this (default 14)
+  ASEPRITE_MCP_TIMEOUT       per-command timeout in ms (default 60000)
+  ASEPRITE_MCP_WORKER=0      disable the persistent batch worker
+  ASEPRITE_MCP_FORCE_BATCH=1 disable the live bridge entirely
+  ASEPRITE_MCP_ALLOW_LUA=1   register the run_lua tool`;
+
+async function token(renew: boolean): Promise<string> {
+  const env = process.env.ASEPRITE_MCP_TOKEN?.trim();
+  if (env && !renew) return env;
+  try {
+    const existing = (await readFile(TOKEN_FILE, "utf-8")).trim();
+    if (existing && !renew) return existing;
+  } catch { /* first run */ }
+  const token = randomBytes(24).toString("hex");
+  await mkdir(join(TOKEN_FILE, ".."), { recursive: true });
+  await writeFile(TOKEN_FILE, token + "\n", { mode: 0o600 });
+  await chmod(TOKEN_FILE, 0o600).catch(() => {});
+  return token;
+}
 
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "token") {
+    const renew = argv.includes("--new");
+    const t = await token(renew);
+    console.log(t);
+    console.error(renew
+      ? `New token written to ${TOKEN_FILE}. Paste it into Aseprite (File > MCP Unified Bridge...).`
+      : `Token file: ${TOKEN_FILE}`);
+    return;
+  }
+  if (argv[0] === "--help" || argv[0] === "-h") {
+    console.log(HELP);
+    return;
+  }
+
   const aseprite = detectAsepritePath();
   const worker = process.env.ASEPRITE_MCP_WORKER !== "0";
   const timeoutMs = Number(process.env.ASEPRITE_MCP_TIMEOUT ?? 60000);
-  const backend = new BatchBackend(aseprite, { worker, timeoutMs });
-  const server = buildServer(backend);
+  const batch = new BatchBackend(aseprite, { worker, timeoutMs });
 
-  console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} backend=batch worker=${worker} aseprite=${aseprite}`);
+  const forceBatch = process.env.ASEPRITE_MCP_FORCE_BATCH === "1";
+  let live: LiveBackend | null = null;
+  let router: BackendRouter | null = null;
+  let server: ReturnType<typeof buildServer> | null = null;
+
+  if (!forceBatch) {
+    const autosaveEnv = process.env.ASEPRITE_MCP_AUTOSAVE;
+    const autosaveDir = autosaveEnv === "off" ? null : (autosaveEnv || join(tmpdir(), "aseprite-mcp-unified-backups"));
+    const port = Number(process.env.ASEPRITE_MCP_PORT ?? 9123);
+    live = new LiveBackend({
+      port,
+      token: await token(false),
+      timeoutMs,
+      autosaveDir,
+      autosaveKeep: Number(process.env.ASEPRITE_MCP_AUTOSAVE_KEEP ?? 5),
+      autosaveDays: Number(process.env.ASEPRITE_MCP_AUTOSAVE_DAYS ?? 14),
+      asepritePath: aseprite,
+      onChange: () => { if (server && router) notifyToolsChanged(server); },
+    });
+    router = new BackendRouter(live, batch);
+    logDebug(`live bridge listening on 127.0.0.1:${port} (autosave: ${autosaveDir ?? "off"})`);
+  }
+
+  const backend: BackendRouter | BatchBackend = router ?? batch;
+  server = buildServer(backend);
+
+  console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} backend=${backend.kind} worker=${worker} aseprite=${aseprite}`);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   logDebug("connected via stdio");
 
   const shutdown = async () => {
     await backend.close();
-    await server.close();
+    await server!.close();
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

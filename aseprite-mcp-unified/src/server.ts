@@ -1,16 +1,19 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import type { Backend } from "./backend/types.js";
 import { INSTRUCTIONS } from "./instructions.js";
 import { canvasTools } from "./tools/canvas.js";
 import { drawingTools } from "./tools/drawing.js";
 import { frameTools, layerTools } from "./tools/layers.js";
+import { liveTools } from "./tools/live.js";
 import { paletteTools } from "./tools/palette.js";
 import { exportTools } from "./tools/export.js";
 import { viewTools } from "./tools/view.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
-import type { ToolDef } from "./tools/registry.js";
+import { fail, type ToolDef, type ToolResult } from "./tools/registry.js";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 export function allTools(): ToolDef[] {
   return [
@@ -21,20 +24,66 @@ export function allTools(): ToolDef[] {
     ...paletteTools,
     ...exportTools,
     ...viewTools,
+    ...liveTools,
     ...(ALLOW_LUA ? [runLuaTool] : []),
   ];
 }
 
-// Build the MCP server and register every tool the active backend supports.
-export function buildServer(backend: Backend): McpServer {
-  const server = new McpServer({ name: "aseprite-mcp-unified", version: VERSION }, { instructions: INSTRUCTIONS });
-  for (const tool of allTools()) {
-    if (tool.capability && !backend.capabilities.has(tool.capability)) continue;
-    server.registerTool(
-      tool.name,
-      { description: tool.description, inputSchema: tool.schema },
-      async (args: Record<string, unknown>) => tool.handler(args ?? {}, { backend }) as any
-    );
+const TOOLS = allTools();
+const SCHEMAS = new Map<string, Record<string, unknown>>();
+function jsonSchema(t: ToolDef): Record<string, unknown> {
+  let s = SCHEMAS.get(t.name);
+  if (!s) {
+    s = z.toJSONSchema(z.object(t.schema)) as Record<string, unknown>;
+    SCHEMAS.set(t.name, s);
   }
+  return s;
+}
+
+const asContent = (r: ToolResult) => ({ content: r.content, ...(r.isError ? { isError: true } : {}) });
+
+// Build the MCP server. tools/list is computed per request so capability
+// negotiation follows the active backend; clients are nudged with
+// tools/list_changed when the router switches.
+export function buildServer(backend: Backend): Server {
+  const server = new Server(
+    { name: "aseprite-mcp-unified", version: VERSION },
+    { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: true } } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: TOOLS
+      .filter((t) => !t.capability || backend.capabilities.has(t.capability))
+      .map((t) => ({ name: t.name, description: t.description, inputSchema: jsonSchema(t) })),
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const name = req.params.name;
+    const def = TOOLS.find((t) => t.name === name);
+    if (!def) return asContent(fail(`Unknown tool: ${name}`));
+    if (def.capability && !backend.capabilities.has(def.capability)) {
+      return asContent(fail(
+        `Tool '${name}' requires the live backend (an Aseprite editor connected via the MCP Unified Bridge extension). ` +
+        `Active backend: ${backend.kind}.`,
+        ["Launch Aseprite, open File > MCP Unified Bridge, paste the token from `aseprite-mcp-unified token` and Connect"],
+      ));
+    }
+    const parsed = z.object(def.schema).safeParse(req.params.arguments ?? {});
+    if (!parsed.success) {
+      return asContent(fail(`Invalid arguments for '${name}': ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`));
+    }
+    try {
+      return asContent(await def.handler(parsed.data, { backend }));
+    } catch (err) {
+      return asContent(fail(`Tool '${name}' crashed: ${(err as Error).message}`));
+    }
+  });
+
   return server;
+}
+
+// Notify connected MCP clients that the tool list changed (backend switch).
+export function notifyToolsChanged(server: Server): void {
+  const anyServer = server as unknown as { sendToolListChanged?: () => Promise<void> };
+  anyServer.sendToolListChanged?.().catch(() => {});
 }

@@ -8,7 +8,7 @@
 
 ## 状态
 
-M1（batch 后端 + 核心工具）已落地，对真实 Aseprite 1.3.18 通过 e2e。live 后端、Godot/LDtk 导出等见路线图。
+M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（batch 18 + live 6，GUI 构建实测）。Godot/LDtk 导出等见路线图。
 
 ## 快速开始
 
@@ -19,6 +19,15 @@ npm run build
 $env:ASEPRITE_PATH = "D:\path\to\aseprite.exe"   # PowerShell
 npm start                                         # stdio MCP 服务器
 ```
+
+### live 模式（操作运行中的编辑器）
+
+1. 生成配对令牌：`node dist/index.js token`（粘贴进扩展窗口）
+2. Aseprite：Preferences > Extensions 安装 `extension/`（或把 `extension/` 目录放入 Aseprite 扩展目录），重启
+3. 打开 sprite，运行 File > MCP Unified Bridge...，粘贴令牌，Connect
+4. 服务器启动时自动监听（默认 127.0.0.1:9123）；编辑器连上后 `tools/list` 自动追加 `history / select / changes / backups` 并切换到 live 后端，断开则回落 batch
+
+扩展窗口另有 "Allow arbitrary Lua code" 开关，是 `run_lua` 的第二重 opt-in（第一重是服务端 `ASEPRITE_MCP_ALLOW_LUA=1`）。
 
 MCP 客户端配置（Claude Desktop / Cursor / VS Code 等）：
 
@@ -38,23 +47,32 @@ MCP 客户端配置（Claude Desktop / Cursor / VS Code 等）：
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `ASEPRITE_PATH` | 自动探测 | Aseprite 可执行文件路径 |
-| `ASEPRITE_MCP_BACKEND` | `batch` | `batch`（M1）；`live`（M2） |
+| `ASEPRITE_PATH` | 自动探测 | Aseprite 可执行文件路径（batch 后端 / CLI 导出用） |
+| `ASEPRITE_MCP_PORT` | `9123` | live WebSocket 端口 |
+| `ASEPRITE_MCP_TOKEN` / `ASEPRITE_MCP_TOKEN_FILE` | `~/.aseprite-mcp-unified/token` | live 配对令牌 |
+| `ASEPRITE_MCP_AUTOSAVE` | 系统 tmp 下 | live 自动备份目录；`off` 关闭；改动的 sprite 2s 后存副本，按 `KEEP`/`DAYS` 清理 |
+| `ASEPRITE_MCP_FORCE_BATCH` | unset | `1` 禁用 live 桥接（纯无头） |
 | `ASEPRITE_MCP_WORKER` | `1` | batch 下用持久 worker（`0` 回退每调用子进程） |
 | `ASEPRITE_MCP_TIMEOUT` | `60000` | 单次操作超时（ms） |
 | `ASEPRITE_MCP_ALLOW_LUA` | unset | `1` 才注册 `run_lua`（另需客户端确认，双重 opt-in） |
 | `DEBUG` | unset | `true` 输出 stderr 调试日志 |
 
+`aseprite-mcp-unified token [--new]` 子命令打印/轮换配对令牌。
+
 ## 架构
 
 ```
 MCP client ⇄ stdio ⇄ unified server
-                       ├─ tools/      统一 schema + capability 标注
+                       ├─ tools/      统一 schema + capability 标注（tools/list 按后端动态过滤）
                        ├─ core/       pixelmap / color(OKLCH) / raster(PNG) / security
+                       ├─ lua/        共享 snippet 库（live 与 batch 单源，杜绝双实现漂移）
                        └─ backend/
                            ├─ batch   持久 worker（io.read 循环）/ 每调用子进程
-                           └─ live    WS ⇄ Aseprite 扩展（M2）
+                           ├─ live    WS ⇄ Aseprite 扩展（HMAC 协议 v2、sprite guard、autosave、watch）
+                           └─ router  能力协商：live 已连接优先，batch 兜底；CLI 导出恒走 batch
 ```
+
+**eval 单源模型**：live 扩展是薄壳（auth + `_eval`/`_info`/`_backup`/`_changes` 四个内部 op），服务端把与 batch 完全相同的 Lua 体经 WS 发给编辑器内 `load()` 执行——同一工具在两个后端跑同一份 Lua，一致性几乎免费。guard 按编辑器内 sprite id 断言防切 tab；变更类操作 2s 后由服务端触发 `_backup` 写副本。
 
 batch 持久 worker 已验证：单 Aseprite 进程经 stdin 逐行接收 JSON 命令、stdout 回 `__MCP_RESULT__` 结果，消除每调用 300–800ms 冷启动。
 
@@ -65,17 +83,25 @@ batch 持久 worker 已验证：单 Aseprite 进程经 stdin 逐行接收 JSON �
 - **静态导出单文件**：多帧 sprite `--save-as out.png` 会写 `out1.png/out2.png`。`export_image` 对 png/jpg/bmp 前置 `--frame-range 1,1`（必须在 `--save-as` 之前）取首帧单图；GIF 保留全帧动画。
 - **`Image(w,h,mode)` 参数序**、`Sprite(w,h,mode)` 自动建默认层+cel、`tostring(blendMode)` 返回数字串——均按本体 `src/app/script/*_class.cpp` 核实，规避了 ts-mcp 的参数序颠倒缺陷。
 
+### undo 语义（实测 1.3.18，三家参考实现均未覆盖的坑）
+
+- **`app.transaction` 会吞掉就地 `cel.image:putPixel` 的 undo 记录**；事务外修改反而入栈。因此 live 下 `_eval` 不包事务，像素修改统一走 **copy-modify-writeback**（画在 `Image(cel.image)` 副本上，最后 `cel.image = img` setter 提交，单 undo step）。
+- **`spr:saveAs` 之后，新 sprite 预置 cel 上的就地修改不再可撤销**。live 后端把共享 `save(spr)` helper 降级为 no-op（`SAVE_FILE=false`，由扩展注入）：编辑器内存即真相，落盘交给用户保存与 autosave 副本；batch 语义不受影响。
+- 绘制一律经 `cel_img(cel)` helper：画在副本、写回 setter。`app.useTool` 原生笔刷路径本就由编辑器记录 undo，不需此处理。
+
 ## 测试
 
 ```bash
-npm test              # 单元测试（pixelmap/color/security/raster）
-npm run test:e2e      # 对真实 Aseprite 的集成测试（需 ASEPRITE_PATH）
+npm test              # 单元测试（pixelmap/color/security/raster + live 协议/router 协商）
+npm run test:e2e      # 对真实 Aseprite：batch 18 项 + live 6 项
 ```
+
+live e2e 会启动 **GUI 构建** 的 Aseprite（`build-ui/bin/aseprite.exe` 或官方安装版）运行脚本化伪扩展：WS 回调经 `ui::execute_from_ui_thread` 派发，`-b` 无头模式没有消息泵、回调永不触发，因此 live 链路只能用 GUI 进程验证（已实测）。覆盖：认证握手、guard 切换检测、双后端同一 op 结果一致性、undo、selection、autosave 落盘、客户端死亡后 batch 兜底。
 
 ## 路线图
 
-- M1 batch 后端 + 核心工具 + 三层测试脚手架 ← 当前
-- M2 live 后端（协议/扩展移植 + guard/autosave/watch/undo + 能力协商）
+- M1 batch 后端 + 核心工具 + 三层测试脚手架 ✓
+- M2 live 后端（eval 单源 + guard/autosave/watch/undo + 能力协商 + 双后端一致性） ✓ ← 当前
 - M3 算法移植（fx/anim/tilemap/slices/text/quality）
 - M4 Godot/LDtk 导出、Lospec、MCP resources/prompts、HTTP 多会话、对称绘画
 - M5 打包（npm + .aseprite-extension + Docker）
@@ -90,7 +116,7 @@ npm run test:e2e      # 对真实 Aseprite 的集成测试（需 ASEPRITE_PATH�
   借鉴：共享 Lua 片段库（`FIND_LAYER` 组路径回溯解析、`NORMALIZE_CEL` 全局坐标重锚定、`ISOLATE_LAYER` 单层隔离）、`draw_rows/read_rows` 像素文本往返、色阶/抖动/补间/lint/tilemap/slices/文本渲染的算法思路、`view_sprite` 多帧标尺网格与 1568px 客户端适配常量、内嵌像素画规则的 instructions、对真实 Aseprite 跑集成测试的方法。
 
 - **[sloplink/aseprite-mcp](https://github.com/sloplink/aseprite-mcp)**（Node + Lua 扩展，本地 `../ref/aseprite-mcp`）
-  借鉴：live WebSocket 桥接协议与双向 HMAC-SHA256 认证、sprite guard、自动备份、watch 协作、selection 集成；`pixel_map`（palette + rows + stamps + place + file 侧信道）token 高效协议；OKLCH 感知均匀色阶与光源方向感知的选择性描边；零依赖 PNG 编码器与 critique 五联评审图；server/extension/protocol 版本握手；三层测试体系。本项目的颜色引擎与 PNG 光栅化直接移植自此。
+  借鉴：live WebSocket 桥接协议与双向 HMAC-SHA256 认证（协议 v2 原样沿用）、sprite guard、自动备份、watch 协作、selection 集成；`extension/sha256.lua` 与认证/dialog 流程逐段移植自其 `plugin.lua`/`handlers.lua`；`pixel_map`（palette + rows + stamps + place + file 侧信道）token 高效协议；OKLCH 感知均匀色阶与光源方向感知的选择性描边；零依赖 PNG 编码器与 critique 五联评审图；server/extension/protocol 版本握手；三层测试体系。本项目的颜色引擎与 PNG 光栅化直接移植自此。其 `run_lua` 的 `load()` 路径还证明了扩展内 eval 的可行性，是 M2 eval 单源模型的前提。
 
 - **[ayigityol/aseprite-mcp](https://github.com/ayigityol/aseprite-mcp)**（TypeScript，本地 `../ref/js-mcp`）
   借鉴：细线像素算法（Bresenham/中点圆）与粗线 `app.useTool` 原生笔刷的双路径取舍、`execFile` 参数数组无 shell 执行、pcall 包裹与结构化结果协议、snake/camel 参数兼容、附 "Possible solutions" 的错误响应。

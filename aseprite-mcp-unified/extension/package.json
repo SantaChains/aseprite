@@ -1,0 +1,14 @@
+{
+  "name": "aseprite-mcp-unified-bridge",
+  "displayName": "MCP Unified Bridge",
+  "description": "Live bridge for the aseprite-mcp-unified server: an AI assistant draws in the open editor. Thin eval shell; algorithm logic lives in the shared server Lua library.",
+  "version": "0.1.0",
+  "author": { "name": "JliuPureey" },
+  "license": "MIT",
+  "categories": [ "Scripts" ],
+  "contributes": {
+    "scripts": [
+      { "path": "./main.lua" }
+    ]
+  }
+}

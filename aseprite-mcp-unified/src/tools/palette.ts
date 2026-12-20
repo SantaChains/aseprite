@@ -39,7 +39,7 @@ spr:setPalette(p)
 save(spr)
 ok_result({ size = ${args.colors.length} })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -67,7 +67,7 @@ spr:setPalette(p)
 save(spr)
 ok_result({ size = ${ramp.length} })
 `;
-      const r = await bodyResult(ctx, body);
+      const r = await bodyResult(ctx, body, { mutating: true });
       return r.isError ? r : json({ ramp, appliedTo: args.file });
     },
   },

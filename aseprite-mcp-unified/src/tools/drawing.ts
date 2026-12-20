@@ -16,7 +16,7 @@ function pixelsLua(pixels: Pixel[]): string {
 function targetLua(args: Record<string, any>): string {
   const layer = args.layer ? `"${args.layer.replace(/"/g, '\\"')}"` : "nil";
   const frame = args.frame ?? "nil";
-  return `local cel = target_cel(spr, ${layer}, ${frame}, true)\nlocal img = cel.image`;
+  return `local cel = target_cel(spr, ${layer}, ${frame}, true)\nlocal img, commit_img = cel_img(cel)`;
 }
 
 function activeLua(args: Record<string, any>): string {
@@ -41,11 +41,14 @@ export const drawingTools: ToolDef[] = [
 ${luaOpen(file)}
 ${targetLua(args)}
 local pts = ${pts}
-app.transaction(function() for _, p in ipairs(pts) do pset(img, p[1], p[2], p[3]) end end)
+app.transaction(function()
+  for _, p in ipairs(pts) do pset(img, p[1], p[2], p[3]) end
+  commit_img()
+end)
 save(spr)
 ok_result({ drawn = #pts })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -79,11 +82,14 @@ ok_result({ drawn = #pts })
 ${luaOpen(file)}
 ${targetLua(args)}
 local pts = ${pixelsLua(pixels)}
-app.transaction(function() for _, p in ipairs(pts) do pset(img, p[1], p[2], p[3]) end end)
+app.transaction(function()
+  for _, p in ipairs(pts) do pset(img, p[1], p[2], p[3]) end
+  commit_img()
+end)
 save(spr)
 ok_result({ drawn = #pts })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -154,6 +160,7 @@ app.transaction(function()
     if e2>=dy then err=err+dy; x0=x0+sx end
     if e2<=dx then err=err+dx; y0=y0+sy end
   end
+  commit_img()
 end)
 save(spr)
 ok_result({ drawn = true })
@@ -169,7 +176,7 @@ save(spr)
 ok_result({ drawn = true })
 `;
       }
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -195,7 +202,7 @@ end)
 save(spr)
 ok_result({ drawn = true })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -221,7 +228,7 @@ end)
 save(spr)
 ok_result({ drawn = true })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -245,7 +252,7 @@ end)
 save(spr)
 ok_result({ filled = true })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
 ];

@@ -29,7 +29,7 @@ end)
 save(spr)
 ok_result({ layer = "${luaEscape(args.name ?? "Layer")}", layers = #spr.layers })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -46,7 +46,7 @@ app.transaction(function() spr:deleteLayer(l) end)
 save(spr)
 ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -74,7 +74,7 @@ app.transaction(function() ${sets.join("\n")} end)
 save(spr)
 ok_result({ updated = "${luaEscape(args.name)}" })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -116,7 +116,7 @@ end)
 save(spr)
 ok_result({ frames = #spr.frames })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -132,7 +132,7 @@ app.transaction(function() spr:deleteFrame(${args.frame}) end)
 save(spr)
 ok_result({ frames = #spr.frames })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -156,7 +156,7 @@ end)
 save(spr)
 ok_result({ frames = #spr.frames })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {

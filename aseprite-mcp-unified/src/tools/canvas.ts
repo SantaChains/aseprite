@@ -26,7 +26,7 @@ ${bg}
 spr:saveAs("${luaPath(file)}")
 ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, colorMode = "${args.colorMode ?? "rgb"}", layers = #spr.layers, frames = #spr.frames })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -69,7 +69,7 @@ spr:resize(${args.width}, ${args.height})
 save(spr)
 ok_result({ width = spr.width, height = spr.height })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
@@ -84,7 +84,7 @@ spr:crop(Rectangle(${args.x}, ${args.y}, ${args.width}, ${args.height}))
 save(spr)
 ok_result({ width = spr.width, height = spr.height })
 `;
-      return bodyResult(ctx, body);
+      return bodyResult(ctx, body, { mutating: true });
     },
   },
 ];

@@ -62,6 +62,17 @@ local function normalize_cel(spr, layer, frame, create)
 end
 `;
 
+// Copy-modify-writeback: in-place edits on cel.image bypass the undo record
+// (in particular on the preset cel of a freshly created sprite — verified on
+// 1.3.18). Draw on a copy and commit with the cel.image setter, which is
+// undoable and stays a single step inside a transaction.
+export const CEL_IMG = `
+local function cel_img(cel)
+  local img = Image(cel.image)
+  return img, function() cel.image = img end
+end
+`;
+
 // Bounds-guarded putPixel.
 export const PSET = `
 local function pset(img, x, y, color)
@@ -93,7 +104,14 @@ local function ok_result(t)
   t.ok = true
   print("${RESULT_MARKER}" .. json.encode(t))
 end
-local function save(spr) spr:saveAs(spr.filename) end
+-- Save to the sprite file. Skipped on the live backend (SAVE_FILE=false, set
+-- by the extension): the editor keeps the sprite in memory and saving would
+-- clear the undo history — in-place pixel edits after saveAs stop being
+-- undoable (verified on 1.3.18). Live persistence = user save + autosave.
+local function save(spr)
+  if SAVE_FILE == false then return end
+  spr:saveAs(spr.filename)
+end
 -- Cross-version palette access: older Aseprite exposes spr.palette; 1.3.18+
 -- exposes spr.palettes (a per-frame list). Try the singular, fall back to [1].
 local function get_palette(spr)
@@ -103,7 +121,7 @@ local function get_palette(spr)
 end
 `;
 
-export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + PSET + HELPERS;
+export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS;
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.

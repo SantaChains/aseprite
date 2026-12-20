@@ -1,8 +1,8 @@
 import type { z } from "zod";
-import type { Backend } from "../backend/types.js";
+import type { Backend, ExecOpts, LiveOnly } from "../backend/types.js";
 import type { ScriptResult } from "../core/result.js";
 
-export interface ToolContext { backend: Backend }
+export interface ToolContext { backend: Backend & Partial<LiveOnly> }
 
 export type Content =
   | { type: "text"; text: string }
@@ -34,12 +34,12 @@ export function image(png: Buffer, note?: string): ToolResult {
 }
 
 // Run a Lua operation body and map the structured result to a tool result.
-export async function runBody(ctx: ToolContext, body: string): Promise<ScriptResult> {
-  return ctx.backend.exec(body);
+export async function runBody(ctx: ToolContext, body: string, opts?: ExecOpts): Promise<ScriptResult> {
+  return ctx.backend.exec(body, opts);
 }
 
-export async function bodyResult(ctx: ToolContext, body: string): Promise<ToolResult> {
-  const r = await runBody(ctx, body);
+export async function bodyResult(ctx: ToolContext, body: string, opts?: ExecOpts): Promise<ToolResult> {
+  const r = await runBody(ctx, body, opts);
   if (!r.ok) return fail(r.error ?? "script failed");
   return json(r.data ?? { ok: true });
 }

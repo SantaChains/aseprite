@@ -45,7 +45,7 @@ export class BatchBackend implements Backend {
     this.timeoutMs = opts.timeoutMs ?? 60000;
   }
 
-  async exec(body: string): Promise<ScriptResult> {
+  async exec(body: string, _opts?: import("./types.js").ExecOpts): Promise<ScriptResult> {
     if (this.closed) return { ok: false, error: "backend closed" };
     if (this.useWorker) {
       try {

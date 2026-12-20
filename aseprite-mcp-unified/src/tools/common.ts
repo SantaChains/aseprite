@@ -5,9 +5,15 @@ export function spritePath(file: string): string {
   return resolveUserPath(file);
 }
 
-// Lua lines to open a sprite by absolute path, failing loudly if missing.
+// Lua lines to resolve a sprite by absolute path: reuse an already-open sprite
+// (avoids piling up tabs in the live editor; also reuses the batch worker's
+// resident copy), only fall back to app.open when it is not loaded yet.
 export function luaOpen(absPath: string): string {
-  return `local spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file")`;
+  return `local spr = nil
+for _, s in ipairs(app.sprites) do
+  if s.filename == "${luaPath(absPath)}" then spr = s break end
+end
+if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end`;
 }
 
 export const MODE_MAP: Record<string, string> = {

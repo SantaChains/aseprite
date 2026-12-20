@@ -17,7 +17,7 @@ export const runLuaTool: ToolDef = {
   },
   handler: async (args, ctx) => {
     const open = args.file ? `local spr = assert(app.open("${args.file.replace(/\\/g, "/").replace(/"/g, '\\"')}"), "Cannot open sprite")\n` : "";
-    const r = await ctx.backend.exec(open + args.script);
+    const r = await ctx.backend.exec(open + args.script, { lua: true });
     if (!r.ok) return fail(r.error ?? "script failed");
     return json(r.data ?? { stdout: r.stdout ?? "" });
   },
