@@ -3,7 +3,7 @@ import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
 import { luaEscape, resolveUserPath } from "../core/security.js";
 import { fail, json, text, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
-import { writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 
@@ -177,9 +177,11 @@ error("Tag not found: ${luaEscape(args.tag)}")
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const output = resolveUserPath(args.output);
+      const dumpPath = output + ".raw";
+      const dumpLua = luaEscape(dumpPath.replaceAll("\\", "/"));
       const body = `
 ${luaOpen(file)}
-local out = { width = spr.width, height = spr.height, frames = {}, layers = {}, tags = {} }
+local out = { width = spr.width, height = spr.height, colorMode = tonumber(spr.colorMode) or -1, frames = {}, layers = {}, tags = {} }
 for _, layer in ipairs(spr.layers) do
   if not layer.isGroup then
     local l = { name = layer.name, visible = layer.isVisible == true, blendMode = tonumber(layer.blendMode) or 0, opacity = 255 }
@@ -192,6 +194,15 @@ end
 for _, tag in ipairs(spr.tags) do
   out.tags[#out.tags + 1] = { name = tag.name, from = tag.fromFrame.frameNumber, to = tag.toFrame.frameNumber, direction = tonumber(tag.aniDir) or 0 }
 end
+-- ColorMode.RGB=0: dump raw straight-RGBA buffers via the official Image.bytes
+-- property (batch mode has full io access; avoids per-pixel Lua round-trips).
+-- ColorMode.INDEXED=2: map indices through palette 1 (getPixel returns the
+-- palette index, not a color). Other modes fall back to per-pixel collection.
+local dumpFile = nil
+if out.colorMode == 0 then
+  dumpFile = io.open("${dumpLua}", "wb")
+  if not dumpFile then error("Cannot open BTA dump file: ${dumpLua}") end
+end
 for fi, frame in ipairs(spr.frames) do
   local f = { duration = math.floor(frame.duration * 1000 + 0.5), cells = {} }
   for _, layer in ipairs(spr.layers) do
@@ -199,19 +210,36 @@ for fi, frame in ipairs(spr.frames) do
       local cel = layer:cel(frame)
       if cel then
         local img = cel.image
-        local hex = {}
-        for y = 0, img.height - 1 do
-          local row = {}
-          for x = 0, img.width - 1 do
-            row[#row + 1] = string.format("%02x%02x%02x%02x",
-              app.pixelColor.rgbaR(img:getPixel(x, y)),
-              app.pixelColor.rgbaG(img:getPixel(x, y)),
-              app.pixelColor.rgbaB(img:getPixel(x, y)),
-              app.pixelColor.rgbaA(img:getPixel(x, y)))
+        if dumpFile then
+          dumpFile:write(img.bytes)
+          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y }
+        elseif out.colorMode == 2 then
+          local pal = spr.palettes[1]
+          local hex = {}
+          for y = 0, img.height - 1 do
+            local row = {}
+            for x = 0, img.width - 1 do
+              local c = pal:getColor(img:getPixel(x, y) & 0xFF)
+              row[#row + 1] = string.format("%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+            end
+            hex[#hex + 1] = table.concat(row)
           end
-          hex[#hex + 1] = table.concat(row)
+          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
+        else
+          local hex = {}
+          for y = 0, img.height - 1 do
+            local row = {}
+            for x = 0, img.width - 1 do
+              row[#row + 1] = string.format("%02x%02x%02x%02x",
+                app.pixelColor.rgbaR(img:getPixel(x, y)),
+                app.pixelColor.rgbaG(img:getPixel(x, y)),
+                app.pixelColor.rgbaB(img:getPixel(x, y)),
+                app.pixelColor.rgbaA(img:getPixel(x, y)))
+            end
+            hex[#hex + 1] = table.concat(row)
+          end
+          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
         end
-        f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
       else
         f.cells[#f.cells + 1] = false
       end
@@ -219,14 +247,29 @@ for fi, frame in ipairs(spr.frames) do
   end
   out.frames[#out.frames + 1] = f
 end
-ok_result(out)
+if dumpFile then
+  dumpFile:close()
+  out.dump = "${dumpLua}"
+end
+ok_result(out
+)
 `;
       const r = await ctx.backend.exec(body);
       if (!r.ok) return fail(r.error ?? "BTA collection failed");
       const d = r.data as any;
       if (!d || !d.ok) return fail("BTA collection returned no data");
+      let dump: Buffer | null = null;
+      if (d.dump) {
+        try {
+          dump = readFileSync(d.dump);
+        } finally {
+          try { unlinkSync(d.dump); } catch { /* already gone */ }
+        }
+      }
       const sprite: BtaSprite = { width: d.width, height: d.height, images: [], layers: d.layers, frames: [], tags: d.tags };
       const imageIndex = new Map<string, number>();
+      let offset = 0;
+      if (d.colorMode === 0 && !dump) return fail("RGBA dump file missing");
       for (const f of d.frames) {
         const indices: number[] = [];
         f.cells.forEach((cell: any) => {
@@ -234,10 +277,9 @@ ok_result(out)
             indices.push(0xffffffff);
             return;
           }
-          const key = `${cell.w}x${cell.h}:${cell.pixels}`;
-          let idx = imageIndex.get(key);
-          if (idx === undefined) {
-            const rgba = Buffer.alloc(cell.w * cell.h * 4);
+          let rgba: Buffer;
+          if (cell.pixels !== undefined) {
+            rgba = Buffer.alloc(cell.w * cell.h * 4);
             for (let i = 0; i < cell.w * cell.h; i++) {
               const hex = cell.pixels.slice(i * 8, i * 8 + 8);
               rgba[i * 4] = parseInt(hex.slice(0, 2), 16);
@@ -245,6 +287,14 @@ ok_result(out)
               rgba[i * 4 + 2] = parseInt(hex.slice(4, 6), 16);
               rgba[i * 4 + 3] = parseInt(hex.slice(6, 8), 16);
             }
+          } else {
+            const len = cell.w * cell.h * 4;
+            rgba = dump!.subarray(offset, offset + len);
+            offset += len;
+          }
+          const key = `${cell.w}x${cell.h}:${rgba.toString("base64")}`;
+          let idx = imageIndex.get(key);
+          if (idx === undefined) {
             idx = sprite.images.length;
             imageIndex.set(key, idx);
             sprite.images.push({ width: cell.w, height: cell.h, rgba });
