@@ -267,6 +267,36 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(parseText(await call(mode, "list_slices", { file: f })).count).toBe(0);
       });
 
+      it("exports a layer and a tag", async () => {
+        const f = join(dir, `${mode}-export2.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "add_layer", { file: f, name: "obj" });
+        await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ff0000" }, rows: ["kk"], x: 1, y: 1 });
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "set_tag", { file: f, name: "idle", from_frame: 1, to_frame: 2 });
+
+        const l1 = join(dir, `${mode}-layer.png`);
+        const r1 = await call(mode, "export_layer", { file: f, layer: "obj", output: l1, scale: 2 });
+        expect(r1.isError).toBeFalsy();
+        expect(existsSync(l1)).toBe(true);
+
+        const l2 = join(dir, `${mode}-all.png`);
+        const r2 = await call(mode, "export_layer", { file: f, output: l2 });
+        expect(r2.isError).toBeFalsy();
+        expect(existsSync(l2)).toBe(true);
+
+        const tagFrames = join(dir, `${mode}-idle.png`);
+        const r3 = await call(mode, "export_tag", { file: f, tag: "idle", output: tagFrames, mode: "frames" });
+        expect(r3.isError).toBeFalsy();
+        expect(existsSync(join(dir, `${mode}-idle1.png`))).toBe(true);
+        expect(existsSync(join(dir, `${mode}-idle2.png`))).toBe(true);
+
+        const sheet = join(dir, `${mode}-idle-sheet.png`);
+        const r4 = await call(mode, "export_tag", { file: f, tag: "idle", output: sheet, mode: "sheet" });
+        expect(r4.isError).toBeFalsy();
+        expect(existsSync(sheet)).toBe(true);
+      });
+
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
