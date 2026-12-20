@@ -8,7 +8,7 @@
 
 ## 状态
 
-M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（batch 26 + live 6，GUI 构建实测）。M3a 调色板域再增 5 工具（预设/量化/重映射/颜色模式），共 31 工具。Godot/LDtk 导出等见路线图。
+M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（GUI 构建实测）。M3a 调色板域 5 工具（预设/量化/重映射/颜色模式，颜色入口函数自 handlers.lua 吸收进 Lua 单源）；M3b 质量域 4 工具（lint/边界/帧对比/颜色直方图，连通性分析在 TS core 可单测）。共 35 工具。Godot/LDtk 导出等见路线图。
 
 ## 快速开始
 
@@ -104,7 +104,7 @@ live e2e 会启动 **GUI 构建** 的 Aseprite（`build-ui/bin/aseprite.exe` 或
 
 - M1 batch 后端 + 核心工具 + 三层测试脚手架 ✓
 - M2 live 后端（eval 单源 + guard/autosave/watch/undo + 能力协商 + 双后端一致性） ✓
-- M3 算法移植：M3a 调色板（10 内置预设、量化、重映射、颜色模式转换；颜色入口函数自 handlers.lua 吸收进 Lua 单源）✓ ← 当前，其余 fx/anim/tilemap/slices/text/quality 进行中
+- M3 算法移植：M3a 调色板（10 内置预设、量化、重映射、颜色模式转换；颜色入口函数自 handlers.lua 吸收进 Lua 单源）✓；M3b 质量（lint/bounds/compare_frames/color_stats，渲染合成帧尊重可见性与混合模式）✓ ← 当前，其余 fx/anim/tilemap/slices/text 进行中
 - M4 Godot/LDtk 导出、Lospec、MCP resources/prompts、HTTP 多会话、对称绘画
 - M5 打包（npm + .aseprite-extension + Docker）
 

@@ -126,6 +126,39 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(Object.values(read.palette)).toContain("#0000ffff");
       });
 
+      it("lints, bounds, compares and histograms", async () => {
+        // fresh 8x8 file: a 2x2 blob + a lone pixel
+        const f = join(dir, `${mode}-quality.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        await call(mode, "pixel_map", {
+          file: f, palette: { k: "#ff0000", z: "#00ff00" },
+          rows: ["kk", "kk"], x: 1, y: 1,
+        });
+        await call(mode, "pixel_map", { file: f, palette: { z: "#00ff00" }, rows: ["z"], x: 6, y: 6 });
+
+        const lint = parseText(await call(mode, "lint_sprite", { file: f, frame: 1 }));
+        expect(lint.pieces).toBe(2);
+        expect(lint.mainPiecePixels).toBe(4);
+        expect(lint.lonePixelCount).toBe(1);
+        expect(lint.lonePixels[0]).toEqual({ x: 6, y: 6 });
+
+        const bounds = parseText(await call(mode, "get_bounds", { file: f, frames: [1] }));
+        expect(bounds.frames[0]).toMatchObject({ frame: 1, x: 1, y: 1, width: 6, height: 6 });
+
+        const cmp = parseText(await call(mode, "compare_frames", { file: f, frame_a: 1, frame_b: 1 }));
+        expect(cmp.changed_pixels).toBe(0);
+
+        await call(mode, "add_frame", { file: f });
+        await call(mode, "pixel_map", { file: f, palette: { k: "#0000ff" }, rows: ["k"], x: 0, y: 0, frame: 2 });
+        const cmp2 = parseText(await call(mode, "compare_frames", { file: f, frame_a: 1, frame_b: 2 }));
+        expect(cmp2.changed_pixels).toBe(1);
+        expect(cmp2.changed_bounds).toMatchObject({ x: 0, y: 0, width: 1, height: 1 });
+
+        const stats = parseText(await call(mode, "get_color_stats", { file: f, frame: 1 }));
+        expect(stats.opaque_pixels).toBe(5);
+        expect(stats.top_colors[0]).toMatchObject({ color: "#ff0000", count: 4 });
+      });
+
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });

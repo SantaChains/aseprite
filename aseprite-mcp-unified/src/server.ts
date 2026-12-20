@@ -8,6 +8,7 @@ import { drawingTools } from "./tools/drawing.js";
 import { frameTools, layerTools } from "./tools/layers.js";
 import { liveTools } from "./tools/live.js";
 import { paletteTools } from "./tools/palette.js";
+import { qualityTools } from "./tools/quality.js";
 import { exportTools } from "./tools/export.js";
 import { viewTools } from "./tools/view.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
@@ -22,6 +23,7 @@ export function allTools(): ToolDef[] {
     ...layerTools,
     ...frameTools,
     ...paletteTools,
+    ...qualityTools,
     ...exportTools,
     ...viewTools,
     ...liveTools,

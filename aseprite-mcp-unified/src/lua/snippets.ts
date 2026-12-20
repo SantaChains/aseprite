@@ -199,7 +199,51 @@ local function pixel_rgba(spr, v)
 end
 `;
 
-export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS;
+// Composite frame renderer for analysis tools. Honours layer visibility,
+// opacity and blend modes via Image:drawSprite. With layerName, temporarily
+// hides every other layer (restoring visibility afterwards) instead of
+// cloning the sprite — no stray tabs in the live editor, no sprite dirtying
+// beyond the toggled-visibility window.
+export const RENDER_HELPERS = `
+local function render_layers(spr, frame_idx, layerName)
+  local flat, parents = {}, {}
+  local function walk(layers, parent)
+    for _, l in ipairs(layers) do
+      parents[l] = parent
+      flat[#flat + 1] = l
+      if l.isGroup then walk(l.layers, l) end
+    end
+  end
+  walk(spr.layers, nil)
+  local target = nil
+  if layerName and layerName ~= "" then
+    target = find_layer(spr, layerName)
+    if not target then error("Layer not found: " .. layerName) end
+  end
+  local saved = {}
+  if target then
+    local function is_related(l)
+      if l == target then return true end
+      local p = parents[l]
+      while p do
+        if p == target then return true end
+        p = parents[p]
+      end
+      return false
+    end
+    for _, l in ipairs(flat) do
+      saved[#saved + 1] = { l = l, v = l.isVisible }
+      l.isVisible = is_related(l)
+    end
+  end
+  local img = Image(spr.width, spr.height, ColorMode.RGB)
+  img:drawSprite(spr, frame_idx)
+  for _, s in ipairs(saved) do s.l.isVisible = s.v end
+  return img
+end
+`;
+
+export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS;
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.
