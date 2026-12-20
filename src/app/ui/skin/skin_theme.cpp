@@ -160,6 +160,24 @@ static const char* g_cursor_names[kCursorTypes] = {
   "size_nw",    // kSizeNWCursor
 };
 
+// game-fx: hinting used to be a bool (true=Normal/full, false=None), which
+// forces full hinting on CJK UI fonts and snaps stems to the pixel grid at
+// small sizes. Accept the same vocabulary as app::FontInfo ("hinting=none/
+// slight/normal/full") while keeping bool compatibility for old themes.
+static text::FontHinting hinting_attr(const XMLElement* xmlFont)
+{
+  const char* s = xmlFont->Attribute("hinting");
+  if (!s)
+    return text::FontHinting::Normal;
+  if (!strcmp(s, "none") || !strcmp(s, "false"))
+    return text::FontHinting::None;
+  if (!strcmp(s, "slight"))
+    return text::FontHinting::Slight;
+  if (!strcmp(s, "full"))
+    return text::FontHinting::Full;
+  return text::FontHinting::Normal; // "true" / "normal"
+}
+
 static std::unique_ptr<FontData> try_to_load_system_font(const XMLElement* xmlFont)
 {
   const char* systemStr = xmlFont->Attribute("system");
@@ -189,9 +207,11 @@ static std::unique_ptr<FontData> try_to_load_system_font(const XMLElement* xmlFo
   if (!nativeFont)
     return nullptr;
 
-  nativeFont->setAntialias(bool_attr(xmlFont, "antialias", false));
-  nativeFont->setHinting(bool_attr(xmlFont, "hinting", true) ? text::FontHinting::Normal :
-                                                               text::FontHinting::None);
+  // game-fx: default antialias ON for system fonts (the truetype path below
+  // already defaults to true; false here made any theme forgetting the
+  // attribute render aliased mono text).
+  nativeFont->setAntialias(bool_attr(xmlFont, "antialias", true));
+  nativeFont->setHinting(hinting_attr(xmlFont));
 
   auto font = std::make_unique<FontData>(nativeFont);
   font->setName(systemStr);
@@ -258,8 +278,7 @@ static FontData* load_font(const XMLElement* xmlFont, const std::string& xmlFile
     if (xmlFont->Attribute("antialias"))
       antialias = bool_attr(xmlFont, "antialias", false);
 
-    text::FontHinting hinting = (bool_attr(xmlFont, "hinting", true) ? text::FontHinting::Normal :
-                                                                       text::FontHinting::None);
+    text::FontHinting hinting = hinting_attr(xmlFont);
 
     std::string fontFilename;
     if (platformFileStr)

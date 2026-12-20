@@ -6,8 +6,8 @@
         <author name="Nicolas Desilets" url="https://twitter.com/MapleGecko"/>
     </authors>
     <fonts>
-        <font id="default" system="Microsoft YaHei UI" size="14" antialias="true"/>
-        <font id="mini" system="Microsoft YaHei UI" size="12" antialias="true"/>
+        <font id="default" system="Microsoft YaHei UI" size="14" antialias="true" hinting="slight"/>
+        <font id="mini" system="Microsoft YaHei UI" size="12" antialias="true" hinting="slight"/>
     </fonts>
     <dimensions>
         <dim id="scrollbar_size" value="14"/>
