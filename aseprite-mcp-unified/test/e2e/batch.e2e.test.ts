@@ -236,6 +236,37 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(pal.count).toBeLessThanOrEqual(8);
       });
 
+      it("manages slices", async () => {
+        const f = join(dir, `${mode}-slices.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 16, height: 16 });
+        await call(mode, "pixel_map", { file: f, palette: { k: "#ff0000" }, rows: ["kk", "kk"], x: 4, y: 4 });
+        await call(mode, "add_slice", {
+          file: f, name: "hero",
+          bounds: { x: 2, y: 2, width: 8, height: 8 },
+          center: { x: 2, y: 2, width: 4, height: 4 },
+          pivot: { x: 0, y: 0 },
+          data: "main",
+        });
+        const list = parseText(await call(mode, "list_slices", { file: f }));
+        expect(list.count).toBe(1);
+        expect(list.slices[0]).toMatchObject({ name: "hero", data: "main" });
+        expect(list.slices[0].bounds).toMatchObject({ x: 2, y: 2, width: 8, height: 8 });
+
+        const px = parseText(await call(mode, "get_slice_pixels", { file: f, name: "hero" }));
+        expect(px.width).toBe(8);
+        expect(px.rows[3].join(",").split(",").filter((t: string) => t !== ".").length).toBe(2);
+
+        const upd = await call(mode, "add_slice", { file: f, name: "hero", bounds: { x: 0, y: 0, width: 4, height: 4 } });
+        expect(upd.isError).toBeFalsy();
+        const list2 = parseText(await call(mode, "list_slices", { file: f }));
+        expect(list2.count).toBe(1);
+        expect(list2.slices[0].bounds).toMatchObject({ x: 0, y: 0, width: 4, height: 4 });
+
+        const del = await call(mode, "delete_slice", { file: f, name: "hero" });
+        expect(del.isError).toBeFalsy();
+        expect(parseText(await call(mode, "list_slices", { file: f })).count).toBe(0);
+      });
+
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });

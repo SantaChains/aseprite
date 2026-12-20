@@ -11,6 +11,7 @@ import { paletteTools } from "./tools/palette.js";
 import { qualityTools } from "./tools/quality.js";
 import { animTools } from "./tools/anim.js";
 import { fxTools } from "./tools/fx.js";
+import { sliceTools } from "./tools/slices.js";
 import { exportTools } from "./tools/export.js";
 import { viewTools } from "./tools/view.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
@@ -28,6 +29,7 @@ export function allTools(): ToolDef[] {
     ...qualityTools,
     ...animTools,
     ...fxTools,
+    ...sliceTools,
     ...exportTools,
     ...viewTools,
     ...liveTools,
