@@ -1,0 +1,90 @@
+import { z } from "zod";
+import { luaColor, luaPath } from "../core/security.js";
+import { bodyResult, type ToolDef } from "./registry.js";
+import { luaOpen, MODE_MAP, spritePath } from "./common.js";
+
+const fileArg = z.string().describe("Sprite .aseprite file path (relative to cwd or absolute)");
+
+export const canvasTools: ToolDef[] = [
+  {
+    name: "create_sprite",
+    description: "Create a new .aseprite sprite with one layer. Optionally fill the background.",
+    schema: {
+      file: z.string().describe("Output .aseprite path"),
+      width: z.number().int().min(1).max(4096).default(32),
+      height: z.number().int().min(1).max(4096).default(32),
+      colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb"),
+      background: z.string().optional().describe("Optional hex color to fill the canvas"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const mode = MODE_MAP[args.colorMode ?? "rgb"];
+      const bg = args.background ? `do local c=${luaColor(args.background)} local img=spr.layers[1]:cel(1).image for y=0,spr.height-1 do for x=0,spr.width-1 do img:putPixel(x,y,c) end end end` : "";
+      const body = `
+local spr = Sprite(${args.width ?? 32}, ${args.height ?? 32}, ${mode})
+${bg}
+spr:saveAs("${luaPath(file)}")
+ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, colorMode = "${args.colorMode ?? "rgb"}", layers = #spr.layers, frames = #spr.frames })
+`;
+      return bodyResult(ctx, body);
+    },
+  },
+  {
+    name: "get_sprite_info",
+    description: "Read sprite metadata: size, color mode, layers (with groups), frames, durations, tags, palette.",
+    schema: { file: fileArg },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+local function layerInfo(layers, depth, out)
+  for _, l in ipairs(layers) do
+    local info = { name = l.name, isGroup = l.isGroup, visible = l.isVisible, opacity = l.opacity, blendMode = tostring(l.blendMode), depth = depth }
+    out[#out + 1] = info
+    if l.isGroup then layerInfo(l.layers, depth + 1, out) end
+  end
+  return out
+end
+local frames = {}
+for i = 1, #spr.frames do frames[i] = { index = i, duration = spr.frames[i].duration } end
+local tags = {}
+for i = 1, #spr.tags do local t = spr.tags[i]; tags[i] = { name = t.name, from = t.fromFrame.frameNumber, to = t.toFrame.frameNumber, aniDir = tostring(t.aniDir) } end
+local pal = {}
+local p = get_palette(spr)
+for i = 0, #p - 1 do local c = p:getColor(i); pal[#pal + 1] = string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha) end
+ok_result({ width = spr.width, height = spr.height, colorMode = tostring(spr.colorMode), filename = spr.filename, layers = layerInfo(spr.layers, 0, {}), frames = frames, tags = tags, palette = pal })
+`;
+      return bodyResult(ctx, body);
+    },
+  },
+  {
+    name: "resize_canvas",
+    description: "Resize the sprite canvas (no resampling of pixel art; use crop_canvas to trim).",
+    schema: { file: fileArg, width: z.number().int().min(1), height: z.number().int().min(1) },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+spr:resize(${args.width}, ${args.height})
+save(spr)
+ok_result({ width = spr.width, height = spr.height })
+`;
+      return bodyResult(ctx, body);
+    },
+  },
+  {
+    name: "crop_canvas",
+    description: "Crop the canvas to a rectangle [x, y, width, height].",
+    schema: { file: fileArg, x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1) },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const body = `
+${luaOpen(file)}
+spr:crop(Rectangle(${args.x}, ${args.y}, ${args.width}, ${args.height}))
+save(spr)
+ok_result({ width = spr.width, height = spr.height })
+`;
+      return bodyResult(ctx, body);
+    },
+  },
+];

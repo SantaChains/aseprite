@@ -1,0 +1,129 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BatchBackend } from "../../src/backend/batch.js";
+import { allTools } from "../../src/server.js";
+import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
+
+// Real-Aseprite integration tests. Skipped when no binary is available.
+const CANDIDATES = [
+  process.env.ASEPRITE_PATH,
+  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
+  "C:\\Program Files\\Aseprite\\Aseprite.exe",
+].filter(Boolean) as string[];
+const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+const maybe = ASEPRITE ? describe : describe.skip;
+
+const tools = new Map<string, ToolDef>(allTools().map((t) => [t.name, t]));
+
+function parseText(r: ToolResult): any {
+  const t = r.content.find((c) => c.type === "text");
+  if (!t || t.type !== "text") return {};
+  try { return JSON.parse(t.text); } catch { return { text: t.text }; }
+}
+
+maybe("batch e2e (real Aseprite)", () => {
+  let dir: string;
+  const backends: Record<string, BatchBackend> = {};
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "aseprite-mcp-e2e-"));
+    backends.worker = new BatchBackend(ASEPRITE!, { worker: true, timeoutMs: 30000 });
+    backends.process = new BatchBackend(ASEPRITE!, { worker: false, timeoutMs: 30000 });
+  });
+
+  afterAll(async () => {
+    await backends.worker?.close();
+    await backends.process?.close();
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  async function call(mode: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    const tool = tools.get(name)!;
+    expect(tool, `tool ${name} exists`).toBeTruthy();
+    return tool.handler(args, { backend: backends[mode] });
+  }
+
+  for (const mode of ["worker", "process"]) {
+    describe(`mode=${mode}`, () => {
+      const file = () => join(dir, `${mode}.aseprite`);
+
+      it("creates a sprite", async () => {
+        const r = await call(mode, "create_sprite", { file: file(), width: 16, height: 16 });
+        expect(r.isError).toBeFalsy();
+        expect(parseText(r).width).toBe(16);
+        expect(existsSync(file())).toBe(true);
+      });
+
+      it("draws via pixel_map and reads back", async () => {
+        const r = await call(mode, "pixel_map", {
+          file: file(),
+          palette: { k: "#1a1c2c", r: "#b13e53" },
+          rows: ["kk", "rr"],
+          x: 2, y: 3,
+        });
+        expect(r.isError).toBeFalsy();
+        expect(parseText(r).drawn).toBe(4);
+
+        const back = await call(mode, "read_pixels", { file: file(), x: 2, y: 3, width: 2, height: 2 });
+        const data = parseText(back);
+        const key = data.rows[0][0];
+        expect(data.palette[key]).toBe("#1a1c2cff");
+        expect(data.rows[1][0]).not.toBe(".");
+      });
+
+      it("adds a layer and draws a line on it", async () => {
+        const add = await call(mode, "add_layer", { file: file(), name: "lines" });
+        expect(add.isError).toBeFalsy();
+        const line = await call(mode, "draw_line", { file: file(), x1: 0, y1: 0, x2: 5, y2: 0, color: "#00ff00", layer: "lines" });
+        expect(line.isError).toBeFalsy();
+        const info = await call(mode, "get_sprite_info", { file: file() });
+        const names = parseText(info).layers.map((l: any) => l.name);
+        expect(names).toContain("lines");
+      });
+
+      it("generates an OKLCH ramp and applies it as palette", async () => {
+        const r = await call(mode, "color_ramp", { base: "#b13e53", steps: 5, file: file() });
+        expect(r.isError).toBeFalsy();
+        const ramp = parseText(r).ramp;
+        expect(ramp).toHaveLength(5);
+        expect(ramp[2]).toBe("#b13e53");
+      });
+
+      it("adds frames and sets duration", async () => {
+        await call(mode, "add_frame", { file: file() });
+        const d = await call(mode, "set_frame_duration", { file: file(), duration: 100, all: true });
+        expect(d.isError).toBeFalsy();
+        const frames = parseText(await call(mode, "list_frames", { file: file() })).frames;
+        expect(frames.length).toBeGreaterThanOrEqual(2);
+        expect(frames[0].duration).toBeCloseTo(0.1, 5);
+      });
+
+      it("exports a PNG", async () => {
+        const out = join(dir, `${mode}.png`);
+        const r = await call(mode, "export_image", { file: file(), output: out, scale: 4 });
+        expect(r.isError).toBeFalsy();
+        expect(existsSync(out)).toBe(true);
+      });
+
+      it("returns a view image", async () => {
+        const r = await call(mode, "view_sprite", { file: file(), scale: 8 });
+        expect(r.isError).toBeFalsy();
+        expect(r.content.some((c) => c.type === "image")).toBe(true);
+      });
+
+      it("returns a critique sheet", async () => {
+        const r = await call(mode, "view_sprite", { file: file(), critique: true, scale: 6 });
+        expect(r.isError).toBeFalsy();
+        expect(r.content.some((c) => c.type === "image")).toBe(true);
+      });
+
+      it("reports a structured error for a missing layer", async () => {
+        const r = await call(mode, "draw_line", { file: file(), x1: 0, y1: 0, x2: 1, y2: 1, layer: "does-not-exist" });
+        expect(r.isError).toBe(true);
+      });
+    });
+  }
+});

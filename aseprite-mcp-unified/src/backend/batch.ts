@@ -1,0 +1,185 @@
+// Headless batch backend. Two execution modes share one script generator:
+//  - process: spawn `aseprite -b --script tmp.lua` per call (reliable fallback)
+//  - worker:  one persistent `aseprite -b --script worker.lua` fed JSON commands
+//             over stdin (eliminates per-call cold start). Validated on 1.3.18.
+// execFile argument arrays only — never a shell string (avoids ts-mcp injection).
+
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
+import { logDebug } from "../core/security.js";
+import { innerScript, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
+import { CAP, type Backend } from "./types.js";
+
+export interface BatchOptions {
+  worker?: boolean;
+  timeoutMs?: number;
+}
+
+interface Job {
+  script: string;
+  resolve: (r: ScriptResult) => void;
+  timer: NodeJS.Timeout;
+}
+
+export class BatchBackend implements Backend {
+  readonly kind = "batch" as const;
+  readonly capabilities = new Set<string>([CAP.draw, CAP.export, CAP.inspect]);
+  private readonly aseprite: string;
+  private readonly useWorker: boolean;
+  private readonly timeoutMs: number;
+
+  private worker: ChildProcessWithoutNullStreams | null = null;
+  private workerScriptPath: string | null = null;
+  private queue: Job[] = [];
+  private current: Job | null = null;
+  private buf = "";
+  private closed = false;
+
+  constructor(asepritePath: string, opts: BatchOptions = {}) {
+    this.aseprite = asepritePath;
+    this.useWorker = opts.worker ?? true;
+    this.timeoutMs = opts.timeoutMs ?? 60000;
+  }
+
+  async exec(body: string): Promise<ScriptResult> {
+    if (this.closed) return { ok: false, error: "backend closed" };
+    if (this.useWorker) {
+      try {
+        return await this.execWorker(innerScript(body));
+      } catch (err) {
+        logDebug(`worker failed (${(err as Error).message}); falling back to process`);
+        this.teardownWorker();
+      }
+    }
+    return this.execProcess(wrapScript(body));
+  }
+
+  // ---- per-call process mode ----------------------------------------------
+
+  private async execProcess(script: string): Promise<ScriptResult> {
+    const tmp = join(tmpdir(), `aseprite-mcp-${randomUUID()}.lua`);
+    try {
+      await writeFile(tmp, script, "utf-8");
+      const { stdout } = await this.run([...["-b"], "--script", tmp]);
+      return parseResult(stdout);
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  }
+
+  private run(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    return new Promise((resolve, reject) => {
+      execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err && !stdout.includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
+        resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
+      });
+    });
+  }
+
+  async cli(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    return this.run(args);
+  }
+
+  // ---- persistent worker mode ---------------------------------------------
+
+  private async ensureWorker(): Promise<void> {
+    if (this.worker) return;
+    const dir = await mkdtemp(join(tmpdir(), "aseprite-mcp-worker-"));
+    this.workerScriptPath = join(dir, "worker.lua");
+    await writeFile(this.workerScriptPath, WORKER_SCRIPT, "utf-8");
+    const child = spawn(this.aseprite, ["-b", "--script", this.workerScriptPath], {
+      stdio: ["pipe", "pipe", "pipe"],
+    }) as ChildProcessWithoutNullStreams;
+    this.worker = child;
+    this.buf = "";
+    child.stdout.setEncoding("utf-8");
+    child.stdout.on("data", (chunk: string) => this.onData(chunk));
+    child.stderr.on("data", (d: Buffer) => logDebug(`worker stderr: ${d.toString().slice(0, 300)}`));
+    child.on("exit", (code) => {
+      logDebug(`worker exited (${code})`);
+      this.failCurrent(`worker exited (${code})`);
+      this.worker = null;
+    });
+    child.on("error", (err) => {
+      this.failCurrent(`worker error: ${err.message}`);
+      this.worker = null;
+    });
+  }
+
+  private onData(chunk: string): void {
+    this.buf += chunk;
+    let nl: number;
+    while ((nl = this.buf.indexOf("\n")) !== -1) {
+      const line = this.buf.slice(0, nl).trim();
+      this.buf = this.buf.slice(nl + 1);
+      if (line.startsWith(RESULT_MARKER) && this.current) {
+        const job = this.current;
+        this.current = null;
+        clearTimeout(job.timer);
+        job.resolve(parseResult(line));
+        this.pump();
+      }
+    }
+  }
+
+  private execWorker(script: string): Promise<ScriptResult> {
+    return new Promise<ScriptResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.failCurrent(`worker timeout after ${this.timeoutMs}ms`);
+        this.teardownWorker();
+        reject(new Error(`timeout after ${this.timeoutMs}ms`));
+      }, this.timeoutMs);
+      this.queue.push({ script, resolve, timer });
+      this.ensureWorker().then(() => this.pump()).catch((err) => {
+        clearTimeout(timer);
+        this.queue = this.queue.filter((j) => j.script !== script);
+        reject(err);
+      });
+    });
+  }
+
+  private pump(): void {
+    if (this.current || !this.worker || this.queue.length === 0) return;
+    const job = this.queue.shift()!;
+    this.current = job;
+    this.worker.stdin.write(JSON.stringify({ script: job.script }) + "\n");
+  }
+
+  private failCurrent(reason: string): void {
+    if (this.current) {
+      const job = this.current;
+      this.current = null;
+      clearTimeout(job.timer);
+      job.resolve({ ok: false, error: reason });
+      this.pump();
+    }
+  }
+
+  private teardownWorker(): void {
+    if (this.worker) {
+      this.worker.kill();
+      this.worker = null;
+    }
+    if (this.workerScriptPath) {
+      const dir = join(this.workerScriptPath, "..");
+      rm(dir, { recursive: true, force: true }).catch(() => {});
+      this.workerScriptPath = null;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.teardownWorker();
+    for (const j of this.queue) {
+      clearTimeout(j.timer);
+      j.resolve({ ok: false, error: "backend closed" });
+    }
+    this.queue = [];
+  }
+}
