@@ -1,0 +1,254 @@
+diff --git a/.gitignore b/.gitignore
+index 1a52ebe95..0c7656fa0 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -18,3 +18,6 @@ build
+ .build
+ .deps
+ CMakeSettings.json
++
++aseprite/
++.history/
+\ No newline at end of file
+diff --git a/data/pref.xml b/data/pref.xml
+index f91fb2b16..e4ffcd9d9 100644
+--- a/data/pref.xml
++++ b/data/pref.xml
+@@ -156,7 +156,7 @@
+       <option id="ui_scale" type="int" default="1" />
+       <option id="gpu_acceleration" type="bool" default="false" />
+       <option id="show_home" type="bool" default="true" />
+-      <option id="visible_timeline" type="bool" default="false" />
++      <option id="visible_timeline" type="bool" default="true" />
+       <option id="autoshow_timeline" type="bool" default="true" />
+       <option id="rewind_on_stop" type="bool" default="false" />
+       <option id="expand_menubar_on_mouseover" type="bool" default="false" />
+@@ -170,7 +170,7 @@
+       <option id="edit_full_path" type="bool" default="false" />
+       <option id="workspace_layout" type="std::string" />
+       <option id="timeline_position" type="TimelinePosition" default="TimelinePosition::BOTTOM" />
+-      <option id="timeline_layer_panel_width" type="int" default="100" />
++      <option id="timeline_layer_panel_width" type="int" default="160" />
+       <option id="show_menu_bar" type="bool" default="true" />
+       <option id="recent_items" type="int" default="16" />
+       <option id="osx_async_view" type="bool" default="true" />
+@@ -273,8 +273,8 @@
+       <option id="focus_frame_field_on_mouseover" type="bool" default="false" />
+     </section>
+     <section id="color_bar">
+-      <option id="box_size" type="int" default="11" />
+-      <option id="tiles_box_size" type="int" default="16" />
++      <option id="box_size" type="int" default="14" />
++      <option id="tiles_box_size" type="int" default="18" />
+       <option id="fg_color" type="app::Color" default="app::Color::fromRgb(255, 255, 255)" />
+       <option id="bg_color" type="app::Color" default="app::Color::fromRgb(0, 0, 0)" />
+       <option id="fg_tile" type="doc::tile_t" default="doc::notile" />
+diff --git a/src/app/ui/skin/skin_theme.cpp b/src/app/ui/skin/skin_theme.cpp
+index 2ebb0189c..23bc364fa 100644
+--- a/src/app/ui/skin/skin_theme.cpp
++++ b/src/app/ui/skin/skin_theme.cpp
+@@ -471,24 +471,44 @@ void SkinTheme::loadAll(const std::string& themeId, BackwardCompatibility* backw
+ void SkinTheme::loadSheet()
+ {
+   os::SystemRef system = os::System::instance();
++  const int scale = guiscale();
+ 
+-  // Load the skin sheet
++  // Load the skin sheet. On HiDPI screens prefer a sheet authored at the
++  // exact device scale (e.g. sheet@2x.png) so that 1px borders and rounded
++  // corners are not upscaled from the 1x version.
+   std::string sheet_filename(base::join_path(m_path, "sheet.png"));
++  std::string scaled_filename(
++    base::join_path(m_path, "sheet@" + std::to_string(scale) + "x.png"));
+   os::SurfaceRef newSheet;
+-  try {
+-    newSheet = os::System::instance()->loadRgbaSurface(sheet_filename.c_str());
++  os::SurfaceRef scaledSheet;
++  if (scale > 1 && base::is_file(scaled_filename)) {
++    try {
++      scaledSheet = system->loadRgbaSurface(scaled_filename.c_str());
++    }
++    catch (...) {
++      // Ignore the error, we will use the 1x sheet.
++    }
+   }
+-  catch (...) {
+-    // Ignore the error, newSheet is nullptr and we will throw our own
+-    // exception.
++
++  if (scaledSheet) {
++    m_sheet = scaledSheet;
++    m_unscaledSheet = scaledSheet->applyScale(1.0f / scale);
+   }
+-  if (!newSheet)
+-    throw base::Exception("Error loading %s file", sheet_filename.c_str());
++  else {
++    try {
++      newSheet = system->loadRgbaSurface(sheet_filename.c_str());
++    }
++    catch (...) {
++      // Ignore the error, newSheet is nullptr and we will throw our own
++      // exception.
++    }
++    if (!newSheet)
++      throw base::Exception("Error loading %s file", sheet_filename.c_str());
+ 
+-  // Set the unscaled and scaled version of the sprite sheet.
+-  m_unscaledSheet = newSheet;
++    m_unscaledSheet = newSheet;
++    m_sheet = newSheet->applyScale(scale);
++  }
+   m_unscaledSheet->setImmutable();
+-  m_sheet = newSheet->applyScale(guiscale());
+   m_sheet->setImmutable();
+ 
+   // Reset sprite sheet and font of all layer styles (to avoid
+diff --git a/src/app/ui/tabs.cpp b/src/app/ui/tabs.cpp
+index 2e7b131e0..1d6b34db0 100644
+--- a/src/app/ui/tabs.cpp
++++ b/src/app/ui/tabs.cpp
+@@ -165,13 +165,53 @@ void Tabs::removeTab(TabView* tabView, bool with_animation)
+ void Tabs::updateTabs()
+ {
+   auto theme = SkinTheme::get(this);
+-  double availWidth = bounds().w - m_border * ui::guiscale();
+-  double defTabWidth = theme->dimensions.tabsWidth();
+-  double tabWidth = defTabWidth;
+-  if (tabWidth * m_list.size() > availWidth) {
+-    tabWidth = availWidth / double(m_list.size());
+-    tabWidth = std::max(double(4 * ui::guiscale()), tabWidth);
++  const int gui = ui::guiscale();
++  const double availWidth = bounds().w - m_border * gui;
++  const double minTabWidth = std::max<double>(theme->dimensions.tabsWidth(), 4 * gui);
++  const double maxTabWidth = minTabWidth * 2;
++  const int padWidth = 8 * gui;
++  const int closeWidth = theme->dimensions.tabsCloseIconWidth();
++
++  // Update the text of every tab and calculate the width it needs to
++  // show the full name (instead of a fixed width for all tabs).
++  std::vector<double> widths;
++  widths.reserve(m_list.size());
++  double total = 0.0;
++  for (auto& tab : m_list) {
++    if (tab == m_floatingTab && !m_dragCopy) {
++      widths.push_back(0.0);
++      continue;
++    }
++
++    std::string newText = tab->view->getTabText();
++    if (tab->text != newText) {
++      tab->text = newText;
++      tab->textBlob.reset();
++    }
++    tab->icon = tab->view->getTabIcon();
++    tab->color = tab->view->getTabColor();
++
++    double tabWidth = minTabWidth;
++    if (!tab->text.empty()) {
++      tabWidth = std::max(tabWidth, double(font()->textLength(tab->text)) + padWidth + closeWidth);
++      if (tab->icon == TabIcon::HOME)
++        tabWidth += theme->dimensions.tabsIconWidth();
++      tabWidth = std::min(tabWidth, maxTabWidth);
++    }
++    widths.push_back(tabWidth);
++    total += tabWidth;
++  }
++
++  // If the tabs don't fit in the available space, shrink them
++  // proportionally.
++  if (total > availWidth && total > 0.0) {
++    const double factor = availWidth / total;
++    for (auto& tabWidth : widths) {
++      if (tabWidth > 0.0)
++        tabWidth = std::max(double(4 * gui), tabWidth * factor);
++    }
+   }
++
+   double x = 0.0;
+   int i = 0;
+ 
+@@ -183,19 +223,12 @@ void Tabs::updateTabs()
+ 
+     if ((m_dropNewTab && m_dropNewIndex == i) ||
+         (m_dragTab && !m_floatingTab && m_dragCopy && m_dragCopyIndex == i)) {
+-      x += tabWidth;
++      x += widths[i];
+     }
+ 
+-    std::string newText = tab->view->getTabText();
+-    if (tab->text != newText) {
+-      tab->text = newText;
+-      tab->textBlob.reset();
+-    }
+-    tab->icon = tab->view->getTabIcon();
+-    tab->color = tab->view->getTabColor();
+     tab->x = int(x);
+-    tab->width = int(x + tabWidth) - int(x);
+-    x += tabWidth;
++    tab->width = int(x + widths[i]) - int(x);
++    x += widths[i];
+     ++i;
+   }
+ 
+diff --git a/src/app/ui/timeline/timeline.cpp b/src/app/ui/timeline/timeline.cpp
+index c36a13606..fe0de28cb 100644
+--- a/src/app/ui/timeline/timeline.cpp
++++ b/src/app/ui/timeline/timeline.cpp
+@@ -3224,10 +3224,10 @@ gfx::Rect Timeline::getPartBounds(const Hit& hit) const
+         bounds.y -= skinTheme()->dimensions.timelineTagsAreaHeight();
+ 
+         int textHeight = font()->lineHeight();
+-        bounds.y -= textHeight + 2 * ui::guiscale();
++        bounds.y -= textHeight + 3 * ui::guiscale();
+         bounds.x += 3 * ui::guiscale();
+         bounds.w = font()->textLength(tag->name().c_str()) + 4 * ui::guiscale();
+-        bounds.h = font()->lineHeight() + 2 * ui::guiscale();
++        bounds.h = font()->lineHeight() + 4 * ui::guiscale();
+ 
+         if (m_tagFocusBand < 0) {
+           auto it = m_tagBand.find(tag);
+@@ -4436,12 +4436,17 @@ int Timeline::headerBoxWidth() const
+ 
+ int Timeline::headerBoxHeight() const
+ {
+-  return skinTheme()->dimensions.timelineBaseSize();
++  // The frame number row must fit the current font, otherwise larger
++  // fonts get clipped by the row height.
++  return std::max(skinTheme()->dimensions.timelineBaseSize(),
++                  int(font()->lineHeight()) + 2 * ui::guiscale());
+ }
+ 
+ int Timeline::layerBoxHeight() const
+ {
+-  return int(zoom() * skinTheme()->dimensions.timelineBaseSize());
++  // Same for layer rows: keep at least one text line plus padding.
++  return std::max(int(zoom() * skinTheme()->dimensions.timelineBaseSize()),
++                  int(font()->lineHeight()) + 2 * ui::guiscale());
+ }
+ 
+ int Timeline::frameBoxWidth() const
+diff --git a/src/app/ui/toolbar.cpp b/src/app/ui/toolbar.cpp
+index 85141f366..15b4e7916 100644
+--- a/src/app/ui/toolbar.cpp
++++ b/src/app/ui/toolbar.cpp
+@@ -95,7 +95,7 @@ ToolBar::ToolBar() : Widget(kGenericWidget), m_openedRecently(false), m_tipTimer
+   App::instance()->preferences().experimental.tooltipDelay.AfterChange.connect(tooltipDelay);
+   tooltipDelay();
+ 
+-  setBorder(gfx::Border(1 * guiscale(), 0, 1 * guiscale(), 0));
++  setBorder(gfx::Border(2 * guiscale(), 0, 4 * guiscale(), 0));
+ 
+   m_hotTool = NULL;
+   m_hotIndex = NoneIndex;
+diff --git a/src/ui/window.cpp b/src/ui/window.cpp
+index 99c50756c..676be0534 100644
+--- a/src/ui/window.cpp
++++ b/src/ui/window.cpp
+@@ -53,6 +53,7 @@ public:
+   WindowTitleLabel(const std::string& text) : Label(text)
+   {
+     setDecorative(true);
++    setTransparent(true);
+     setType(kWindowTitleLabelWidget);
+     initTheme();
+   }

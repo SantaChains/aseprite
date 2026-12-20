@@ -21,3 +21,5 @@ CMakeSettings.json
 
 aseprite/
 .history/
+try/
+*.zip
