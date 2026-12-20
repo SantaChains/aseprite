@@ -3224,10 +3224,10 @@ gfx::Rect Timeline::getPartBounds(const Hit& hit) const
         bounds.y -= skinTheme()->dimensions.timelineTagsAreaHeight();
 
         int textHeight = font()->lineHeight();
-        bounds.y -= textHeight + 2 * ui::guiscale();
+        bounds.y -= textHeight + 3 * ui::guiscale();
         bounds.x += 3 * ui::guiscale();
         bounds.w = font()->textLength(tag->name().c_str()) + 4 * ui::guiscale();
-        bounds.h = font()->lineHeight() + 2 * ui::guiscale();
+        bounds.h = font()->lineHeight() + 4 * ui::guiscale();
 
         if (m_tagFocusBand < 0) {
           auto it = m_tagBand.find(tag);
@@ -4436,12 +4436,17 @@ int Timeline::headerBoxWidth() const
 
 int Timeline::headerBoxHeight() const
 {
-  return skinTheme()->dimensions.timelineBaseSize();
+  // The frame number row must fit the current font, otherwise larger
+  // fonts get clipped by the row height.
+  return std::max(skinTheme()->dimensions.timelineBaseSize(),
+                  int(font()->lineHeight()) + 2 * ui::guiscale());
 }
 
 int Timeline::layerBoxHeight() const
 {
-  return int(zoom() * skinTheme()->dimensions.timelineBaseSize());
+  // Same for layer rows: keep at least one text line plus padding.
+  return std::max(int(zoom() * skinTheme()->dimensions.timelineBaseSize()),
+                  int(font()->lineHeight()) + 2 * ui::guiscale());
 }
 
 int Timeline::frameBoxWidth() const

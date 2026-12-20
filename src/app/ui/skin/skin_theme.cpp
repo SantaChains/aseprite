@@ -471,24 +471,44 @@ void SkinTheme::loadAll(const std::string& themeId, BackwardCompatibility* backw
 void SkinTheme::loadSheet()
 {
   os::SystemRef system = os::System::instance();
+  const int scale = guiscale();
 
-  // Load the skin sheet
+  // Load the skin sheet. On HiDPI screens prefer a sheet authored at the
+  // exact device scale (e.g. sheet@2x.png) so that 1px borders and rounded
+  // corners are not upscaled from the 1x version.
   std::string sheet_filename(base::join_path(m_path, "sheet.png"));
+  std::string scaled_filename(
+    base::join_path(m_path, "sheet@" + std::to_string(scale) + "x.png"));
   os::SurfaceRef newSheet;
-  try {
-    newSheet = os::System::instance()->loadRgbaSurface(sheet_filename.c_str());
+  os::SurfaceRef scaledSheet;
+  if (scale > 1 && base::is_file(scaled_filename)) {
+    try {
+      scaledSheet = system->loadRgbaSurface(scaled_filename.c_str());
+    }
+    catch (...) {
+      // Ignore the error, we will use the 1x sheet.
+    }
   }
-  catch (...) {
-    // Ignore the error, newSheet is nullptr and we will throw our own
-    // exception.
-  }
-  if (!newSheet)
-    throw base::Exception("Error loading %s file", sheet_filename.c_str());
 
-  // Set the unscaled and scaled version of the sprite sheet.
-  m_unscaledSheet = newSheet;
+  if (scaledSheet) {
+    m_sheet = scaledSheet;
+    m_unscaledSheet = scaledSheet->applyScale(1.0f / scale);
+  }
+  else {
+    try {
+      newSheet = system->loadRgbaSurface(sheet_filename.c_str());
+    }
+    catch (...) {
+      // Ignore the error, newSheet is nullptr and we will throw our own
+      // exception.
+    }
+    if (!newSheet)
+      throw base::Exception("Error loading %s file", sheet_filename.c_str());
+
+    m_unscaledSheet = newSheet;
+    m_sheet = newSheet->applyScale(scale);
+  }
   m_unscaledSheet->setImmutable();
-  m_sheet = newSheet->applyScale(guiscale());
   m_sheet->setImmutable();
 
   // Reset sprite sheet and font of all layer styles (to avoid

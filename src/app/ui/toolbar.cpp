@@ -95,7 +95,7 @@ ToolBar::ToolBar() : Widget(kGenericWidget), m_openedRecently(false), m_tipTimer
   App::instance()->preferences().experimental.tooltipDelay.AfterChange.connect(tooltipDelay);
   tooltipDelay();
 
-  setBorder(gfx::Border(1 * guiscale(), 0, 1 * guiscale(), 0));
+  setBorder(gfx::Border(2 * guiscale(), 0, 4 * guiscale(), 0));
 
   m_hotTool = NULL;
   m_hotIndex = NoneIndex;

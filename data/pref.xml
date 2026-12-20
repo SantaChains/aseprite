@@ -156,7 +156,7 @@
       <option id="ui_scale" type="int" default="1" />
       <option id="gpu_acceleration" type="bool" default="false" />
       <option id="show_home" type="bool" default="true" />
-      <option id="visible_timeline" type="bool" default="false" />
+      <option id="visible_timeline" type="bool" default="true" />
       <option id="autoshow_timeline" type="bool" default="true" />
       <option id="rewind_on_stop" type="bool" default="false" />
       <option id="expand_menubar_on_mouseover" type="bool" default="false" />
@@ -170,7 +170,7 @@
       <option id="edit_full_path" type="bool" default="false" />
       <option id="workspace_layout" type="std::string" />
       <option id="timeline_position" type="TimelinePosition" default="TimelinePosition::BOTTOM" />
-      <option id="timeline_layer_panel_width" type="int" default="100" />
+      <option id="timeline_layer_panel_width" type="int" default="160" />
       <option id="show_menu_bar" type="bool" default="true" />
       <option id="recent_items" type="int" default="16" />
       <option id="osx_async_view" type="bool" default="true" />
@@ -273,8 +273,8 @@
       <option id="focus_frame_field_on_mouseover" type="bool" default="false" />
     </section>
     <section id="color_bar">
-      <option id="box_size" type="int" default="11" />
-      <option id="tiles_box_size" type="int" default="16" />
+      <option id="box_size" type="int" default="14" />
+      <option id="tiles_box_size" type="int" default="18" />
       <option id="fg_color" type="app::Color" default="app::Color::fromRgb(255, 255, 255)" />
       <option id="bg_color" type="app::Color" default="app::Color::fromRgb(0, 0, 0)" />
       <option id="fg_tile" type="doc::tile_t" default="doc::notile" />

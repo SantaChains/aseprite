@@ -53,6 +53,7 @@ public:
   WindowTitleLabel(const std::string& text) : Label(text)
   {
     setDecorative(true);
+    setTransparent(true);
     setType(kWindowTitleLabelWidget);
     initTheme();
   }

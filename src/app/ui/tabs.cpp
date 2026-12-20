@@ -165,13 +165,53 @@ void Tabs::removeTab(TabView* tabView, bool with_animation)
 void Tabs::updateTabs()
 {
   auto theme = SkinTheme::get(this);
-  double availWidth = bounds().w - m_border * ui::guiscale();
-  double defTabWidth = theme->dimensions.tabsWidth();
-  double tabWidth = defTabWidth;
-  if (tabWidth * m_list.size() > availWidth) {
-    tabWidth = availWidth / double(m_list.size());
-    tabWidth = std::max(double(4 * ui::guiscale()), tabWidth);
+  const int gui = ui::guiscale();
+  const double availWidth = bounds().w - m_border * gui;
+  const double minTabWidth = std::max<double>(theme->dimensions.tabsWidth(), 4 * gui);
+  const double maxTabWidth = minTabWidth * 2;
+  const int padWidth = 8 * gui;
+  const int closeWidth = theme->dimensions.tabsCloseIconWidth();
+
+  // Update the text of every tab and calculate the width it needs to
+  // show the full name (instead of a fixed width for all tabs).
+  std::vector<double> widths;
+  widths.reserve(m_list.size());
+  double total = 0.0;
+  for (auto& tab : m_list) {
+    if (tab == m_floatingTab && !m_dragCopy) {
+      widths.push_back(0.0);
+      continue;
+    }
+
+    std::string newText = tab->view->getTabText();
+    if (tab->text != newText) {
+      tab->text = newText;
+      tab->textBlob.reset();
+    }
+    tab->icon = tab->view->getTabIcon();
+    tab->color = tab->view->getTabColor();
+
+    double tabWidth = minTabWidth;
+    if (!tab->text.empty()) {
+      tabWidth = std::max(tabWidth, double(font()->textLength(tab->text)) + padWidth + closeWidth);
+      if (tab->icon == TabIcon::HOME)
+        tabWidth += theme->dimensions.tabsIconWidth();
+      tabWidth = std::min(tabWidth, maxTabWidth);
+    }
+    widths.push_back(tabWidth);
+    total += tabWidth;
   }
+
+  // If the tabs don't fit in the available space, shrink them
+  // proportionally.
+  if (total > availWidth && total > 0.0) {
+    const double factor = availWidth / total;
+    for (auto& tabWidth : widths) {
+      if (tabWidth > 0.0)
+        tabWidth = std::max(double(4 * gui), tabWidth * factor);
+    }
+  }
+
   double x = 0.0;
   int i = 0;
 
@@ -183,19 +223,12 @@ void Tabs::updateTabs()
 
     if ((m_dropNewTab && m_dropNewIndex == i) ||
         (m_dragTab && !m_floatingTab && m_dragCopy && m_dragCopyIndex == i)) {
-      x += tabWidth;
+      x += widths[i];
     }
 
-    std::string newText = tab->view->getTabText();
-    if (tab->text != newText) {
-      tab->text = newText;
-      tab->textBlob.reset();
-    }
-    tab->icon = tab->view->getTabIcon();
-    tab->color = tab->view->getTabColor();
     tab->x = int(x);
-    tab->width = int(x + tabWidth) - int(x);
-    x += tabWidth;
+    tab->width = int(x + widths[i]) - int(x);
+    x += widths[i];
     ++i;
   }
 
