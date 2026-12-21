@@ -172,8 +172,8 @@ void Tabs::updateTabs()
   const int padWidth = 8 * gui;
   const int closeWidth = theme->dimensions.tabsCloseIconWidth();
 
-  // Update the text of every tab and calculate the width it needs to
-  // show the full name (instead of a fixed width for all tabs).
+  // game-fx: per-tab width from the real text length instead of one fixed
+  // width for all tabs, capped at 2x the minimum.
   std::vector<double> widths;
   widths.reserve(m_list.size());
   double total = 0.0;
@@ -202,8 +202,7 @@ void Tabs::updateTabs()
     total += tabWidth;
   }
 
-  // If the tabs don't fit in the available space, shrink them
-  // proportionally.
+  // game-fx: shrink proportionally when tabs overflow.
   if (total > availWidth && total > 0.0) {
     const double factor = availWidth / total;
     for (auto& tabWidth : widths) {

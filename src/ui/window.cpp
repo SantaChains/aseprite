@@ -53,6 +53,7 @@ public:
   WindowTitleLabel(const std::string& text) : Label(text)
   {
     setDecorative(true);
+    // game-fx: transparent title label so the window background shows through.
     setTransparent(true);
     setType(kWindowTitleLabelWidget);
     initTheme();

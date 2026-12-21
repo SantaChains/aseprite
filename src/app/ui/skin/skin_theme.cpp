@@ -17,6 +17,8 @@
 #include "app/fonts/font_data.h"
 #include "app/fonts/font_info.h"
 #include "app/fonts/font_path.h"
+// game-fx:
+#include "fork/fxd.h"
 #include "app/modules/gui.h"
 #include "app/pref/preferences.h"
 #include "app/resource_finder.h"
@@ -160,23 +162,7 @@ static const char* g_cursor_names[kCursorTypes] = {
   "size_nw",    // kSizeNWCursor
 };
 
-// game-fx: hinting used to be a bool (true=Normal/full, false=None), which
-// forces full hinting on CJK UI fonts and snaps stems to the pixel grid at
-// small sizes. Accept the same vocabulary as app::FontInfo ("hinting=none/
-// slight/normal/full") while keeping bool compatibility for old themes.
-static text::FontHinting hinting_attr(const XMLElement* xmlFont)
-{
-  const char* s = xmlFont->Attribute("hinting");
-  if (!s)
-    return text::FontHinting::Normal;
-  if (!strcmp(s, "none") || !strcmp(s, "false"))
-    return text::FontHinting::None;
-  if (!strcmp(s, "slight"))
-    return text::FontHinting::Slight;
-  if (!strcmp(s, "full"))
-    return text::FontHinting::Full;
-  return text::FontHinting::Normal; // "true" / "normal"
-}
+// game-fx: hinting vocabulary parsing moved to fork/fxd (fxd::fontHinting).
 
 static std::unique_ptr<FontData> try_to_load_system_font(const XMLElement* xmlFont)
 {
@@ -211,7 +197,7 @@ static std::unique_ptr<FontData> try_to_load_system_font(const XMLElement* xmlFo
   // already defaults to true; false here made any theme forgetting the
   // attribute render aliased mono text).
   nativeFont->setAntialias(bool_attr(xmlFont, "antialias", true));
-  nativeFont->setHinting(hinting_attr(xmlFont));
+  nativeFont->setHinting(fxd::fontHinting(xmlFont->Attribute("hinting")));
 
   auto font = std::make_unique<FontData>(nativeFont);
   font->setName(systemStr);
@@ -278,7 +264,7 @@ static FontData* load_font(const XMLElement* xmlFont, const std::string& xmlFile
     if (xmlFont->Attribute("antialias"))
       antialias = bool_attr(xmlFont, "antialias", false);
 
-    text::FontHinting hinting = hinting_attr(xmlFont);
+    text::FontHinting hinting = fxd::fontHinting(xmlFont->Attribute("hinting"));
 
     std::string fontFilename;
     if (platformFileStr)
@@ -492,12 +478,11 @@ void SkinTheme::loadSheet()
   os::SystemRef system = os::System::instance();
   const int scale = guiscale();
 
-  // Load the skin sheet. On HiDPI screens prefer a sheet authored at the
-  // exact device scale (e.g. sheet@2x.png) so that 1px borders and rounded
-  // corners are not upscaled from the 1x version.
+  // game-fx: HiDPI sheet selection lives in fork/fxd (fxd::scaledSheetFilename);
+  // prefer a sheet authored at the exact device scale (e.g. sheet@2x.png) so
+  // 1px borders and rounded corners are not upscaled from the 1x version.
   std::string sheet_filename(base::join_path(m_path, "sheet.png"));
-  std::string scaled_filename(
-    base::join_path(m_path, "sheet@" + std::to_string(scale) + "x.png"));
+  std::string scaled_filename = fxd::scaledSheetFilename(m_path, scale);
   os::SurfaceRef newSheet;
   os::SurfaceRef scaledSheet;
   if (scale > 1 && base::is_file(scaled_filename)) {

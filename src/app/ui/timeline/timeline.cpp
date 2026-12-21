@@ -4436,15 +4436,15 @@ int Timeline::headerBoxWidth() const
 
 int Timeline::headerBoxHeight() const
 {
-  // The frame number row must fit the current font, otherwise larger
-  // fonts get clipped by the row height.
+  // game-fx: the frame number row must fit the current font, otherwise
+  // larger fonts get clipped by the row height.
   return std::max(skinTheme()->dimensions.timelineBaseSize(),
                   int(font()->lineHeight()) + 2 * ui::guiscale());
 }
 
 int Timeline::layerBoxHeight() const
 {
-  // Same for layer rows: keep at least one text line plus padding.
+  // game-fx: same for layer rows, keep at least one text line plus padding.
   return std::max(int(zoom() * skinTheme()->dimensions.timelineBaseSize()),
                   int(font()->lineHeight()) + 2 * ui::guiscale());
 }

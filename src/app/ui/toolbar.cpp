@@ -95,6 +95,7 @@ ToolBar::ToolBar() : Widget(kGenericWidget), m_openedRecently(false), m_tipTimer
   App::instance()->preferences().experimental.tooltipDelay.AfterChange.connect(tooltipDelay);
   tooltipDelay();
 
+  // game-fx: keep toolbar tools reachable with larger gui scales.
   setBorder(gfx::Border(2 * guiscale(), 0, 4 * guiscale(), 0));
 
   m_hotTool = NULL;

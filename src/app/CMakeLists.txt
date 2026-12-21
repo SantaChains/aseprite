@@ -140,6 +140,10 @@ if(ENABLE_DATA_RECOVERY)
     ui/data_recovery_view.cpp)
 endif()
 
+# game-fx: fork extension modules live in src/fork/ (fxd:: namespace)
+target_sources(app-lib PRIVATE
+  ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp)
+
 # File formats
 target_sources(app-lib PRIVATE
   file/ase_format.cpp
