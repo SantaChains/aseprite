@@ -26,8 +26,9 @@ export const exportTools: ToolDef[] = [
       const cliArgs = ["-b", file];
       // Static formats export one image (first frame). --frame-range must precede
       // --save-as, otherwise multi-frame sprites write frame-numbered files.
-      // GIF keeps all frames (animated).
-      if (ext !== "gif") cliArgs.push("--frame-range", "1,1");
+      // This build's frame indexing is 0-based: "1,1" points past the last
+      // frame and silently exports a blank image.
+      if (ext !== "gif") cliArgs.push("--frame-range", "0,0");
       cliArgs.push("--save-as", output);
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
@@ -147,7 +148,9 @@ error("Tag not found: ${luaEscape(args.tag)}")
       const r = await ctx.backend.exec(probe);
       if (!r.ok) return fail(r.error ?? "tag lookup failed");
       const { from, to } = r.data as { from: number; to: number };
-      const cliArgs = ["-b", file, "--frame-range", `${from},${to}`];
+      // Tool arguments and reports use 1-based frame numbers (Lua frameNumber);
+      // the CLI's --frame-range is 0-based in this build.
+      const cliArgs = ["-b", file, "--frame-range", `${from - 1},${to - 1}`];
       if (args.mode === "sheet") {
         cliArgs.push("--sheet", output, "--sheet-type", "horizontal");
       } else {
