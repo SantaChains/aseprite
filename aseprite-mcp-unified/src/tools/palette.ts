@@ -1,11 +1,25 @@
 import { z } from "zod";
 import { rampColors, hexToRgba } from "../core/color.js";
-import { PALETTE_PRESETS } from "../core/palettes.js";
+import { PALETTE_PRESETS, fetchLospec } from "../core/palettes.js";
 import { luaColor, luaEscape } from "../core/security.js";
 import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
+
+// Shared Lua tail: resize the sprite palette and fill it with hex colors.
+function applyPaletteLua(file: string, colors: string[]): string {
+  const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
+  return `
+${luaOpen(file)}
+local p = get_palette(spr)
+p:resize(${colors.length})
+${sets}
+spr:setPalette(p)
+save(spr)
+ok_result({ size = ${colors.length} })
+`;
+}
 
 export const paletteTools: ToolDef[] = [
   {
@@ -29,18 +43,33 @@ ok_result({ palette = out, size = #p })
     description: "Replace the sprite palette with a list of hex colors.",
     schema: { file: fileArg, colors: z.array(z.string()).min(1) },
     handler: async (args, ctx) => {
-      const file = spritePath(args.file);
-      const sets = (args.colors as string[]).map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
-      const body = `
-${luaOpen(file)}
-local p = get_palette(spr)
-p:resize(${args.colors.length})
-${sets}
-spr:setPalette(p)
-save(spr)
-ok_result({ size = ${args.colors.length} })
-`;
-      return bodyResult(ctx, body, { mutating: true });
+      return bodyResult(ctx, applyPaletteLua(spritePath(args.file), args.colors as string[]), { mutating: true });
+    },
+  },
+  {
+    name: "lospec_import",
+    description:
+      "Import a palette from lospec.com by slug or palette-list URL (e.g. 'ender-16' or " +
+      "'https://lospec.com/palette-list/ender-16'). Returns the hex colors; with `file`, also " +
+      "applies the palette to that sprite. Requires network access to lospec.com.",
+    schema: {
+      palette: z.string().min(1).describe("Lospec palette slug or full palette-list URL"),
+      file: z.string().optional().describe("Optional sprite to receive the palette"),
+    },
+    handler: async (args, ctx) => {
+      let pal;
+      try {
+        pal = await fetchLospec(args.palette);
+      } catch (err) {
+        return fail(`Lospec import failed: ${(err as Error).message}`, [
+          "Check the slug exists at lospec.com/palette-list",
+          "Network access to lospec.com is required (10s timeout)",
+        ]);
+      }
+      if (!args.file) return json({ slug: pal.slug, name: pal.name, author: pal.author, colors: pal.colors });
+      const r = await ctx.backend.exec(applyPaletteLua(spritePath(args.file), pal.colors), { mutating: true });
+      if (!r.ok) return fail(r.error ?? "palette application failed");
+      return json({ slug: pal.slug, name: pal.name, author: pal.author, colors: pal.colors, applied_to: args.file, size: pal.colors.length });
     },
   },
   {

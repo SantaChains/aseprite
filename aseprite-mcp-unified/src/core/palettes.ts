@@ -52,3 +52,50 @@ export const PALETTE_PRESETS: Record<string, string[]> = {
     "#f4f4f4", "#94b0c2", "#566c86", "#333c57",
   ],
 };
+
+// ---- Lospec palette-list import (M4) ---------------------------------------
+
+export interface LospecPalette {
+  slug: string;
+  name: string;
+  author: string;
+  colors: string[];
+}
+
+/** Extract and validate a palette slug from a bare slug or a palette-list URL. */
+export function lospecSlug(input: string): string {
+  let slug = input.trim();
+  const url = slug.match(/lospec\.com\/palette-list\/([a-z0-9_-]+)/i);
+  if (url) slug = url[1];
+  if (!/^[a-z0-9_-]{1,64}$/i.test(slug)) {
+    throw new Error(`Invalid Lospec palette slug: ${input}`);
+  }
+  return slug.toLowerCase();
+}
+
+/** Parse a palette-list JSON ({name, author, colors: ["#hex"...]}). */
+export function parseLospec(data: unknown): Omit<LospecPalette, "slug"> {
+  const d = data as { name?: unknown; author?: unknown; colors?: unknown };
+  if (!d || typeof d !== "object" || !Array.isArray(d.colors) || d.colors.length === 0) {
+    throw new Error("Invalid Lospec palette JSON: missing colors array");
+  }
+  const colors = d.colors.map((c) => {
+    const s = String(c);
+    const m = s.match(/^#?([0-9a-f]{6})$/i) ?? s.match(/^#?([0-9a-f]{3})$/i);
+    if (!m) throw new Error(`Invalid color in Lospec palette: ${s}`);
+    const h = m[1];
+    return "#" + (h.length === 3 ? [...h].map((ch) => ch + ch).join("") : h).toLowerCase();
+  });
+  return { name: String(d.name ?? ""), author: String(d.author ?? ""), colors };
+}
+
+/** Fetch a palette from lospec.com (host-locked, 10s timeout). */
+export async function fetchLospec(input: string): Promise<LospecPalette> {
+  const slug = lospecSlug(input);
+  const res = await fetch(`https://lospec.com/palette-list/${slug}.json`, {
+    signal: AbortSignal.timeout(10000),
+    headers: { "user-agent": "aseprite-mcp-unified" },
+  });
+  if (!res.ok) throw new Error(`Lospec request failed: HTTP ${res.status} for '${slug}'`);
+  return { slug, ...parseLospec(await res.json()) };
+}
