@@ -18,7 +18,7 @@ git rebase --onto <新基线> v1.3.18.7 rehearse/upgrade-<版本>
 
 1. 冲突逐个解决，原位修改保留 `// game-fx:` 标记上下文。
 2. `git diff game-fx rehearse/upgrade-<版本> --stat` 核对改动面只含上游提交的文件。
-3. 增量构建 + 冒烟 `aseprite.exe --version`。
+3. 增量构建 + 冒烟 `aseprite.exe --version`。构建必须在 vcvars64 环境内执行，Git Bash 直接调 cl 缺标准头路径；`cmd /c "call vcvars64.bat && cmake --build build-ui --target aseprite"`。另 laf/examples 的 text_shape 示例目标无法过 MSVC 编码，构建只指 aseprite 目标，不要 build all。
 4. 通过后 fast-forward game-fx 或重置到演练分支，删除演练分支。
 
 ## 冲突面预算

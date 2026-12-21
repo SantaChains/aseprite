@@ -98,6 +98,6 @@ pixel-composer：取程序化模型，覆盖 surface 节点图、blend 链、参
 ## 八、下一步动作，P0 清单
 
 1. 已完成：升级手册 UPGRADE.md，含首次演练记录。
-2. src/fork/ 骨架与现有定制收敛。
+2. 已完成：src/fork/ 骨架与 fxd:: 命名空间落地，首个模块迁移见 c16fcf9；后续新能力一律进 src/fork/。
 3. 三仓架构评审，各一天，输出清单。
 4. 已完成：ref/aseprite2 改造收编。
