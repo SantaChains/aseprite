@@ -565,6 +565,16 @@ maybe("batch e2e (real Aseprite)", () => {
         // intentional format change updates this hash in the same commit.
         const { createHash } = await import("node:crypto");
         const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
+        if (sha256 !== BTA_GOLDEN_SHA256) {
+          // Attribute a mismatch before failing: a different Aseprite binary
+          // (ASEPRITE_PATH or the CANDIDATES fallback chain) changes the Lua
+          // dump output without any BTA format change.
+          const ver = parseText(await call(mode, "aseprite_version"));
+          throw new Error(
+            `BTA golden sha256 mismatch — aseprite reports "${ver.text ?? ver}". ` +
+            `If only the Aseprite binary changed, re-baseline the hash; ` +
+            `if the BTA format changed intentionally, update the hash in the same commit.`);
+        }
         expect(sha256).toBe(BTA_GOLDEN_SHA256);
 
         const { parseBta } = await import("../../src/core/bta.js");
