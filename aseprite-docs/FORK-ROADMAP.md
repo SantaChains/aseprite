@@ -31,8 +31,8 @@ game-fx 自维护 fork 路线图。定稿 2026-12-21。本文件更新 RUNTIME-A
 
 产出：可复现的 fork 构建手册、升级手册、定制规范落地。
 
-1. fetch 上游 main 与 tag，建立 rebase 流程并演练一次空升级。
-2. 收编 ref/aseprite2 未提交的 UI 改造文件，并入 game-fx。
+1. 已完成：rebase 演练零冲突，流程与数据见 UPGRADE.md。
+2. 已完成：ref/aseprite2 UI 改造与 gab1 转换器收编进 game-fx，源工作树已清理。
 3. 建立 src/fork/ 目录骨架与 fxd:: 命名空间，迁移现有定制逻辑，当前两提交的散点改造收敛进模块。
 4. 消化三个参考仓库的架构评审，输出各取所用的清单，见第五节。
 
@@ -97,7 +97,7 @@ pixel-composer：取程序化模型，覆盖 surface 节点图、blend 链、参
 
 ## 八、下一步动作，P0 清单
 
-1. fetch 上游，建立升级手册。
+1. 已完成：升级手册 UPGRADE.md，含首次演练记录。
 2. src/fork/ 骨架与现有定制收敛。
 3. 三仓架构评审，各一天，输出清单。
-4. ref/aseprite2 改造收编。
+4. 已完成：ref/aseprite2 改造收编。
