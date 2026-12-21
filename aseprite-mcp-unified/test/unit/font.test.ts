@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,9 +40,12 @@ describe("raster decodePng", () => {
 });
 
 describe("BitmapFont", () => {
+  // beforeAll, not module state: each it() must pass when run alone.
   let dir: string;
-  it("loads a sheet font and shapes text", () => {
+  beforeAll(() => {
     dir = makeFontDir();
+  });
+  it("loads a sheet font and shapes text", () => {
     const font = new BitmapFont(dir);
     expect(font.name).toBe("test");
 

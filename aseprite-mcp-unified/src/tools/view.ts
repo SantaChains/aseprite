@@ -14,7 +14,7 @@ export const viewTools: ToolDef[] = [
     schema: {
       file: z.string().describe("Sprite .aseprite file path"),
       frame: z.number().int().min(1).default(1),
-      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted)"),
+      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; auto-capped to keep the sheet at 1568px)"),
       grid: z.boolean().default(false).describe("Draw pixel grid lines"),
       critique: z.boolean().default(false),
       x: z.number().int().optional(), y: z.number().int().optional(),

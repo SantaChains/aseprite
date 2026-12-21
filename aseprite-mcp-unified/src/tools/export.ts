@@ -151,6 +151,9 @@ error("Tag not found: ${luaEscape(args.tag)}")
       if (args.mode === "sheet") {
         cliArgs.push("--sheet", output, "--sheet-type", "horizontal");
       } else {
+        // Per-frame --save-as appends the frame number before the extension;
+        // the report below assumes the same shape, so pin the extension here.
+        if (!/\.png$/i.test(output)) return fail("mode=frames requires a .png output path (frame numbers are appended before the extension)");
         cliArgs.push("--save-as", output);
       }
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));

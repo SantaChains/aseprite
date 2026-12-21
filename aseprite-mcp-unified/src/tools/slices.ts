@@ -60,17 +60,22 @@ for _, s in ipairs(spr.slices) do
   if s.name == "${luaEscape(args.name)}" then existing = s break end
 end
 if existing then
-  existing.bounds = Rectangle(${b.x}, ${b.y}, ${b.width}, ${b.height})
-  ${c ? `existing.center = Rectangle(${c.x}, ${c.y}, ${c.width}, ${c.height})` : ""}
-  ${p ? `existing.pivot = Point(${p.x}, ${p.y})` : ""}
-  ${args.data != null ? `existing.data = "${luaEscape(args.data)}"` : ""}
+  app.transaction(function()
+    existing.bounds = Rectangle(${b.x}, ${b.y}, ${b.width}, ${b.height})
+    ${c ? `existing.center = Rectangle(${c.x}, ${c.y}, ${c.width}, ${c.height})` : ""}
+    ${p ? `existing.pivot = Point(${p.x}, ${p.y})` : ""}
+    ${args.data != null ? `existing.data = "${luaEscape(args.data)}"` : ""}
+  end)
   ok_result({ name = "${luaEscape(args.name)}", updated = true })
 else
-  local s = spr:newSlice(Rectangle(${b.x}, ${b.y}, ${b.width}, ${b.height}))
-  s.name = "${luaEscape(args.name)}"
-  ${c ? `s.center = Rectangle(${c.x}, ${c.y}, ${c.width}, ${c.height})` : ""}
-  ${p ? `s.pivot = Point(${p.x}, ${p.y})` : ""}
-  ${args.data != null ? `s.data = "${luaEscape(args.data)}"` : ""}
+  local s
+  app.transaction(function()
+    s = spr:newSlice(Rectangle(${b.x}, ${b.y}, ${b.width}, ${b.height}))
+    s.name = "${luaEscape(args.name)}"
+    ${c ? `s.center = Rectangle(${c.x}, ${c.y}, ${c.width}, ${c.height})` : ""}
+    ${p ? `s.pivot = Point(${p.x}, ${p.y})` : ""}
+    ${args.data != null ? `s.data = "${luaEscape(args.data)}"` : ""}
+  end)
   ok_result({ name = "${luaEscape(args.name)}", updated = false })
 end
 save(spr)

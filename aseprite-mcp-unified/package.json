@@ -1,11 +1,17 @@
 {
   "name": "aseprite-mcp-unified",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Unified MCP server for Aseprite: live bridge + persistent headless batch backend, shared pixel-map protocol and OKLCH color engine",
   "type": "module",
   "main": "dist/index.js",
-  "bin": { "aseprite-mcp-unified": "dist/index.js" },
-  "files": ["dist", "README.md", "LICENSE"],
+  "bin": {
+    "aseprite-mcp-unified": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "watch": "tsc -p tsconfig.json --watch",
@@ -16,9 +22,18 @@
     "test:all": "vitest run",
     "inspector": "npx @modelcontextprotocol/inspector node dist/index.js"
   },
-  "keywords": ["aseprite", "mcp", "model-context-protocol", "pixel-art", "sprite", "godot"],
+  "keywords": [
+    "aseprite",
+    "mcp",
+    "model-context-protocol",
+    "pixel-art",
+    "sprite",
+    "godot"
+  ],
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "ws": "^8.21.0",

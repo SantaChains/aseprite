@@ -1,11 +1,13 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
   CallToolRequestSchema,
+  ErrorCode,
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
+  McpError,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -112,8 +114,13 @@ export function buildServer(backend: Backend): Server {
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: listResources().resourceTemplates }));
 
   server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
-    const item = readResource(req.params.uri);
-    return { contents: [{ uri: item.uri, mimeType: item.mimeType, text: item.text }] };
+    // Unknown URIs are a client parameter error, not an internal failure.
+    try {
+      const item = readResource(req.params.uri);
+      return { contents: [{ uri: item.uri, mimeType: item.mimeType, text: item.text }] };
+    } catch (err) {
+      throw new McpError(ErrorCode.InvalidParams, (err as Error).message);
+    }
   });
 
   server.setRequestHandler(ListPromptsRequestSchema, async () => ({
@@ -126,8 +133,13 @@ export function buildServer(backend: Backend): Server {
 
   server.setRequestHandler(GetPromptRequestSchema, async (req) => {
     const def = PROMPTS.find((p) => p.name === req.params.name);
-    if (!def) return { isError: true, messages: [{ role: "user" as const, content: { type: "text" as const, text: `Unknown prompt: ${req.params.name}` } }] };
-    return { messages: def.render((req.params.arguments ?? {}) as Record<string, string>) };
+    // isError on GetPromptResult is not in the schema; clients would render it
+    // as a real prompt. Protocol-level parameter problems must be McpError.
+    if (!def) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${req.params.name}`);
+    const args = (req.params.arguments ?? {}) as Record<string, string>;
+    const missing = (def.args ?? []).filter((a) => a.required && (args[a.name] == null || args[a.name] === "")).map((a) => a.name);
+    if (missing.length) throw new McpError(ErrorCode.InvalidParams, `Missing required prompt arguments: ${missing.join(", ")}`);
+    return { messages: def.render(args) };
   });
 
   return server;
@@ -135,6 +147,5 @@ export function buildServer(backend: Backend): Server {
 
 // Notify connected MCP clients that the tool list changed (backend switch).
 export function notifyToolsChanged(server: Server): void {
-  const anyServer = server as unknown as { sendToolListChanged?: () => Promise<void> };
-  anyServer.sendToolListChanged?.().catch(() => {});
+  server.sendToolListChanged?.().catch(() => {});
 }

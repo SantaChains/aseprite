@@ -268,7 +268,9 @@ ok_result({ mode = "${args.mode}" })
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const keyLua = ({
-        lightness: "(r + g + b) / 3",
+        // HSL lightness (max+min)/2, matching the key name; (r+g+b)/3 would
+        // rank pure blue equal to mid-gray.
+        lightness: "(math.max(r, g, b) + math.min(r, g, b)) / 2",
         hue: "hue",
         saturation: "sat",
         luminance: "0.299 * r + 0.587 * g + 0.114 * b",

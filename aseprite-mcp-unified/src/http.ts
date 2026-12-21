@@ -110,15 +110,25 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
           const backend = opts.createBackend();
           const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
           const server = buildServer(backend);
-          transport.onclose = () => { void closeSession(transport.sessionId ?? ""); };
+          // Closed during initialize handling would otherwise leak the backend:
+          // onclose fires before the session ever lands in the map.
+          let dead = false;
+          transport.onclose = () => {
+            dead = true;
+            void closeSession(transport.sessionId ?? "");
+          };
           await server.connect(transport);
           session = { transport, server, backend, lastSeen: Date.now() };
           // The transport assigns its session id while handling initialize.
           await session.transport.handleRequest(req, res, body);
           const id = transport.sessionId;
-          if (id) {
+          if (dead) {
+            await backend.close().catch(() => {});
+          } else if (id) {
             sessions.set(id, session);
             log(`session ${id.slice(0, 8)} opened (${sessions.size} active)`);
+          } else {
+            void backend.close();
           }
           return;
         }

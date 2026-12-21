@@ -61,7 +61,9 @@ export function renderView(grid: Grid, { scale, checker = true, gridLines = fals
         const t = a / 255;
         [r, g, b, a] = [r * t + bg * (1 - t), g * t + bg * (1 - t), b * t + bg * (1 - t), 255];
       }
-      [r, g, b, a] = [r, g, b, a].map(Math.floor);
+      // Round, not floor: checker blending produces .5 values (alpha 128 over
+      // bg 255 -> 127.5) and floor would bias every edge half a step darker.
+      [r, g, b, a] = [r, g, b, a].map(Math.round);
       if (gridLines && scale >= 4) {
         for (const onLine of [x % scale === 0, y % scale === 0]) {
           if (onLine) [r, g, b, a] = [r, g, b].map((v) => Math.floor(v * 0.7)).concat(255);
