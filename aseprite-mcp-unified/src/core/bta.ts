@@ -136,7 +136,8 @@ export function packBta(s: BtaSprite): Buffer {
   let tags = Buffer.alloc(1024);
   p = 0;
   for (const t of s.tags) {
-    const need = p + 5 + Buffer.byteLength(t.name, "utf-8");
+    // entry = 5 header bytes + writeStr(1 len byte + name)
+    const need = p + 6 + Buffer.byteLength(t.name, "utf-8");
     if (need > tags.length) {
       const grown = Buffer.alloc(Math.max(need, tags.length * 2));
       tags.copy(grown, 0, 0, p);

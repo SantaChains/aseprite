@@ -20,12 +20,29 @@ interface Session {
   transport: StreamableHTTPServerTransport;
   server: ReturnType<typeof buildServer>;
   backend: Backend;
+  lastSeen: number;
 }
+
+// Safety valves for the local server: crash-leaked sessions would otherwise
+// keep their per-session Aseprite workers alive forever, and unbounded bodies
+// let any local process pin memory.
+const MAX_SESSIONS = 16;
+const SESSION_IDLE_MS = 10 * 60 * 1000;
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = "";
-    req.on("data", (c) => { data += c; });
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error("body too large"));
+        req.destroy();
+        return;
+      }
+      data += c;
+    });
     req.on("end", () => resolve(data));
     req.on("error", reject);
   });
@@ -68,7 +85,12 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         if (!String(req.headers["content-type"] ?? "").toLowerCase().includes("application/json")) {
           return rpcError(res, 415, -32000, "Content-Type must be application/json");
         }
-        const bodyText = await readBody(req);
+        let bodyText: string;
+        try {
+          bodyText = await readBody(req);
+        } catch {
+          return rpcError(res, 413, -32600, "Request body too large");
+        }
         let body: unknown;
         try {
           body = JSON.parse(bodyText);
@@ -77,16 +99,20 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         }
         const method = (body as { method?: string }).method;
         let session = sessionId ? sessions.get(sessionId) : undefined;
+        if (session) session.lastSeen = Date.now();
         if (!session) {
           if (method !== "initialize") {
             return rpcError(res, sessionId ? 404 : 400, sessionId ? -32001 : -32000, sessionId ? "Session not found" : "Missing Mcp-Session-Id (initialize first)");
+          }
+          if (sessions.size >= MAX_SESSIONS) {
+            return rpcError(res, 503, -32000, "Too many sessions");
           }
           const backend = opts.createBackend();
           const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
           const server = buildServer(backend);
           transport.onclose = () => { void closeSession(transport.sessionId ?? ""); };
           await server.connect(transport);
-          session = { transport, server, backend };
+          session = { transport, server, backend, lastSeen: Date.now() };
           // The transport assigns its session id while handling initialize.
           await session.transport.handleRequest(req, res, body);
           const id = transport.sessionId;
@@ -103,6 +129,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         if (!sessionId) return rpcError(res, 400, -32000, "Missing Mcp-Session-Id");
         const session = sessions.get(sessionId);
         if (!session) return rpcError(res, 404, -32001, "Session not found");
+        session.lastSeen = Date.now();
         await session.transport.handleRequest(req, res);
         return;
       }
@@ -113,6 +140,16 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
       else res.end();
     }
   });
+
+  // Reap sessions whose client crashed without DELETE: they hold one Aseprite
+  // worker each.
+  const sweeper = setInterval(() => {
+    const now = Date.now();
+    for (const [id, s] of sessions) {
+      if (now - s.lastSeen > SESSION_IDLE_MS) void closeSession(id);
+    }
+  }, 60 * 1000);
+  sweeper.unref();
 
   await new Promise<void>((resolve, reject) => {
     httpServer.once("error", reject);
@@ -125,6 +162,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
     port,
     sessionCount: () => sessions.size,
     close: async () => {
+      clearInterval(sweeper);
       for (const id of [...sessions.keys()]) await closeSession(id);
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     },

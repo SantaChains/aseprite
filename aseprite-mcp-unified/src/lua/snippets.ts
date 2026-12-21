@@ -90,6 +90,11 @@ local function resolve_layer(spr, name)
     if not l then error("Layer not found: " .. name) end
     return l
   end
+  -- Default: first drawable layer; a group head holds no cels and normalize_cel
+  -- would fail on it.
+  for _, l in ipairs(spr.layers) do
+    if not l.isGroup then return l end
+  end
   return spr.layers[1]
 end
 local function target_cel(spr, layerName, frameIndex, create)

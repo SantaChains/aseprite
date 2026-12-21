@@ -257,7 +257,11 @@ ok_result(out
 )
 `;
       const r = await ctx.backend.exec(body);
-      if (!r.ok) return fail(r.error ?? "BTA collection failed");
+      if (!r.ok) {
+        // The Lua side may have half-written the dump before failing; clean it.
+        try { unlinkSync(dumpPath); } catch { /* never created or already gone */ }
+        return fail(r.error ?? "BTA collection failed");
+      }
       const d = r.data as any;
       if (!d || !d.ok) return fail("BTA collection returned no data");
       let dump: Buffer | null = null;
@@ -457,6 +461,7 @@ if not cel then error("No tilemap data on frame ${frame}") end
 local ts = target.tileset
 local gw, gh = ts.grid.tileSize.width, ts.grid.tileSize.height
 local count = #ts
+if count < 1 then error("Tileset has no tiles to export") end
 local cols = math.min(count, 16)
 local rows = math.ceil(count / cols)
 local sheet = Image(cols * gw, rows * gh, spr.colorMode)

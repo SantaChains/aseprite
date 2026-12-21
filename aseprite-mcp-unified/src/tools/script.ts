@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { json, fail, type ToolDef } from "./registry.js";
+import { luaPath } from "../core/security.js";
 
 // Arbitrary Lua escape hatch. Double opt-in: registered only when
 // ASEPRITE_MCP_ALLOW_LUA=1 (server side); clients should also confirm intent.
@@ -16,7 +17,7 @@ export const runLuaTool: ToolDef = {
     file: z.string().optional().describe("Optional sprite to open first (sets app.activeSprite)"),
   },
   handler: async (args, ctx) => {
-    const open = args.file ? `local spr = assert(app.open("${args.file.replace(/\\/g, "/").replace(/"/g, '\\"')}"), "Cannot open sprite")\n` : "";
+    const open = args.file ? `local spr = assert(app.open("${luaPath(args.file)}"), "Cannot open sprite")\n` : "";
     const r = await ctx.backend.exec(open + args.script, { lua: true });
     if (!r.ok) return fail(r.error ?? "script failed");
     return json(r.data ?? { stdout: r.stdout ?? "" });

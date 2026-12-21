@@ -4,7 +4,7 @@
 //             over stdin (eliminates per-call cold start). Validated on 1.3.18.
 // execFile argument arrays only — never a shell string (avoids ts-mcp injection).
 
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +36,7 @@ export class BatchBackend implements Backend {
   private readonly spawnFn: typeof spawn;
 
   private worker: ChildProcessWithoutNullStreams | null = null;
+  private inFlight: ChildProcess | null = null;
   private workerScriptPath: string | null = null;
   private queue: Job[] = [];
   private current: Job | null = null;
@@ -79,10 +80,13 @@ export class BatchBackend implements Backend {
 
   private run(args: string[]): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-      execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const child = execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+        this.inFlight = null;
         if (err && !stdout.includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
         resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
       });
+      // Tracked so close() can terminate a long export instead of orphaning it.
+      this.inFlight = child;
     });
   }
 
@@ -191,6 +195,8 @@ export class BatchBackend implements Backend {
   async close(): Promise<void> {
     this.closed = true;
     this.teardownWorker();
+    this.inFlight?.kill();
+    this.inFlight = null;
     for (const j of this.queue) {
       clearTimeout(j.timer);
       j.resolve({ ok: false, error: "backend closed" });

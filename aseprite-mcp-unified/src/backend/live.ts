@@ -163,7 +163,7 @@ export class LiveBackend implements Backend {
   }
 
   private sendOp<T = Record<string, unknown>>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-    if (this.closed || !this.client) return Promise.reject(new Error("No Aseprite connected on the live backend."));
+    if (this.closed || !this.client) return Promise.reject(new Error("LIVE_NOT_CONNECTED: no Aseprite connected on the live backend."));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -286,11 +286,23 @@ export class LiveBackend implements Backend {
         const full = join(dir, folder);
         await mkdir(full, { recursive: true });
         const path = join(full, `${stamp()}.aseprite`);
-        const res = await this.sendOp<{ saved?: string }>("_backup", { path }).catch((err) => {
+        // Copy through the serialized tail: a direct sendOp could interleave
+        // with a queued _eval.
+        const res = await this.run(() => this.sendOp<{ saved?: string; spriteId?: string }>("_backup", { path })).catch((err) => {
           logDebug(`backup failed for ${id}: ${(err as Error).message}`);
           return null;
         });
-        if (res?.saved) this.dirty.delete(id);
+        if (res?.saved) {
+          if (res.spriteId && res.spriteId !== id) {
+            // The extension saves the ACTIVE sprite; if the artist switched
+            // tabs inside the debounce window the copy belongs to another
+            // sprite and must not land under this target's name.
+            await rm(res.saved, { force: true }).catch(() => {});
+            logDebug(`backup discarded: active sprite changed mid-backup for ${id}`);
+          } else {
+            this.dirty.delete(id);
+          }
+        }
       }
       await this.pruneBackups(keep, days);
     })().finally(() => { this.flushing = null; });

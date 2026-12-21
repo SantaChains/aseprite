@@ -63,7 +63,9 @@ app.transaction(function()
     end
   end
 end)
-spr_dst:saveAs(spr_dst.filename)
+-- save() not saveAs: on the live backend saving would clear the editor undo
+-- history (SAVE_FILE=false keeps it); batch saves normally either way.
+save(spr_dst)
 ok_result({ copied = valid, missing = missing, target_frames = #spr_dst.frames })
 `;
       const r = await bodyResult(ctx, body, { mutating: true });

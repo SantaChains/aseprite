@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { composePixelMap, gridToPixelMap, type Pixel } from "../core/pixelmap.js";
-import { luaColor } from "../core/security.js";
+import { luaColor, luaEscape } from "../core/security.js";
 import { bodyResult, fail, json, runBody, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
@@ -14,13 +14,13 @@ function pixelsLua(pixels: Pixel[]): string {
 }
 
 function targetLua(args: Record<string, any>): string {
-  const layer = args.layer ? `"${args.layer.replace(/"/g, '\\"')}"` : "nil";
+  const layer = args.layer ? `"${luaEscape(args.layer)}"` : "nil";
   const frame = args.frame ?? "nil";
   return `local cel = target_cel(spr, ${layer}, ${frame}, true)\nlocal img, commit_img = cel_img(cel)`;
 }
 
 function activeLua(args: Record<string, any>): string {
-  const layer = args.layer ? `resolve_layer(spr, "${args.layer.replace(/"/g, '\\"')}")` : "spr.layers[1]";
+  const layer = args.layer ? `resolve_layer(spr, "${luaEscape(args.layer)}")` : "spr.layers[1]";
   return `app.activeSprite = spr\napp.activeLayer = ${layer}\napp.activeFrame = spr.frames[${args.frame ?? 1}]`;
 }
 

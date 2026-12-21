@@ -22,12 +22,14 @@ if source_idx == nil then source_idx = start_idx end
 
 // Lua block shared by the tween/oscillate tools: resolve the layer, pick or
 // create the per-frame cel (cloning the source frame's cel image when creating),
-// then apply the caller's per-frame callback.
+// then apply the caller's per-frame callback. requireCel surfaces missing cels
+// as errors instead of a silently skipped frame that still reports success.
 function celLoopLua(args: {
   layer: string; start_frame: number; end_frame: number;
-  createMissing?: boolean; sourceFrame?: number;
+  createMissing?: boolean; sourceFrame?: number; requireCel?: boolean;
 }, cb: string): string {
   const create = args.createMissing ? "true" : "false";
+  const requireCel = args.requireCel ? "true" : "false";
   return `
 ${celRangeLua(args)}
 if source_idx < 1 or source_idx > #spr.frames then error("Source frame out of range") end
@@ -35,12 +37,16 @@ app.transaction(function()
   for fi = start_idx, end_idx do
     local frame = spr.frames[fi]
     local cel = layer:cel(frame)
-    if not cel and ${create} then
-      local src = layer:cel(spr.frames[source_idx])
-      if src then
-        cel = spr:newCel(layer, frame, src.image:clone(), src.position)
-      else
-        cel = spr:newCel(layer, frame, Image(spr.width, spr.height, spr.colorMode), Point(0, 0))
+    if not cel then
+      if ${create} then
+        local src = layer:cel(spr.frames[source_idx])
+        if src then
+          cel = spr:newCel(layer, frame, src.image:clone(), src.position)
+        else
+          cel = spr:newCel(layer, frame, Image(spr.width, spr.height, spr.colorMode), Point(0, 0))
+        end
+      elseif ${requireCel} then
+        error("No cel at frame " .. fi .. "; pass create=true to make one")
       end
     end
     if cel then
@@ -76,7 +82,7 @@ export const animTools: ToolDef[] = [
       const body = `
 ${luaOpen(file)}
 if ${args.frame} < 1 or ${args.frame} > #spr.frames then error("Frame out of range") end
-${celLoopLua({ ...args, start_frame: args.frame, end_frame: args.frame, createMissing: args.create, sourceFrame: args.source_frame ?? args.frame } as any, cb)}
+${celLoopLua({ ...args, start_frame: args.frame, end_frame: args.frame, createMissing: args.create, sourceFrame: args.source_frame ?? args.frame, requireCel: !args.create } as any, cb)}
 save(spr)
 ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${args.x}, y = ${args.y} })
 `;

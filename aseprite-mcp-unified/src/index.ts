@@ -48,6 +48,12 @@ async function token(renew: boolean): Promise<string> {
   return token;
 }
 
+// Numeric env: NaN from garbage input would silently poison timeouts/ports.
+function envInt(name: string, fallback: number): number {
+  const n = Number(process.env[name] ?? fallback);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "token") {
@@ -66,12 +72,12 @@ async function main(): Promise<void> {
 
   const aseprite = detectAsepritePath();
   const worker = process.env.ASEPRITE_MCP_WORKER !== "0";
-  const timeoutMs = Number(process.env.ASEPRITE_MCP_TIMEOUT ?? 60000);
+  const timeoutMs = envInt("ASEPRITE_MCP_TIMEOUT", 60000);
 
   // --http: StreamableHTTP with one batch backend per MCP session. The live
   // bridge (a process-level WebSocket for the local editor) stays stdio-local.
   if (process.argv.includes("--http")) {
-    const httpPort = Number(process.env.ASEPRITE_MCP_HTTP_PORT ?? 6290);
+    const httpPort = envInt("ASEPRITE_MCP_HTTP_PORT", 6290);
     const httpServer = await startHttpServer({
       port: httpPort,
       createBackend: () => new BatchBackend(aseprite, { worker, timeoutMs }),
@@ -97,19 +103,22 @@ async function main(): Promise<void> {
   if (!forceBatch) {
     const autosaveEnv = process.env.ASEPRITE_MCP_AUTOSAVE;
     const autosaveDir = autosaveEnv === "off" ? null : (autosaveEnv || join(tmpdir(), "aseprite-mcp-unified-backups"));
-    const port = Number(process.env.ASEPRITE_MCP_PORT ?? 9123);
+    const port = envInt("ASEPRITE_MCP_PORT", 9123);
     live = new LiveBackend({
       port,
       token: await token(false),
       timeoutMs,
       autosaveDir,
-      autosaveKeep: Number(process.env.ASEPRITE_MCP_AUTOSAVE_KEEP ?? 5),
-      autosaveDays: Number(process.env.ASEPRITE_MCP_AUTOSAVE_DAYS ?? 14),
+      autosaveKeep: envInt("ASEPRITE_MCP_AUTOSAVE_KEEP", 5),
+      autosaveDays: envInt("ASEPRITE_MCP_AUTOSAVE_DAYS", 14),
       asepritePath: aseprite,
       onChange: () => { if (server && router) notifyToolsChanged(server); },
     });
     router = new BackendRouter(live, batch);
-    logDebug(`live bridge listening on 127.0.0.1:${port} (autosave: ${autosaveDir ?? "off"})`);
+    // Bind now so an occupied port (second instance) dies here with a clear
+    // error instead of an unhandled rejection on the first client connect.
+    await live.ensureListening();
+    logDebug(`live bridge listening on 127.0.0.1:${live.boundPort} (autosave: ${autosaveDir ?? "off"})`);
   }
 
   const backend: BackendRouter | BatchBackend = router ?? batch;
@@ -127,6 +136,9 @@ async function main(): Promise<void> {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  // MCP clients close stdin on exit; without this hook the server and its
+  // Aseprite worker outlive the client as orphan processes.
+  server.onclose = () => { void shutdown(); };
 }
 
 main().catch((err) => {

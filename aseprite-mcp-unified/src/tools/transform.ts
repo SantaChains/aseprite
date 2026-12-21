@@ -137,7 +137,10 @@ ok_result({ shifted = { ${args.dx}, ${args.dy} }, wrap = ${args.wrap ? "true" : 
 ${luaOpen(file)}
 local layer = find_layer(spr, "${luaEscape(args.layer)}")
 if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
-if ${args.position} > #spr.layers then error("Position out of range: 1.." .. #spr.layers) end
+-- stackIndex is relative to the layer's own parent; a top-level position
+-- range check would silently corrupt nesting for group children.
+local siblings = layer.parent and layer.parent.layers or spr.layers
+if ${args.position} > #siblings then error("Position out of range: 1.." .. #siblings) end
 app.transaction(function() layer.stackIndex = ${args.position} end)
 save(spr)
 ok_result({ layer = "${luaEscape(args.layer)}", position = ${args.position} })

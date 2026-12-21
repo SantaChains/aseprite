@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lintPixels } from "../core/analysis.js";
 import { luaEscape } from "../core/security.js";
-import { bodyResult, json, type ToolDef } from "./registry.js";
+import { bodyResult, fail, json, runBody, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
@@ -37,9 +37,9 @@ if ${args.frame} < 1 or ${args.frame} > #spr.frames then error("Frame out of ran
 local img = render_layers(spr, ${args.frame}, "${luaEscape(layer)}")
 ${readRowsLua()}
 `;
-      const r = await bodyResult(ctx, body);
-      if (r.isError) return r;
-      const rows = JSON.parse((r.content[0] as { text: string }).text).rows as string[][];
+      const r = await runBody(ctx, body);
+      if (!r.ok) return fail(r.error ?? "lint failed");
+      const rows = (r.data?.rows as string[][]) ?? [];
       return json({ frame: args.frame, layer: args.layer || null, ...lintPixels(rows) });
     },
   },
@@ -167,14 +167,13 @@ local colors = {}
 for hex, n in pairs(counts) do colors[#colors + 1] = { color = hex, count = n } end
 ok_result({ frame = ${args.frame}, opaque_pixels = opaque, colors = colors })
 `;
-      const r = await bodyResult(ctx, body);
-      if (r.isError) return r;
-      const data = JSON.parse((r.content[0] as { text: string }).text);
-      const colors = (data.colors as { color: string; count: number }[]).sort((x, y) => y.count - x.count);
+      const r = await runBody(ctx, body);
+      if (!r.ok) return fail(r.error ?? "stats failed");
+      const colors = ((r.data?.colors as { color: string; count: number }[]) ?? []).sort((x, y) => y.count - x.count);
       return json({
         frame: args.frame,
         layer: args.layer || null,
-        opaque_pixels: data.opaque_pixels,
+        opaque_pixels: r.data?.opaque_pixels ?? 0,
         unique_colors: colors.length,
         top_colors: colors.slice(0, args.top ?? 16),
       });

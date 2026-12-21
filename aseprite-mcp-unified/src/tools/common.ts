@@ -1,4 +1,4 @@
-import { luaPath, resolveUserPath } from "../core/security.js";
+import { luaPath, luaEscape, resolveUserPath } from "../core/security.js";
 
 // Resolve a user-supplied sprite path to an absolute path (cwd-relative allowed).
 export function spritePath(file: string): string {
@@ -13,7 +13,10 @@ export function luaOpen(absPath: string): string {
 for _, s in ipairs(app.sprites) do
   if s.filename == "${luaPath(absPath)}" then spr = s break end
 end
-if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end`;
+if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end
+-- Ops like ChangePixelFormat target the active sprite; the reused copy may not
+-- be active when several tabs are open in the live editor.
+app.activeSprite = spr`;
 }
 
 export const MODE_MAP: Record<string, string> = {

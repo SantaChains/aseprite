@@ -122,7 +122,9 @@ app.transaction(function()
   local img
   if cel and cel.image.width == cols and cel.image.height == rows
      and cel.position.x == 0 and cel.position.y == 0 then
-    img = cel.image
+    -- Copy-modify-writeback: in-place putPixel on a cel image produces no undo
+    -- record; draw on a clone and commit with the cel.image setter.
+    img = Image(cel.image)
   else
     img = Image(cols, rows, ColorMode.TILEMAP)
     if cel then
@@ -138,7 +140,7 @@ app.transaction(function()
     cel = spr:newCel(target, frame, img, Point(0, 0))
   end
   for _, t in ipairs(tiles) do img:putPixel(t[1], t[2], t[3] | t[4] | t[5]) end
-  cel.image = img
+  if cel.image ~= img then cel.image = img end
 end)
 save(spr)
 ok_result({ placed = ${tiles.length} })
