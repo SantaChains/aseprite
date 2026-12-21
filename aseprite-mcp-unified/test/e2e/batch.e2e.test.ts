@@ -16,6 +16,11 @@ const CANDIDATES = [
 const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
 const maybe = ASEPRITE ? describe : describe.skip;
 
+// Golden sha256 of the export_bta artifact for the deterministic fixture
+// built below. Update ONLY when the BTA format intentionally changes, and
+// record the reason in the commit message.
+const BTA_GOLDEN_SHA256 = "d7eed14a542fda2d42e66d4f848886e962823a70f50d907b5c349840579e6346";
+
 const tools = new Map<string, ToolDef>(allTools().map((t) => [t.name, t]));
 
 function parseText(r: ToolResult): any {
@@ -553,6 +558,14 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(data.tags).toBe(1);
         expect(data.unique_images).toBe(3); // bg cel + red 2x2 + blue 2x2 (frame 3 clones frame 2's cel)
         expect(existsSync(out)).toBe(true);
+
+        // game-fx golden lock: BTA bytes must be identical for this
+        // deterministic fixture across runs, backends, and eventually the
+        // fork-native writer (FORK-ROADMAP architecture decision 2). Any
+        // intentional format change updates this hash in the same commit.
+        const { createHash } = await import("node:crypto");
+        const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
+        expect(sha256).toBe(BTA_GOLDEN_SHA256);
 
         const { parseBta } = await import("../../src/core/bta.js");
         const bta = parseBta(readFileSync(out));
