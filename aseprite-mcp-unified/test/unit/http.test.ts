@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CAP, type Backend, type ExecOpts } from "../../src/backend/types.js";
-import { startHttpServer } from "../../src/http.js";
-import type { ScriptResult } from "../../src/core/result.js";
+import { startHttpServer } from "../../src/http.js";import type { ScriptResult } from "../../src/core/result.js";
 
 // HTTP transport unit tests with a stub backend: full MCP protocol over real
 // HTTP, no Aseprite required. Covers session lifecycle and the local-only
@@ -139,5 +138,49 @@ describe("http transport", () => {
   it("answers 405 for unsupported methods", async () => {
     const res = await fetch(`http://127.0.0.1:${base.port}/mcp`, { method: "PUT" });
     expect(res.status).toBe(405);
+  });
+
+  it("enforces the auth token when one is configured", async () => {
+    const authed = await startHttpServer({
+      port: 0,
+      authToken: "unit-secret",
+      createBackend: () => new StubBackend(),
+    });
+    try {
+      const url = `http://127.0.0.1:${authed.port}/mcp`;
+      const body = JSON.stringify(INIT);
+      const noAuth = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body,
+      });
+      expect(noAuth.status).toBe(401);
+      const badAuth = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer wrong" },
+        body,
+      });
+      expect(badAuth.status).toBe(401);
+      const okAuth = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer unit-secret" },
+        body,
+      });
+      expect(okAuth.status).toBe(200);
+      const altHeader = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-mcp-token": "unit-secret" },
+        body,
+      });
+      expect(altHeader.status).toBe(200);
+    } finally {
+      await authed.close();
+    }
+  });
+
+  it("rejects a non-loopback bind without an auth token", async () => {
+    await expect(
+      startHttpServer({ port: 0, host: "0.0.0.0", createBackend: () => new StubBackend() }),
+    ).rejects.toThrow(/requires an auth token/);
   });
 });

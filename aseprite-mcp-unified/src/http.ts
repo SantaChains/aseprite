@@ -14,6 +14,10 @@ export interface HttpServerOptions {
   /** One backend per MCP session (typically a BatchBackend worker). */
   createBackend: () => Backend;
   onLog?: (msg: string) => void;
+  /** Bind address; defaults to loopback. Non-loopback binds require authToken. */
+  host?: string;
+  /** When set, every request must carry it via Authorization: Bearer or x-mcp-token. */
+  authToken?: string;
 }
 
 interface Session {
@@ -56,6 +60,13 @@ function rpcError(res: ServerResponse, status: number, jsonRpcCode: number, mess
 export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: number; sessionCount(): number; close(): Promise<void> }> {
   const sessions = new Map<string, Session>();
   const log = opts.onLog ?? (() => {});
+  const host = opts.host ?? "127.0.0.1";
+  // Token is mandatory whenever the bind is not loopback: a LAN-visible MCP
+  // endpoint without auth would let anyone drive the editor.
+  const requireToken = !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(host);
+  if (requireToken && !opts.authToken) {
+    throw new Error(`Non-loopback host "${host}" requires an auth token`);
+  }
 
   async function closeSession(id: string): Promise<void> {
     if (!id) return;
@@ -71,6 +82,12 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
   const httpServer: Server = createServer(async (req, res) => {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     try {
+      if (opts.authToken) {
+        const provided = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "") || String(req.headers["x-mcp-token"] ?? "");
+        if (provided !== opts.authToken) {
+          return rpcError(res, 401, -32000, "Missing or invalid auth token");
+        }
+      }
       if (req.method === "POST") {
         // Local-only server: block cross-origin browser posts (DNS rebinding /
         // simple-request drive-by) and require the JSON content type.
@@ -163,7 +180,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
 
   await new Promise<void>((resolve, reject) => {
     httpServer.once("error", reject);
-    httpServer.listen(opts.port, "127.0.0.1", resolve);
+    httpServer.listen(opts.port, host, resolve);
   });
   const address = httpServer.address();
   const port = typeof address === "object" && address ? address.port : opts.port;

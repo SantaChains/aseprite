@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
@@ -33,6 +34,11 @@ export const exportTools: ToolDef[] = [
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
         await ctx.backend.cli(cliArgs);
+        // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame
+        // range); verify the artifact actually landed.
+        if (!existsSync(output)) {
+          return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
+        }
         return json({ exported: output, scale: args.scale ?? 1 });
       } catch (err) {
         return fail(`Export failed: ${(err as Error).message}`, ["Check the output directory exists", "For GIF ensure the sprite has frames"]);

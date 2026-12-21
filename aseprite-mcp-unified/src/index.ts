@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,16 @@ async function main(): Promise<void> {
   }
 
   const aseprite = detectAsepritePath();
+  // Fail fast with an actionable message: otherwise the first tool call dies
+  // with a bare "spawn aseprite ENOENT" long after startup.
+  if (!existsSync(aseprite)) {
+    console.error(
+      `Aseprite executable not found at "${aseprite}".\n` +
+      `Set ASEPRITE_PATH to the full path of aseprite.exe, or put it on PATH.\n` +
+      `Typical build locations: build-cli/bin/aseprite.exe, build-ui/bin/aseprite.exe.`,
+    );
+    process.exit(1);
+  }
   const worker = process.env.ASEPRITE_MCP_WORKER !== "0";
   const timeoutMs = envInt("ASEPRITE_MCP_TIMEOUT", 60000);
 
@@ -78,12 +89,22 @@ async function main(): Promise<void> {
   // bridge (a process-level WebSocket for the local editor) stays stdio-local.
   if (process.argv.includes("--http")) {
     const httpPort = envInt("ASEPRITE_MCP_HTTP_PORT", 6290);
+    const httpHost = process.env.ASEPRITE_MCP_HTTP_HOST ?? "127.0.0.1";
+    const nonLoopback = !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(httpHost);
+    // Non-loopback binds are LAN-visible and must be token-protected.
+    const authToken = await token(false);
+    if (nonLoopback && !authToken) {
+      console.error("ASEPRITE_MCP_HTTP_HOST is non-loopback but no auth token exists. Run `aseprite-mcp-unified token --new` first.");
+      process.exit(1);
+    }
     const httpServer = await startHttpServer({
       port: httpPort,
+      host: httpHost,
+      authToken: nonLoopback ? authToken : undefined,
       createBackend: () => new BatchBackend(aseprite, { worker, timeoutMs }),
       onLog: (m) => logDebug(m),
     });
-    console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} http=http://127.0.0.1:${httpServer.port}/mcp worker=${worker} aseprite=${aseprite}`);
+    console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} http=http://${httpHost}:${httpServer.port}/mcp worker=${worker} aseprite=${aseprite}`);
     const shutdown = async () => {
       await httpServer.close();
       process.exit(0);
