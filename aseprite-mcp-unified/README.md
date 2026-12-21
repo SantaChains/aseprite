@@ -106,7 +106,7 @@ live e2e 会启动 **GUI 构建** 的 Aseprite（`build-ui/bin/aseprite.exe` 或
 - M2 live 后端（eval 单源 + guard/autosave/watch/undo + 能力协商 + 双后端一致性） ✓
 - M3 算法移植：M3a 调色板 ✓；M3b 质量 ✓；M3d 动画 ✓；M3e 原生滤镜 ✓；M3f slices ✓；M3g 导出 ✓ ← 当前，余 tilemap/text
 - M4 Godot/LDtk 导出、Lospec、MCP resources/prompts、HTTP 多会话、对称绘画
-- M5 能力冻结（v0.4 tag；MCP 为 game-fx fork 的远程控制面，仅自用）
+- M5 能力冻结，v0.4 tag，MCP 作为 game-fx fork 的远程控制面
 
 ---
 

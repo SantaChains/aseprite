@@ -279,11 +279,11 @@ worker.lua: while true do local line = io.read("*l"); if not line then break end
 | M2 | live 后端：协议/扩展移植 + guard/autosave/watch/undo + 能力协商 + 双后端路由 | 同一工具双后端结果一致性测试 |
 | M3 | 算法移植：fx/anim/tilemap/slices/text/quality → 共享 Lua + TS raster | 逐工具 golden image 回归 |
 | M4 | 特色：Godot/LDtk 导出、Lospec、resources/prompts、HTTP 多会话、对称绘画 | 各特性端到端 demo |
-| M5 | 能力冻结：v0.4 tag + 定位声明（自用） | 接口冻结清单 |
+| M5 | 能力冻结：v0.4 tag 加定位声明 | 接口冻结清单 |
 
 每阶段独立可交付；M1/M2 完成即已超越任一单家实现。
 
-进度（2026-12-21）：M0–M4 全部完成——71 工具 + resources/prompts + StreamableHTTP 多会话（--http，每会话独立 transport/backend，规避 ts-mcp §3.1.8 缺陷模式）。M5 为能力冻结：MCP 定位为 game-fx fork 的远程控制面，仅自用。运行时架构裁决见 RUNTIME-ARCH.md（不引入 Python sidecar）。
+进度 2026-12-21：M0 至 M4 全部完成，71 工具加 resources 与 prompts，StreamableHTTP 多会话已就绪，每会话独立 transport 与 backend，规避 ts-mcp §3.1.8 缺陷模式。M5 为能力冻结，MCP 定位为 game-fx fork 的远程控制面。Python sidecar 不引入，裁决见 RUNTIME-ARCH.md。
 
 ---
 
