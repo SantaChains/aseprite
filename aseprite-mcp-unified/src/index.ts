@@ -9,17 +9,20 @@ import { BatchBackend } from "./backend/batch.js";
 import { LiveBackend } from "./backend/live.js";
 import { BackendRouter } from "./backend/router.js";
 import { detectAsepritePath, logDebug } from "./core/security.js";
+import { startHttpServer } from "./http.js";
 import { buildServer, notifyToolsChanged, VERSION } from "./server.js";
 
 const TOKEN_FILE = join(homedir(), ".aseprite-mcp-unified", "token");
 const HELP = `aseprite-mcp-unified ${VERSION}
 
   aseprite-mcp-unified               start the MCP server (stdio)
+  aseprite-mcp-unified --http        start with StreamableHTTP transport (per-session, batch backend)
   aseprite-mcp-unified token         print the live-bridge pairing token
   aseprite-mcp-unified token --new   generate a new pairing token
 
 Environment:
   ASEPRITE_PATH              Aseprite executable (required for batch mode)
+  ASEPRITE_MCP_HTTP_PORT     HTTP transport port with --http (default 6290)
   ASEPRITE_MCP_PORT          live WebSocket port (default 9123)
   ASEPRITE_MCP_TOKEN         live pairing token (else token file)
   ASEPRITE_MCP_TOKEN_FILE    token file location (default ${TOKEN_FILE})
@@ -64,6 +67,26 @@ async function main(): Promise<void> {
   const aseprite = detectAsepritePath();
   const worker = process.env.ASEPRITE_MCP_WORKER !== "0";
   const timeoutMs = Number(process.env.ASEPRITE_MCP_TIMEOUT ?? 60000);
+
+  // --http: StreamableHTTP with one batch backend per MCP session. The live
+  // bridge (a process-level WebSocket for the local editor) stays stdio-local.
+  if (process.argv.includes("--http")) {
+    const httpPort = Number(process.env.ASEPRITE_MCP_HTTP_PORT ?? 6290);
+    const httpServer = await startHttpServer({
+      port: httpPort,
+      createBackend: () => new BatchBackend(aseprite, { worker, timeoutMs }),
+      onLog: (m) => logDebug(m),
+    });
+    console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} http=http://127.0.0.1:${httpServer.port}/mcp worker=${worker} aseprite=${aseprite}`);
+    const shutdown = async () => {
+      await httpServer.close();
+      process.exit(0);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    return;
+  }
+
   const batch = new BatchBackend(aseprite, { worker, timeoutMs });
 
   const forceBatch = process.env.ASEPRITE_MCP_FORCE_BATCH === "1";

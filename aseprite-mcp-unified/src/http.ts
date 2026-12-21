@@ -1,0 +1,119 @@
+// StreamableHTTP transport with true per-session isolation: one transport +
+// one MCP server + one batch backend per Mcp-Session-Id. (The shared-transport
+// mistake of ts-mcp is exactly what this avoids - see MCP-DESIGN §3.1.8.)
+// Local service: bind 127.0.0.1 only; live bridge stays stdio-local.
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { buildServer } from "./server.js";
+import type { Backend } from "./backend/types.js";
+
+export interface HttpServerOptions {
+  port: number;
+  /** One backend per MCP session (typically a BatchBackend worker). */
+  createBackend: () => Backend;
+  onLog?: (msg: string) => void;
+}
+
+interface Session {
+  transport: StreamableHTTPServerTransport;
+  server: ReturnType<typeof buildServer>;
+  backend: Backend;
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", (c) => { data += c; });
+    req.on("end", () => resolve(data));
+    req.on("error", reject);
+  });
+}
+
+function rpcError(res: ServerResponse, status: number, jsonRpcCode: number, message: string): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: jsonRpcCode, message }, id: null }));
+}
+
+export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: number; sessionCount(): number; close(): Promise<void> }> {
+  const sessions = new Map<string, Session>();
+  const log = opts.onLog ?? (() => {});
+
+  async function closeSession(id: string): Promise<void> {
+    if (!id) return;
+    const s = sessions.get(id);
+    if (!s) return;
+    sessions.delete(id);
+    await s.backend.close().catch(() => {});
+    await s.server.close().catch(() => {});
+    await s.transport.close().catch(() => {});
+    log(`session ${id.slice(0, 8)} closed (${sessions.size} active)`);
+  }
+
+  const httpServer: Server = createServer(async (req, res) => {
+    const sessionId = req.headers["mcp-session-id"] as string | undefined;
+    try {
+      if (req.method === "POST") {
+        const bodyText = await readBody(req);
+        let body: unknown;
+        try {
+          body = JSON.parse(bodyText);
+        } catch {
+          return rpcError(res, 400, -32700, "Parse error");
+        }
+        const method = (body as { method?: string }).method;
+        let session = sessionId ? sessions.get(sessionId) : undefined;
+        if (!session) {
+          if (method !== "initialize") {
+            return rpcError(res, sessionId ? 404 : 400, sessionId ? -32001 : -32000, sessionId ? "Session not found" : "Missing Mcp-Session-Id (initialize first)");
+          }
+          const backend = opts.createBackend();
+          const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+          const server = buildServer(backend);
+          transport.onclose = () => { void closeSession(transport.sessionId ?? ""); };
+          await server.connect(transport);
+          session = { transport, server, backend };
+          // The transport assigns its session id while handling initialize.
+          await session.transport.handleRequest(req, res, body);
+          const id = transport.sessionId;
+          if (id) {
+            sessions.set(id, session);
+            log(`session ${id.slice(0, 8)} opened (${sessions.size} active)`);
+          }
+          return;
+        }
+        await session.transport.handleRequest(req, res, body);
+        return;
+      }
+      if (req.method === "GET" || req.method === "DELETE") {
+        if (!sessionId) return rpcError(res, 400, -32000, "Missing Mcp-Session-Id");
+        const session = sessions.get(sessionId);
+        if (!session) return rpcError(res, 404, -32001, "Session not found");
+        await session.transport.handleRequest(req, res);
+        return;
+      }
+      rpcError(res, 405, -32603, "Method not allowed");
+    } catch (err) {
+      log(`request error: ${(err as Error).message}`);
+      if (!res.headersSent) rpcError(res, 500, -32603, "Internal error");
+      else res.end();
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(opts.port, "127.0.0.1", resolve);
+  });
+  const address = httpServer.address();
+  const port = typeof address === "object" && address ? address.port : opts.port;
+
+  return {
+    port,
+    sessionCount: () => sessions.size,
+    close: async () => {
+      for (const id of [...sessions.keys()]) await closeSession(id);
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    },
+  };
+}
