@@ -149,9 +149,9 @@ export function packBta(s: BtaSprite): Buffer {
   }
   sections.push(tags.subarray(0, p));
 
-  // Layout: header(32) + section table(6*12=72; 4 used + 4 reserved zero) + payload + crc trailer(4)
+  // Layout: header(32) + section table(8*12=96; 4 used + 4 reserved zero) + payload + crc trailer(4)
   const headerSize = 32;
-  const tableSize = 48;
+  const tableSize = 96;
   const offsets: number[] = [];
   let off = headerSize + tableSize;
   for (const sec of sections) {
@@ -201,6 +201,8 @@ export function parseBta(buf: Buffer): BtaSprite {
   const imageCount = buf.readUInt32LE(28);
 
   const sections = new Map<number, Buffer>();
+  // 8 table slots (96 bytes) precede the payload; a zero id marks the first
+  // reserved slot, so scanning stops before touching payload bytes.
   for (let i = 0; i < 8; i++) {
     const tp = 32 + i * 12;
     const id = buf.readUInt32LE(tp);

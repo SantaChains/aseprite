@@ -98,6 +98,9 @@ export class BatchBackend implements Backend {
     }) as ChildProcessWithoutNullStreams;
     this.worker = child;
     this.buf = "";
+    // A worker crash mid-write emits EPIPE on stdin; without a listener that
+    // surfaces as an uncaught 'error' event and kills the whole MCP process.
+    child.stdin.on("error", (err) => logDebug(`worker stdin: ${err.message}`));
     child.stdout.setEncoding("utf-8");
     child.stdout.on("data", (chunk: string) => this.onData(chunk));
     child.stderr.on("data", (d: Buffer) => logDebug(`worker stderr: ${d.toString().slice(0, 300)}`));

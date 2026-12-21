@@ -348,6 +348,11 @@ if spr.colorMode == ColorMode.INDEXED and ${args.remap_pixels ? "true" : "false"
         end
       end
     end
+    -- Follow the transparent index to its new slot, or pre-sort transparent
+    -- pixels turn into solid color after remapping.
+    if old2new[spr.transparentColor] ~= nil then
+      spr.transparentColor = old2new[spr.transparentColor]
+    end
   end)
 end
 save(spr)

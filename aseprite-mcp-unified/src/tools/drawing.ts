@@ -126,11 +126,28 @@ ok_result({ drawn = #pts })
 ${luaOpen(file)}
 ${targetLua(args)}
 local rows = {}
+local pal = (spr.colorMode == ColorMode.INDEXED) and get_palette(spr) or nil
+local function dec(v)
+  if pal then
+    if v == spr.transparentColor then return 0, 0, 0, 0 end
+    local c = pal:getColor(v)
+    return c.red, c.green, c.blue, c.alpha
+  elseif spr.colorMode == ColorMode.GRAY then
+    local a = pc.grayaA(v)
+    if a == 0 then return 0, 0, 0, 0 end
+    local g = pc.grayaV(v)
+    return g, g, g, a
+  else
+    local a = pc.rgbaA(v)
+    if a == 0 then return 0, 0, 0, 0 end
+    return pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), a
+  end
+end
 for j = ${args.y ?? 0}, ${args.y ?? 0} + (${h}) - 1 do
   local row = ""
   for i = ${args.x ?? 0}, ${args.x ?? 0} + (${w}) - 1 do
-    local c = img:getPixel(i, j)
-    row = row .. string.format("%02x%02x%02x%02x", app.pixelColor.rgbaR(c), app.pixelColor.rgbaG(c), app.pixelColor.rgbaB(c), app.pixelColor.rgbaA(c))
+    local r, g, b, al = dec(img:getPixel(i, j))
+    row = row .. string.format("%02x%02x%02x%02x", r, g, b, al)
   end
   rows[#rows + 1] = row
 end

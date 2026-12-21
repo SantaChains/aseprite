@@ -65,7 +65,10 @@ ok_result({ width = spr.width, height = spr.height, colorMode = tostring(spr.col
       const file = spritePath(args.file);
       const body = `
 ${luaOpen(file)}
-spr:resize(${args.width}, ${args.height})
+-- Direct width/height assignment resizes the canvas only; spr:resize() would
+-- scale every cel's content, which this tool must not do.
+spr.width = ${args.width}
+spr.height = ${args.height}
 save(spr)
 ok_result({ width = spr.width, height = spr.height })
 `;

@@ -51,8 +51,9 @@ app.transaction(function()
         local src_cel = src_layer:cel(spr_src.frames[i])
         if src_cel then
           local dst_cel = dst_layer:cel(spr_dst.frames[i])
-          if dst_cel then
-            ${replace ? "spr_dst:deleteCel(dst_cel)\n            dst_cel = nil" : "dst_cel = nil"}
+          if dst_cel and ${replace ? "true" : "false"} then
+            spr_dst:deleteCel(dst_cel)
+            dst_cel = nil
           end
           if not dst_cel then
             spr_dst:newCel(dst_layer, spr_dst.frames[i], src_cel.image:clone(), src_cel.position)

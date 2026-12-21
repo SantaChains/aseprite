@@ -26,8 +26,10 @@ export const viewTools: ToolDef[] = [
       const w = args.width ?? "spr.width", h = args.height ?? "spr.height";
       const body = `
 ${luaOpen(file)}
-app.activeFrame = spr.frames[${args.frame ?? 1}]
-local img = Image(spr)
+-- Image(spr) always renders frame 1; drawSprite on an RGB canvas honours the
+-- requested frame and keeps getPixel output as true RGBA for every color mode.
+local img = Image(spr.width, spr.height, ColorMode.RGB)
+img:drawSprite(spr, ${args.frame ?? 1})
 local rows = {}
 for j = ${y}, ${y} + (${h}) - 1 do
   local row = ""

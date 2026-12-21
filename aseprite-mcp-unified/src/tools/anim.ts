@@ -384,16 +384,28 @@ app.transaction(function()
       for px = 0, w - 1 do
         local a = imgA:getPixel(px, py)
         local b = imgB:getPixel(px, py)
-        local ar, ag, ab, aa = app.pixelColor.rgbaR(a), app.pixelColor.rgbaG(a), app.pixelColor.rgbaB(a), app.pixelColor.rgbaA(a)
-        local br, bg, bb, ba = app.pixelColor.rgbaR(b), app.pixelColor.rgbaG(b), app.pixelColor.rgbaB(b), app.pixelColor.rgbaA(b)
-        local r = math.floor(ar + (br - ar) * t + 0.5)
-        local g = math.floor(ag + (bg - ag) * t + 0.5)
-        local bl = math.floor(ab + (bb - ab) * t + 0.5)
-        local al = math.floor(aa + (ba - aa) * t + 0.5)
+        -- getPixel returns palette indices (INDEXED) or packed graya (GRAY),
+        -- so decode per mode before interpolating; rgbaR/G/B/A only parse RGB.
+        local ar, ag, ab, aa, br, bg, bb, ba
         if mode == ColorMode.INDEXED then
-          if al < 128 then out:putPixel(px, py, 0)
+          if a ~= spr.transparentColor then local c = pal:getColor(a); ar, ag, ab, aa = c.red, c.green, c.blue, c.alpha end
+          if b ~= spr.transparentColor then local c = pal:getColor(b); br, bg, bb, ba = c.red, c.green, c.blue, c.alpha end
+        elseif mode == ColorMode.GRAY then
+          aa, ar = pc.grayaA(a), pc.grayaV(a)
+          ba, br = pc.grayaA(b), pc.grayaV(b)
+          ag, ab, bg, bb = ar, ar, br, br
+        else
+          ar, ag, ab, aa = pc.rgbaR(a), pc.rgbaG(a), pc.rgbaB(a), pc.rgbaA(a)
+          br, bg, bb, ba = pc.rgbaR(b), pc.rgbaG(b), pc.rgbaB(b), pc.rgbaA(b)
+        end
+        local r = math.floor((ar or 0) + ((br or 0) - (ar or 0)) * t + 0.5)
+        local g = math.floor((ag or 0) + ((bg or 0) - (ag or 0)) * t + 0.5)
+        local bl = math.floor((ab or 0) + ((bb or 0) - (ab or 0)) * t + 0.5)
+        local al = math.floor((aa or 0) + ((ba or 0) - (aa or 0)) * t + 0.5)
+        if mode == ColorMode.INDEXED then
+          if al < 128 then out:putPixel(px, py, spr.transparentColor)
           else
-            local best, bd = 0, math.huge
+            local best, bd = spr.transparentColor, math.huge
             for idx = 0, palN - 1 do
               local c = pal:getColor(idx)
               if c.alpha > 0 then
@@ -403,8 +415,10 @@ app.transaction(function()
             end
             out:putPixel(px, py, best)
           end
+        elseif mode == ColorMode.GRAY then
+          out:putPixel(px, py, pc.graya(r, al))
         else
-          out:putPixel(px, py, app.pixelColor.rgba(r, g, bl, al))
+          out:putPixel(px, py, pc.rgba(r, g, bl, al))
         end
       end
     end

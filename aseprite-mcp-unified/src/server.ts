@@ -60,7 +60,9 @@ const SCHEMAS = new Map<string, Record<string, unknown>>();
 function jsonSchema(t: ToolDef): Record<string, unknown> {
   let s = SCHEMAS.get(t.name);
   if (!s) {
-    s = z.toJSONSchema(z.object(t.schema)) as Record<string, unknown>;
+    // io:"input" keeps .default() fields out of `required`; the "output" mode
+    // marks them required and breaks client-side parameter validation.
+    s = z.toJSONSchema(z.object(t.schema), { io: "input" }) as Record<string, unknown>;
     SCHEMAS.set(t.name, s);
   }
   return s;

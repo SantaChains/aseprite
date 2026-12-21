@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,7 +137,13 @@ maybe("live e2e (real GUI Aseprite)", () => {
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "aseprite-mcp-live-e2e-"));
     batchFile = join(dir, "batch.aseprite");
-    copyFileSync(join(process.cwd(), "extension", "sha256.lua"), join(dir, "sha256.lua"));
+    // GUI Aseprite gates script io/socket calls behind per-path script_access
+    // trust (SHA1 of the script path stored in aseprite.ini). A mkdtemp path
+    // changes every run and would re-trigger the security dialog, so the
+    // client script lives at a fixed pre-trusted path.
+    const clientDir = join(tmpdir(), "aseprite-mcp-live-e2e-client");
+    mkdirSync(clientDir, { recursive: true });
+    copyFileSync(join(process.cwd(), "extension", "sha256.lua"), join(clientDir, "sha256.lua"));
     live = new LiveBackend({
       port: 0, token: TOKEN, asepritePath: ASEPRITE_GUI!,
       autosaveDir: join(dir, "backups"), timeoutMs: 30000,
@@ -146,10 +152,10 @@ maybe("live e2e (real GUI Aseprite)", () => {
     router = new BackendRouter(live, batch);
     await live.ensureListening();
 
-    const clientPath = join(dir, "live_client.lua");
-    await (await import("node:fs/promises")).writeFile(clientPath, clientLua(dir, live.boundPort), "utf-8");
+    const clientPath = join(clientDir, "live_client.lua");
+    await (await import("node:fs/promises")).writeFile(clientPath, clientLua(clientDir, live.boundPort), "utf-8");
     const { spawn } = await import("node:child_process");
-    ase = spawn(ASEPRITE_GUI!, ["--script", clientPath], { cwd: dir });
+    ase = spawn(ASEPRITE_GUI!, ["--script", clientPath], { cwd: clientDir });
     ase.stdout?.on("data", (d) => { out.push(d.toString()); });
     ase.stderr?.on("data", (d) => { out.push(d.toString()); });
     ase.on("exit", (code) => { out.push(`[aseprite exited code=${code}]`); ase = null; });
@@ -157,7 +163,7 @@ maybe("live e2e (real GUI Aseprite)", () => {
     // wait for the scripted client to authenticate
     for (let i = 0; i < 300 && !live.isConnected; i++) await new Promise((r) => setTimeout(r, 100));
     if (!live.isConnected) {
-      const trace = await (await import("node:fs/promises")).readFile(join(dir, "client_trace.txt"), "utf-8").catch(() => "(no client trace)");
+      const trace = await (await import("node:fs/promises")).readFile(join(clientDir, "client_trace.txt"), "utf-8").catch(() => "(no client trace)");
       throw new Error(`GUI Aseprite client did not connect within 30s.\nstdout/stderr: ${out.join("").slice(0, 2000)}\nclient trace: ${trace.slice(-1500)}`);
     }
   }, 60000);

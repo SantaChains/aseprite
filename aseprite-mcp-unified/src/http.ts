@@ -55,6 +55,19 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     try {
       if (req.method === "POST") {
+        // Local-only server: block cross-origin browser posts (DNS rebinding /
+        // simple-request drive-by) and require the JSON content type.
+        const origin = req.headers.origin;
+        if (origin) {
+          let host = "";
+          try { host = new URL(origin).hostname; } catch { /* malformed origin */ }
+          if (!/^(localhost|127\.0\.0\.1|\[::1\]|\[::ffff:127\.0\.0\.1\])$/i.test(host)) {
+            return rpcError(res, 403, -32000, "Cross-origin requests are not allowed");
+          }
+        }
+        if (!String(req.headers["content-type"] ?? "").toLowerCase().includes("application/json")) {
+          return rpcError(res, 415, -32000, "Content-Type must be application/json");
+        }
         const bodyText = await readBody(req);
         let body: unknown;
         try {

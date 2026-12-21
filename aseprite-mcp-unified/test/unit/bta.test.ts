@@ -43,7 +43,7 @@ describe("BTA v2 pack/parse", () => {
     expect(buf.readUInt16LE(4)).toBe(BTA_VERSION);
     // first section id/offset/size present
     expect(buf.readUInt32LE(32)).toBe(1);
-    expect(buf.readUInt32LE(36)).toBe(80); // header 32 + table 48
+    expect(buf.readUInt32LE(36)).toBe(128); // header 32 + table 96
     expect(buf.readUInt32LE(40)).toBeGreaterThan(0);
   });
 
