@@ -451,6 +451,67 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(info).toMatchObject({ tile_width: 8, tile_height: 8, tile_count: 1, map_cols: 2, map_rows: 2 });
       });
 
+      it("exports a tilemap as an LDtk project", async () => {
+        const f = join(dir, `${mode}-ldtk.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 32, height: 32 });
+        await call(mode, "create_tilemap_layer", { file: f, layer: "map", tile_width: 8, tile_height: 8 });
+        await call(mode, "draw_on_tile", {
+          file: f, layer: "map", tile_index: 1,
+          pixels: [{ x: 0, y: 0, color: "#ff0000" }, { x: 1, y: 1, color: "#ff0000" }],
+        });
+        await call(mode, "draw_on_tile", {
+          file: f, layer: "map", tile_index: 2,
+          pixels: [{ x: 1, y: 1, color: "#0000ff" }, { x: 2, y: 2, color: "#0000ff" }],
+        });
+        await call(mode, "set_tiles", {
+          file: f, layer: "map",
+          tiles: [
+            { col: 0, row: 0, tile_index: 1 },
+            { col: 1, row: 1, tile_index: 2 },
+            { col: 2, row: 0, tile_index: 2, flip_x: true },
+          ],
+        });
+
+        const out = join(dir, `${mode}.ldtk`);
+        const r = await call(mode, "export_ldtk", { file: f, output: out });
+        expect(r.isError).toBeFalsy();
+        const data = parseText(r);
+        expect(data.tiles).toBe(3);
+        const sheet = out.replace(/\.ldtk$/, ".png");
+        expect(data.tileset).toBe(sheet);
+        expect(existsSync(out)).toBe(true);
+        expect(existsSync(sheet)).toBe(true);
+
+        const project = JSON.parse(readFileSync(out, "utf8"));
+        const ts = project.defs.tilesets[0];
+        const li = project.levels[0].layerInstances[0];
+        // tileset: 3 tiles (incl. reserved empty tile 0) -> 3x1 cells of 8px
+        expect(ts).toMatchObject({ __cWid: 3, __cHei: 1, pxWid: 24, pxHei: 8, tileGridSize: 8, uid: 1, relPath: `${mode}.png` });
+        expect(li.__tilesetDefUid).toBe(1);
+        expect(li.__cWid).toBe(4);
+        // coordId = cx + cy*4; tileId = aseprite index; flip_x -> f=1
+        expect(li.gridTiles).toEqual([
+          expect.objectContaining({ px: [0, 0], src: [8, 0], t: 1, f: 0, d: [0] }),
+          expect.objectContaining({ px: [16, 0], src: [16, 0], t: 2, f: 1, d: [2] }),
+          expect.objectContaining({ px: [8, 8], src: [16, 0], t: 2, f: 0, d: [5] }),
+        ]);
+
+        // verify the tileset PNG layout: tile 0 empty, tile 1 red dot, tile 2 blue dot at cell 2
+        const { decodePng } = await import("../../src/core/raster.js");
+        const png = decodePng(readFileSync(sheet));
+        expect(png.width).toBe(24);
+        expect(png.height).toBe(8);
+        const at = (x: number, y: number) => {
+          const i = (y * png.width + x) * 4;
+          return [png.rgba[i], png.rgba[i + 1], png.rgba[i + 2], png.rgba[i + 3]];
+        };
+        expect(at(0, 0)).toEqual([0, 0, 0, 0]); // tile 0 is empty
+        expect(at(8, 0)).toEqual([255, 0, 0, 255]); // tile 1 red at tile-local (0,0)
+        expect(at(9, 1)).toEqual([255, 0, 0, 255]);
+        expect(at(16 + 1, 1)).toEqual([0, 0, 255, 255]); // tile 2 blue at tile-local (1,1)
+        expect(at(16 + 2, 2)).toEqual([0, 0, 255, 255]);
+      });
+
       it("copies layers between sprites", async () => {
         const srcF = join(dir, `${mode}-scene-src.aseprite`);
         const dstF = join(dir, `${mode}-scene-dst.aseprite`);

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
+import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
 import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
 import { luaEscape, resolveUserPath } from "../core/security.js";
 import { fail, json, text, type ToolDef } from "./registry.js";
@@ -415,6 +416,109 @@ ok_result({ frames = #spr.frames, tags = tags })
           fps: +(1000 / Math.min(...a.durationMs)).toFixed(3),
         })),
       });
+    },
+  },
+  {
+    name: "export_ldtk",
+    description:
+      "Export a tilemap layer as an LDtk 1.5.3 project (.ldtk) plus a tileset PNG beside it, ready to open " +
+      "in LDtk or feed an LDtk importer. Tile IDs are index-aligned with the tileset PNG (Aseprite tile 0 " +
+      "is the reserved empty cell). X/Y tile flips map to LDtk flip bits; diagonal flip is dropped.",
+    schema: {
+      file: fileArg,
+      output: z.string().describe("Output .ldtk path (tileset PNG is written next to it with the same basename)"),
+      layer: z.string().optional().describe("Tilemap layer (default: first tilemap layer)"),
+      frame: z.number().int().min(1).default(1),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const output = resolveUserPath(args.output);
+      if (!output.toLowerCase().endsWith(".ldtk")) {
+        return fail("export_ldtk writes .ldtk only; use an output path ending in .ldtk");
+      }
+      const frame = args.frame ?? 1;
+      const sheetPath = output.replace(/\.ldtk$/i, "") + ".png";
+      const sheetLua = luaEscape(sheetPath.replaceAll("\\", "/"));
+      const body = `
+${luaOpen(file)}
+local target
+if "${luaEscape(args.layer ?? "")}" == "" then
+  for _, l in ipairs(spr.layers) do
+    if l.isTilemap then target = l break end
+  end
+else
+  target = find_layer(spr, "${luaEscape(args.layer ?? "")}")
+end
+if not target then error("Tilemap layer not found") end
+if not target.isTilemap then error("Layer is not a tilemap layer: " .. target.name) end
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range") end
+local cel = target:cel(spr.frames[${frame}])
+if not cel then error("No tilemap data on frame ${frame}") end
+local ts = target.tileset
+local gw, gh = ts.grid.tileSize.width, ts.grid.tileSize.height
+local count = #ts
+local cols = math.min(count, 16)
+local rows = math.ceil(count / cols)
+local sheet = Image(cols * gw, rows * gh, spr.colorMode)
+for i = 0, count - 1 do
+  local t = ts:tile(i)
+  if t and t.image then
+    sheet:drawImage(t.image, (i % cols) * gw, math.floor(i / cols) * gh)
+  end
+end
+sheet:saveAs("${sheetLua}")
+local tiles = {}
+local img = cel.image
+for y = 0, img.height - 1 do
+  for x = 0, img.width - 1 do
+    local v = img:getPixel(x, y) & 0xffffffff
+    local idx = v & 0x1fffffff
+    if idx > 0 and idx < count then
+      local f = (v & 0x80000000) ~= 0 and 1 or 0
+      if (v & 0x40000000) ~= 0 then f = f + 2 end
+      tiles[#tiles + 1] = { cx = cel.position.x // gw + x, cy = cel.position.y // gh + y, tileId = idx, flips = f }
+    end
+  end
+end
+ok_result({
+  grid_w = gw, grid_h = gh, cols = cols, rows = rows, count = count,
+  level_w = spr.width, level_h = spr.height,
+  cwid = math.ceil(spr.width / gw), chei = math.ceil(spr.height / gh),
+  opacity = target.isTransparent and (target.opacity / 255) or 1,
+  tiles = tiles,
+})
+`;
+      const r = await ctx.backend.exec(body);
+      if (!r.ok) return fail(r.error ?? "LDtk collection failed");
+      const d = r.data as {
+        ok?: boolean; grid_w: number; grid_h: number; cols: number; rows: number; count: number;
+        level_w: number; level_h: number; cwid: number; chei: number; opacity: number; tiles: LdtkTile[];
+      };
+      if (!d || !d.ok) return fail("LDtk collection returned no data");
+      const sheetBasename = sheetPath.split(/[\\/]/).pop()!;
+      let project: Record<string, unknown>;
+      try {
+        project = buildLdtkProject({
+          levelName: "Level_1",
+          layerName: args.layer ?? "Tiles",
+          tilesetName: "Tileset_1",
+          tilesetRelPath: sheetBasename,
+          gridW: d.grid_w,
+          gridH: d.grid_h,
+          levelW: d.level_w,
+          levelH: d.level_h,
+          cWid: d.cwid,
+          cHei: d.chei,
+          tilesetCols: d.cols,
+          tilesetRows: d.rows,
+          opacity: d.opacity,
+          tiles: d.tiles,
+        });
+      } catch (err) {
+        return fail((err as Error).message);
+      }
+      writeFileSync(output, JSON.stringify(project));
+      return json({ output, tileset: sheetPath, tiles: d.tiles.length, tileset_size: `${d.count} tiles (${d.cols}x${d.rows})`, grid: `${d.grid_w}x${d.grid_h}` });
     },
   },
 ];

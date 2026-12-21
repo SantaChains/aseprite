@@ -80,16 +80,27 @@ ok_result({ drawn = ${args.pixels.length}, tile_index = idx })
   },
   {
     name: "set_tiles",
-    description: "Place tiles on a tilemap layer by grid position. tile_index 0 clears the cell.",
+    description:
+      "Place tiles on a tilemap layer by grid position. tile_index 0 clears the cell. " +
+      "flip_x/flip_y mirror the tile when placed.",
     schema: {
       file: fileArg, layer: layerArg,
       frame: z.number().int().min(1).optional(),
-      tiles: z.array(z.object({ col: z.number().int().min(0), row: z.number().int().min(0), tile_index: z.number().int().min(0) })).min(1),
+      tiles: z.array(z.object({
+        col: z.number().int().min(0),
+        row: z.number().int().min(0),
+        tile_index: z.number().int().min(0),
+        flip_x: z.boolean().optional(),
+        flip_y: z.boolean().optional(),
+      })).min(1),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const tiles = args.tiles as { col: number; row: number; tile_index: number }[];
-      const tilesLua = "{" + tiles.map((t) => `{${t.col},${t.row},${t.tile_index}}`).join(",") + "}";
+      const tiles = args.tiles as { col: number; row: number; tile_index: number; flip_x?: boolean; flip_y?: boolean }[];
+      // doc/tile.h: tile_t = index | xflip<<31 | yflip<<30 | dflip<<29
+      const tilesLua = "{" + tiles.map((t) =>
+        `{${t.col},${t.row},${t.tile_index},${t.flip_x ? 0x80000000 : 0},${t.flip_y ? 0x40000000 : 0}}`,
+      ).join(",") + "}";
       const frame = args.frame ?? 1;
       const body = `
 ${luaOpen(file)}
@@ -126,7 +137,7 @@ app.transaction(function()
     end
     cel = spr:newCel(target, frame, img, Point(0, 0))
   end
-  for _, t in ipairs(tiles) do img:putPixel(t[1], t[2], t[3]) end
+  for _, t in ipairs(tiles) do img:putPixel(t[1], t[2], t[3] | t[4] | t[5]) end
   cel.image = img
 end)
 save(spr)
