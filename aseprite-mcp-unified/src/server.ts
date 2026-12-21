@@ -1,8 +1,18 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  GetPromptRequestSchema,
+  ListPromptsRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { Backend } from "./backend/types.js";
 import { INSTRUCTIONS } from "./instructions.js";
+import { PROMPTS } from "./prompts.js";
+import { listResources, readResource } from "./resources.js";
 import { canvasTools } from "./tools/canvas.js";
 import { drawingTools } from "./tools/drawing.js";
 import { frameTools, layerTools } from "./tools/layers.js";
@@ -64,7 +74,7 @@ const asContent = (r: ToolResult) => ({ content: r.content, ...(r.isError ? { is
 export function buildServer(backend: Backend): Server {
   const server = new Server(
     { name: "aseprite-mcp-unified", version: VERSION },
-    { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: true } } },
+    { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} } },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -93,6 +103,29 @@ export function buildServer(backend: Backend): Server {
     } catch (err) {
       return asContent(fail(`Tool '${name}' crashed: ${(err as Error).message}`));
     }
+  });
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => listResources());
+
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: listResources().resourceTemplates }));
+
+  server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
+    const item = readResource(req.params.uri);
+    return { contents: [{ uri: item.uri, mimeType: item.mimeType, text: item.text }] };
+  });
+
+  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+    prompts: PROMPTS.map((p) => ({
+      name: p.name,
+      description: p.description,
+      ...(p.args ? { arguments: p.args.map((a) => ({ name: a.name, description: a.description, ...(a.required ? { required: true } : {}) })) } : {}),
+    })),
+  }));
+
+  server.setRequestHandler(GetPromptRequestSchema, async (req) => {
+    const def = PROMPTS.find((p) => p.name === req.params.name);
+    if (!def) return { isError: true, messages: [{ role: "user" as const, content: { type: "text" as const, text: `Unknown prompt: ${req.params.name}` } }] };
+    return { messages: def.render((req.params.arguments ?? {}) as Record<string, string>) };
   });
 
   return server;
