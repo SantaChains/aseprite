@@ -283,7 +283,7 @@ worker.lua: while true do local line = io.read("*l"); if not line then break end
 
 每阶段独立可交付；M1/M2 完成即已超越任一单家实现。
 
-进度（2026-12-21）：M0–M3 完成（80 工具）；M4 进行中——Lospec 导入（lospec_import）与 Godot 4 SpriteFrames 导出（export_godot，含逐帧时长倍率）已交付；剩余 LDtk 导出、resources/prompts、HTTP 多会话。M5 未开始。运行时架构裁决见 RUNTIME-ARCH.md（不引入 Python sidecar）。
+进度（2026-12-21）：M0–M3 完成（81 工具）；M4 进行中——Lospec 导入（lospec_import）、Godot 4 SpriteFrames 导出（export_godot，含逐帧时长倍率）、LDtk 1.5.3 导出（export_ldtk，tileId 与 tileset PNG 格位对齐）已交付；剩余 resources/prompts、HTTP 多会话。M5 未开始。运行时架构裁决见 RUNTIME-ARCH.md（不引入 Python sidecar）。
 
 ---
 
