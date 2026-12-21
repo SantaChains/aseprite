@@ -505,6 +505,34 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(bta.frames[2].imageIndex[0]).toBe(bta.frames[1].imageIndex[0]);
       });
 
+      it("exports a Godot 4 SpriteFrames .tres with tags and a default animation", async () => {
+        const f = join(dir, `${mode}-godot.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 8, height: 8 });
+        for (let i = 0; i < 3; i++) await call(mode, "add_frame", { file: f });
+        await call(mode, "set_tag", { file: f, name: "idle", from_frame: 1, to_frame: 3 });
+        await call(mode, "set_frame_duration", { file: f, duration: 120, all: true });
+
+        const out = join(dir, `${mode}.tres`);
+        const r = await call(mode, "export_godot", { file: f, output: out });
+        expect(r.isError).toBeFalsy();
+        const data = parseText(r);
+        expect(data.animations).toEqual([
+          { name: "idle", frames: 3, fps: 8.333 },
+          { name: "default", frames: 1, fps: 8.333 }, // frame 4 is untagged
+        ]);
+        expect(existsSync(out)).toBe(true);
+        const sheet = out.replace(/\.tres$/, ".png");
+        expect(existsSync(sheet)).toBe(true);
+
+        const tres = readFileSync(out, "utf8");
+        expect(tres).toContain('[gd_resource type="SpriteFrames" load_steps=6 format=3]'); // 1 ext + 4 rects + resource
+        expect(tres).toContain(`path="res://${sheet.split(/[\\/]/).pop()}"`);
+        expect(tres).toContain('&"idle"');
+        expect(tres).toContain('&"default"');
+        expect(tres).toContain('"speed": 8.3333');
+        expect((tres.match(/region = Rect2\(\d+, \d+, 8, 8\)/g) ?? []).length).toBe(4);
+      });
+
       it("measures and draws text from a bitmap font", async () => {
         // build a minimal font fixture with the zero-dep encoder
         const { encodePng } = await import("../../src/core/raster.js");

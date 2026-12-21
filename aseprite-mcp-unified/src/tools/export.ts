@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
 import { luaEscape, resolveUserPath } from "../core/security.js";
 import { fail, json, text, type ToolDef } from "./registry.js";
@@ -319,6 +320,100 @@ ok_result(out
         tags: verify.tags.length,
         unique_images: verify.images.length,
         dedup_ratio: d.frames.length * sprite.layers.length === 0 ? 1 : +(sprite.frames.length * sprite.layers.length / Math.max(1, sprite.images.length)).toFixed(2),
+      });
+    },
+  },
+  {
+    name: "export_godot",
+    description:
+      "Export as a Godot 4 SpriteFrames resource (.tres) plus a packed spritesheet PNG beside it, ready to " +
+      "drop into a project. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
+      "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame).",
+    schema: {
+      file: fileArg,
+      output: z.string().describe("Output .tres path (the sheet PNG is written next to it with the same basename)"),
+      scale: z.number().int().min(1).max(64).default(1),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const output = resolveUserPath(args.output);
+      if (!output.toLowerCase().endsWith(".tres")) {
+        return fail("export_godot writes .tres only; use an output path ending in .tres");
+      }
+      const scale = args.scale ?? 1;
+      const probe = `
+${luaOpen(file)}
+local tags = {}
+for _, t in ipairs(spr.tags) do
+  tags[#tags + 1] = { name = t.name, from = t.fromFrame.frameNumber, to = t.toFrame.frameNumber }
+end
+ok_result({ frames = #spr.frames, tags = tags })
+`;
+      const p = await ctx.backend.exec(probe);
+      if (!p.ok) return fail(p.error ?? "frame/tag probe failed");
+      const d = p.data as { frames: number; tags: { name: string; from: number; to: number }[] };
+
+      const sheetPath = output.replace(/\.tres$/i, "") + ".png";
+      const dataTmp = output + ".frames.json";
+      const cliArgs = ["-b", file, "--sheet", sheetPath, "--sheet-type", "packed", "--data", dataTmp, "--format", "json-array"];
+      if (scale !== 1) cliArgs.push("--scale", String(scale));
+      try {
+        await ctx.backend.cli(cliArgs);
+      } catch (err) {
+        return fail(`Spritesheet export failed: ${(err as Error).message}`);
+      }
+
+      let rects: GodotRect[];
+      let durations: number[];
+      try {
+        const data = JSON.parse(readFileSync(dataTmp, "utf8"));
+        unlinkSync(dataTmp);
+        const frames = data.frames as { frame: { x: number; y: number; w: number; h: number }; duration: number }[];
+        if (!Array.isArray(frames) || frames.length !== d.frames) {
+          return fail(`Sheet data frame count ${frames?.length} != sprite frame count ${d.frames}`);
+        }
+        rects = frames.map((f) => ({ x: f.frame.x, y: f.frame.y, w: f.frame.w, h: f.frame.h }));
+        durations = frames.map((f) => Math.max(1, Math.round(f.duration)));
+      } catch (err) {
+        try { unlinkSync(dataTmp); } catch { /* already gone */ }
+        return fail(`Failed to read sheet frame data: ${(err as Error).message}`);
+      }
+
+      const covered = new Set<number>();
+      const anims: GodotAnimation[] = [];
+      for (const t of d.tags) {
+        const idxs: number[] = [];
+        const durs: number[] = [];
+        for (let n = t.from; n <= t.to; n++) {
+          idxs.push(n - 1);
+          durs.push(durations[n - 1]);
+          covered.add(n);
+        }
+        anims.push({ name: t.name, frameIndices: idxs, durationMs: durs, loop: true });
+      }
+      const rest: number[] = [];
+      for (let n = 1; n <= d.frames; n++) if (!covered.has(n)) rest.push(n);
+      if (rest.length > 0) {
+        anims.push({ name: "default", frameIndices: rest.map((n) => n - 1), durationMs: rest.map((n) => durations[n - 1]), loop: true });
+      }
+
+      const sheetBasename = sheetPath.split(/[\\/]/).pop()!;
+      let tres: string;
+      try {
+        tres = buildGodotTres(sheetBasename, rects, anims);
+      } catch (err) {
+        return fail((err as Error).message);
+      }
+      writeFileSync(output, tres);
+      return json({
+        tres: output,
+        sheet: sheetPath,
+        scale,
+        animations: anims.map((a) => ({
+          name: a.name,
+          frames: a.frameIndices.length,
+          fps: +(1000 / Math.min(...a.durationMs)).toFixed(3),
+        })),
       });
     },
   },
