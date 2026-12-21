@@ -15,12 +15,14 @@ BASE_TAG="v1.3.18.7"
 UPSTREAM="${1:-$BASE_TAG}"
 
 # Fork engine commits: those touching engine paths since the fork point.
-FORK_FILES=$(git diff --name-only "$BASE_TAG"...HEAD -- src laf cmake CMakeLists.txt |
+# data/ is included: pref.xml defaults and shipped extensions are fork
+# customizations on upstream-active files and real rebase conflict sources.
+FORK_FILES=$(git diff --name-only "$BASE_TAG"...HEAD -- src laf data cmake CMakeLists.txt |
   grep -v '^src/fork/' | sort -u || true)
 FORK_COUNT=$(printf '%s' "$FORK_FILES" | grep -c . || true)
 
 # Upstream delta since the fork point.
-UP_FILES=$(git diff --name-only "$BASE_TAG"..."$UPSTREAM" -- src laf cmake CMakeLists.txt |
+UP_FILES=$(git diff --name-only "$BASE_TAG"..."$UPSTREAM" -- src laf data cmake CMakeLists.txt |
   sort -u || true)
 UP_COUNT=$(printf '%s' "$UP_FILES" | grep -c . || true)
 
