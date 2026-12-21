@@ -144,6 +144,12 @@ endif()
 target_sources(app-lib PRIVATE
   ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp)
 
+# game-fx: unit tests for fork modules, runnable via ctest -R fxd-tests
+add_executable(fxd-tests ${CMAKE_SOURCE_DIR}/src/fork/fxd_test.cpp
+  ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp)
+target_link_libraries(fxd-tests laf-base)
+add_test(NAME fxd-tests COMMAND fxd-tests)
+
 # File formats
 target_sources(app-lib PRIVATE
   file/ase_format.cpp
