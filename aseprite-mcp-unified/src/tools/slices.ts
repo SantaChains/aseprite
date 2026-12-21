@@ -120,19 +120,7 @@ local r = (function()
   error("Slice not found: ${luaEscape(args.name)}")
 end)()
 local img = render_layers(spr, ${args.frame ?? 1}, "")
-local rows = {}
-for py = r.y, r.y + r.height - 1 do
-  local cells = {}
-  for px = r.x, r.x + r.width - 1 do
-    local v = (px >= 0 and py >= 0 and px < img.width and py < img.height) and img:getPixel(px, py) or 0
-    if pc.rgbaA(v) > 0 then
-      cells[#cells + 1] = string.format("%02x%02x%02x%02x", pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), pc.rgbaA(v))
-    else
-      cells[#cells + 1] = "."
-    end
-  end
-  rows[#rows + 1] = cells
-end
+local rows = hex_rows(spr, img, r.x, r.y, r.x + r.width - 1, r.y + r.height - 1, true)
 ok_result({ rows = rows, x = r.x, y = r.y, width = r.width, height = r.height })
 `;
       return bodyResult(ctx, body);

@@ -6,14 +6,9 @@ import { luaOpen, spritePath } from "./common.js";
 const fileArg = z.string().describe("Sprite .aseprite file path");
 const easingArg = z.enum(["linear", "ease_in", "ease_out", "ease_in_out", "smoothstep"]).default("smoothstep");
 
-// Lua block shared by the tween/oscillate tools: resolve the layer, pick or
-// create the per-frame cel (cloning the source frame's cel image when creating),
-// then apply the caller's per-frame callback.
-function celLoopLua(args: {
-  layer: string; start_frame: number; end_frame: number;
-  createMissing?: boolean; sourceFrame?: number;
-}, cb: string): string {
-  const create = args.createMissing ? "true" : "false";
+// Shared prologue for cel-loop tools: layer resolution, frame range validation
+// and source frame normalization.
+function celRangeLua(args: { layer: string; start_frame: number; end_frame: number; sourceFrame?: number }): string {
   const source = args.sourceFrame ?? "nil";
   return `
 local layer = find_layer(spr, "${luaEscape(args.layer)}")
@@ -22,6 +17,19 @@ local start_idx, end_idx = ${args.start_frame}, ${args.end_frame}
 if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then error("Frame range out of bounds") end
 local source_idx = ${source}
 if source_idx == nil then source_idx = start_idx end
+`;
+}
+
+// Lua block shared by the tween/oscillate tools: resolve the layer, pick or
+// create the per-frame cel (cloning the source frame's cel image when creating),
+// then apply the caller's per-frame callback.
+function celLoopLua(args: {
+  layer: string; start_frame: number; end_frame: number;
+  createMissing?: boolean; sourceFrame?: number;
+}, cb: string): string {
+  const create = args.createMissing ? "true" : "false";
+  return `
+${celRangeLua(args)}
 if source_idx < 1 or source_idx > #spr.frames then error("Source frame out of range") end
 app.transaction(function()
   for fi = start_idx, end_idx do
@@ -162,12 +170,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
       const anchor = args.anchor ?? "center";
       const body = `
 ${luaOpen(file)}
-local layer = find_layer(spr, "${luaEscape(args.layer)}")
-if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
-local start_idx, end_idx = ${args.start_frame}, ${args.end_frame}
-if start_idx < 1 or end_idx > #spr.frames or start_idx > end_idx then error("Frame range out of bounds") end
-local source_idx = ${args.source_frame ?? "nil"}
-if source_idx == nil then source_idx = start_idx end
+${celRangeLua({ ...args, sourceFrame: args.source_frame } as never)}
 local src = layer:cel(spr.frames[source_idx])
 if not src then error("Source cel not found") end
 -- Crop the cel to its visible content so scaling matches content-anchored

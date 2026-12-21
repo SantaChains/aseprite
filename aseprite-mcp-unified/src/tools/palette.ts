@@ -8,7 +8,8 @@ import { luaOpen, spritePath } from "./common.js";
 const fileArg = z.string().describe("Sprite .aseprite file path");
 
 // Shared Lua tail: resize the sprite palette and fill it with hex colors.
-function applyPaletteLua(file: string, colors: string[]): string {
+// extraResult appends extra ok_result fields (e.g. preset name).
+function applyPaletteLua(file: string, colors: string[], extraResult = ""): string {
   const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
   return `
 ${luaOpen(file)}
@@ -17,7 +18,7 @@ p:resize(${colors.length})
 ${sets}
 spr:setPalette(p)
 save(spr)
-ok_result({ size = ${colors.length} })
+ok_result({ size = ${colors.length}${extraResult} })
 `;
 }
 
@@ -86,18 +87,7 @@ ok_result({ palette = out, size = #p })
     handler: async (args, ctx) => {
       const ramp = rampColors(args.base, args.steps ?? 5, args.shift ?? 20);
       if (!args.file) return json({ ramp });
-      const file = spritePath(args.file);
-      const sets = ramp.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
-      const body = `
-${luaOpen(file)}
-local p = get_palette(spr)
-p:resize(${ramp.length})
-${sets}
-spr:setPalette(p)
-save(spr)
-ok_result({ size = ${ramp.length} })
-`;
-      const r = await bodyResult(ctx, body, { mutating: true });
+      const r = await bodyResult(ctx, applyPaletteLua(spritePath(args.file), ramp), { mutating: true });
       return r.isError ? r : json({ ramp, appliedTo: args.file });
     },
   },
@@ -119,16 +109,7 @@ ok_result({ size = ${ramp.length} })
         return fail(`Unknown preset '${args.preset}'`, [`Available: ${Object.keys(PALETTE_PRESETS).join(", ")}`]);
       }
       const file = spritePath(args.file);
-      const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
-      const body = `
-${luaOpen(file)}
-local p = get_palette(spr)
-p:resize(${colors.length})
-${sets}
-spr:setPalette(p)
-save(spr)
-ok_result({ preset = "${luaEscape(args.preset.toLowerCase())}", size = ${colors.length} })
-`;
+      const body = applyPaletteLua(file, colors, `, preset = "${luaEscape(args.preset.toLowerCase())}"`);
       return bodyResult(ctx, body, { mutating: true });
     },
   },

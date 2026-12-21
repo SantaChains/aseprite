@@ -64,6 +64,13 @@ maybe("http e2e (StreamableHTTP, per-session backends)", () => {
     await b.callTool({ name: "create_sprite", arguments: { file: fb, width: 24, height: 24 } });
     expect(existsSync(fa)).toBe(true);
     expect(existsSync(fb)).toBe(true);
+    // the two sessions must not share state: read back each file's own size
+    const size = async (client: Client, file: string): Promise<{ width: number; height: number }> => {
+      const r = await client.callTool({ name: "get_sprite_info", arguments: { file } });
+      return JSON.parse((r.content as { type: string; text: string }[])[0].text);
+    };
+    expect(await size(a, fa)).toMatchObject({ width: 8, height: 8 });
+    expect(await size(b, fb)).toMatchObject({ width: 24, height: 24 });
   });
 
   it("tracks session lifecycle", async () => {

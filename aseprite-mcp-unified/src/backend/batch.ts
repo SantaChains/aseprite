@@ -17,6 +17,8 @@ import { CAP, type Backend } from "./types.js";
 export interface BatchOptions {
   worker?: boolean;
   timeoutMs?: number;
+  /** Injectable spawn for unit tests (fake worker process). */
+  spawnFn?: typeof spawn;
 }
 
 interface Job {
@@ -31,6 +33,7 @@ export class BatchBackend implements Backend {
   private readonly aseprite: string;
   private readonly useWorker: boolean;
   private readonly timeoutMs: number;
+  private readonly spawnFn: typeof spawn;
 
   private worker: ChildProcessWithoutNullStreams | null = null;
   private workerScriptPath: string | null = null;
@@ -43,6 +46,7 @@ export class BatchBackend implements Backend {
     this.aseprite = asepritePath;
     this.useWorker = opts.worker ?? true;
     this.timeoutMs = opts.timeoutMs ?? 60000;
+    this.spawnFn = opts.spawnFn ?? spawn;
   }
 
   async exec(body: string, _opts?: import("./types.js").ExecOpts): Promise<ScriptResult> {
@@ -93,7 +97,7 @@ export class BatchBackend implements Backend {
     const dir = await mkdtemp(join(tmpdir(), "aseprite-mcp-worker-"));
     this.workerScriptPath = join(dir, "worker.lua");
     await writeFile(this.workerScriptPath, WORKER_SCRIPT, "utf-8");
-    const child = spawn(this.aseprite, ["-b", "--script", this.workerScriptPath], {
+    const child = this.spawnFn(this.aseprite, ["-b", "--script", this.workerScriptPath], {
       stdio: ["pipe", "pipe", "pipe"],
     }) as ChildProcessWithoutNullStreams;
     this.worker = child;
@@ -106,12 +110,14 @@ export class BatchBackend implements Backend {
     child.stderr.on("data", (d: Buffer) => logDebug(`worker stderr: ${d.toString().slice(0, 300)}`));
     child.on("exit", (code) => {
       logDebug(`worker exited (${code})`);
-      this.failCurrent(`worker exited (${code})`);
+      // Drop the worker first: failCurrent pumps the next queued job, which
+      // must not be written into a dead worker's stdin.
       this.worker = null;
+      this.failCurrent(`worker exited (${code})`);
     });
     child.on("error", (err) => {
-      this.failCurrent(`worker error: ${err.message}`);
       this.worker = null;
+      this.failCurrent(`worker error: ${err.message}`);
     });
   }
 
@@ -135,13 +141,19 @@ export class BatchBackend implements Backend {
     return new Promise<ScriptResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.failCurrent(`worker timeout after ${this.timeoutMs}ms`);
+        // If the job was still queued (worker busy elsewhere), drop it by
+        // identity so a restarted worker never re-sends an already-rejected job.
+        const i = this.queue.indexOf(job);
+        if (i !== -1) this.queue.splice(i, 1);
         this.teardownWorker();
         reject(new Error(`timeout after ${this.timeoutMs}ms`));
       }, this.timeoutMs);
-      this.queue.push({ script, resolve, timer });
+      const job: Job = { script, resolve, timer };
+      this.queue.push(job);
       this.ensureWorker().then(() => this.pump()).catch((err) => {
         clearTimeout(timer);
-        this.queue = this.queue.filter((j) => j.script !== script);
+        const i = this.queue.indexOf(job);
+        if (i !== -1) this.queue.splice(i, 1);
         reject(err);
       });
     });

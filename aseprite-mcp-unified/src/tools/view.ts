@@ -30,16 +30,10 @@ ${luaOpen(file)}
 -- requested frame and keeps getPixel output as true RGBA for every color mode.
 local img = Image(spr.width, spr.height, ColorMode.RGB)
 img:drawSprite(spr, ${args.frame ?? 1})
-local rows = {}
-for j = ${y}, ${y} + (${h}) - 1 do
-  local row = ""
-  for i = ${x}, ${x} + (${w}) - 1 do
-    local c = img:getPixel(i, j)
-    row = row .. string.format("%02x%02x%02x%02x", app.pixelColor.rgbaR(c), app.pixelColor.rgbaG(c), app.pixelColor.rgbaB(c), app.pixelColor.rgbaA(c))
-  end
-  rows[#rows + 1] = row
-end
-ok_result({ rows = rows, width = ${w}, height = ${h} })
+local rows = hex_rows(spr, img, ${x}, ${y}, ${x} + (${w}) - 1, ${y} + (${h}) - 1, false)
+local hexrows = {}
+for _, c in ipairs(rows) do hexrows[#hexrows + 1] = table.concat(c) end
+ok_result({ rows = hexrows, width = ${w}, height = ${h} })
 `;
       const r = await runBody(ctx, body);
       if (!r.ok) return fail(r.error ?? "view failed");

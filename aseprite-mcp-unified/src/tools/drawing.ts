@@ -125,33 +125,10 @@ ok_result({ drawn = #pts })
       const body = `
 ${luaOpen(file)}
 ${targetLua(args)}
-local rows = {}
-local pal = (spr.colorMode == ColorMode.INDEXED) and get_palette(spr) or nil
-local function dec(v)
-  if pal then
-    if v == spr.transparentColor then return 0, 0, 0, 0 end
-    local c = pal:getColor(v)
-    return c.red, c.green, c.blue, c.alpha
-  elseif spr.colorMode == ColorMode.GRAY then
-    local a = pc.grayaA(v)
-    if a == 0 then return 0, 0, 0, 0 end
-    local g = pc.grayaV(v)
-    return g, g, g, a
-  else
-    local a = pc.rgbaA(v)
-    if a == 0 then return 0, 0, 0, 0 end
-    return pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), a
-  end
-end
-for j = ${args.y ?? 0}, ${args.y ?? 0} + (${h}) - 1 do
-  local row = ""
-  for i = ${args.x ?? 0}, ${args.x ?? 0} + (${w}) - 1 do
-    local r, g, b, al = dec(img:getPixel(i, j))
-    row = row .. string.format("%02x%02x%02x%02x", r, g, b, al)
-  end
-  rows[#rows + 1] = row
-end
-ok_result({ rows = rows, x = ${args.x ?? 0}, y = ${args.y ?? 0} })
+local rows = hex_rows(spr, img, ${args.x ?? 0}, ${args.y ?? 0}, ${args.x ?? 0} + (${w}) - 1, ${args.y ?? 0} + (${h}) - 1, false)
+local hexrows = {}
+for _, c in ipairs(rows) do hexrows[#hexrows + 1] = table.concat(c) end
+ok_result({ rows = hexrows, x = ${args.x ?? 0}, y = ${args.y ?? 0} })
 `;
       const r = await runBody(ctx, body);
       if (!r.ok) return fail(r.error ?? "read failed");

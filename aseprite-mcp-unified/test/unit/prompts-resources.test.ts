@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PROMPTS } from "../../src/prompts.js";
 import { listResources, readResource, RULES_URI } from "../../src/resources.js";
+import { allTools } from "../../src/server.js";
 import { PALETTE_PRESETS } from "../../src/core/palettes.js";
 
 describe("prompts", () => {
@@ -15,11 +16,14 @@ describe("prompts", () => {
     expect(msgs[0].content.text).toContain("pixel_map");
   });
 
-  it("every prompt uses only real tool names", () => {
-    // smoke: the three workflows reference tools that exist in the registry
+  it("every prompt references at least one registered tool name", () => {
+    const toolNames = new Set(allTools().map((t) => t.name));
     for (const p of PROMPTS) {
       const text = p.render({}).map((m) => m.content.text).join(" ");
       expect(text.length).toBeGreaterThan(50);
+      const snakeTokens = new Set(text.match(/\b[a-z][a-z_]{3,}\b/g) ?? []);
+      const referenced = [...snakeTokens].filter((t) => toolNames.has(t));
+      expect(referenced.length, `${p.name} references no real tool`).toBeGreaterThan(0);
     }
   });
 

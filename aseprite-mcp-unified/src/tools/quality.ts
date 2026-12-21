@@ -8,22 +8,11 @@ const fileArg = z.string().describe("Sprite .aseprite file path");
 
 // Read the composite RGBA pixel grid of a rendered frame as compact rows
 // (tokens are 8-char hex or "." for transparent) for the TS-side analysis.
-function readRowsLua(expr: string): string {
+// Decoding lives in the shared hex_rows helper (image-mode aware).
+function readRowsLua(): string {
   return `
-local rows = {}
-for py = 0, img.height - 1 do
-  local cells = {}
-  for px = 0, img.width - 1 do
-    local v = img:getPixel(px, py)
-    if pc.rgbaA(v) > 0 then
-      cells[#cells + 1] = string.format("%02x%02x%02x%02x", pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), pc.rgbaA(v))
-    else
-      cells[#cells + 1] = "."
-    end
-  end
-  rows[#rows + 1] = cells
-end
-ok_result({ rows = ${expr} })
+local rows = hex_rows(spr, img, 0, 0, img.width - 1, img.height - 1, true)
+ok_result({ rows = rows })
 `;
 }
 
@@ -46,7 +35,7 @@ export const qualityTools: ToolDef[] = [
 ${luaOpen(file)}
 if ${args.frame} < 1 or ${args.frame} > #spr.frames then error("Frame out of range: ${args.frame}") end
 local img = render_layers(spr, ${args.frame}, "${luaEscape(layer)}")
-${readRowsLua("rows")}
+${readRowsLua()}
 `;
       const r = await bodyResult(ctx, body);
       if (r.isError) return r;

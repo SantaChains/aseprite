@@ -2,99 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WebSocket } from "ws";
 import { LiveBackend, PROTOCOL, hmac, safeEqualHex } from "../../src/backend/live.js";
 import { BackendRouter } from "../../src/backend/router.js";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { CAP } from "../../src/backend/types.js";
 import { RESULT_MARKER } from "../../src/core/result.js";
-
-// Fake extension: speaks the bridge protocol like the Aseprite side, but
-// answers _eval with canned result lines (no real Lua here — that is e2e).
-class FakeExtension {
-  ws: WebSocket | null = null;
-  sent: Array<{ id: number; cmd?: string; args?: any; result?: any; error?: string }> = [];
-  private open!: Promise<void>;
-  private handlers = new Map<string, (args: any) => any>();
-
-  constructor(private port: number, private token: string, private spriteId = "s1") {
-    this.on("_info", () => ({ spriteId: this.spriteId, name: "fake", version: "1.3.18", extension: "fake" }));
-    this.on("_eval", (args) => {
-      if (this.evalFailOnce) {
-        const e = this.evalFailOnce;
-        this.evalFailOnce = null;
-        throw new Error(e);
-      }
-      return {
-        lines: [RESULT_MARKER + JSON.stringify({ ok: true, fake: true, expect: args.expect ?? null })],
-      };
-    });
-    this.on("_backup", (args) => ({ saved: args.path, name: "fake", spriteId: this.spriteId }));
-    this.on("_changes", () => ({ watching: true, frames: 1, spriteId: this.spriteId }));
-  }
-
-  on(cmd: string, fn: (args: any) => any): void {
-    this.handlers.set(cmd, fn);
-  }
-
-  connect(): Promise<void> {
-    this.open = new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${this.port}`);
-      this.ws = ws;
-      let settled = false;
-      const settle = () => { if (!settled) { settled = true; resolve(); } };
-      ws.on("open", () => { /* wait for welcome/denied before resolving */ });
-      ws.on("error", (e) => { if (!settled) { settled = true; reject(e); } });
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(raw.toString());
-        if (msg.type === "challenge") {
-          const nonce = "a1b2c3d4e5f60718";
-          ws.send(JSON.stringify({
-            type: "hello", v: PROTOCOL, nonce,
-            mac: hmac(this.token, `client|${msg.nonce}|${nonce}`),
-            version: "1.3.18", extension: "fake",
-          }));
-        } else if (msg.type === "welcome") {
-          settle(); // authenticated; server will now send commands
-        } else if (msg.type === "denied") {
-          settle();
-          this.sent.push({ id: -1, error: "denied" });
-        } else if (msg.cmd) {
-          this.sent.push({ id: msg.id, cmd: msg.cmd, args: msg.args, result: undefined, error: undefined });
-          try {
-            const result = this.handlers.get(msg.cmd)?.(msg.args ?? {});
-            this.sent[this.sent.length - 1].result = result;
-            ws.send(JSON.stringify({ id: msg.id, ok: true, result }));
-          } catch (err) {
-            this.sent[this.sent.length - 1].error = (err as Error).message;
-            ws.send(JSON.stringify({ id: msg.id, ok: false, error: (err as Error).message }));
-          }
-        }
-      });
-    });
-    return this.open;
-  }
-
-  async waitFor(pred: (m: any) => boolean, ms = 3000): Promise<any> {
-    const t0 = Date.now();
-    while (Date.now() - t0 < ms) {
-      const hit = this.sent.find(pred);
-      if (hit) return hit;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    throw new Error("waitFor timeout");
-  }
-
-  failEval(error: string): void {
-    this.evalFailOnce = error;
-  }
-
-  close(): void {
-    this.ws?.close();
-  }
-
-  private evalFailOnce: string | null = null;
-}
+import { FakeExtension } from "../helpers/fake-extension.js";
 
 describe("live protocol", () => {
   let dir: string;

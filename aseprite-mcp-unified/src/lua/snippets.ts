@@ -197,6 +197,50 @@ local function pixel_rgba(spr, v)
     return pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), a
   end
 end
+-- Read a rectangle of an image as rows of 8-char RRGGBBAA hex tokens, decoded
+-- by the IMAGE's own color mode (rendered RGB canvases, GRAY and INDEXED cels
+-- are all correct). Transparent pixels become "." when dotted, else
+-- "00000000"; out-of-bounds reads count as transparent. spr supplies the
+-- palette for INDEXED images.
+local function hex_rows(spr, img, x0, y0, x1, y1, dotted)
+  local rows = {}
+  local pal, tcol
+  if img.colorMode == ColorMode.INDEXED then
+    pal = get_palette(spr)
+    tcol = spr.transparentColor
+  end
+  for py = y0, y1 do
+    local cells = {}
+    for px = x0, x1 do
+      local inb = px >= 0 and py >= 0 and px < img.width and py < img.height
+      local v = inb and img:getPixel(px, py) or 0
+      if pal then
+        if not inb or v == tcol then
+          cells[#cells + 1] = dotted and "." or "00000000"
+        else
+          local c = pal:getColor(v)
+          cells[#cells + 1] = string.format("%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+        end
+      elseif img.colorMode == ColorMode.GRAY then
+        local a = pc.grayaA(v)
+        if inb and a > 0 then
+          local g = pc.grayaV(v)
+          cells[#cells + 1] = string.format("%02x%02x%02x%02x", g, g, g, a)
+        else
+          cells[#cells + 1] = dotted and "." or "00000000"
+        end
+      else
+        if inb and pc.rgbaA(v) > 0 then
+          cells[#cells + 1] = string.format("%02x%02x%02x%02x", pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), pc.rgbaA(v))
+        else
+          cells[#cells + 1] = dotted and "." or "00000000"
+        end
+      end
+    end
+    rows[#rows + 1] = cells
+  end
+  return rows
+end
 `;
 
 // Composite frame renderer for analysis tools. Honours layer visibility,
