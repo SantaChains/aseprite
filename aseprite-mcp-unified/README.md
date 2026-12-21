@@ -2,7 +2,7 @@
 
 让 AI 助手通过 [MCP](https://modelcontextprotocol.io/) 驱动 [Aseprite](https://www.aseprite.org/) 绘制像素画、动画与精灵表。
 
-统一 facade + 双执行后端：**live 桥接**（操作运行中的编辑器，带 undo/协作）优先，**batch 无头**（持久 worker，可 CI/Docker）兜底。工具 schema、像素文本协议、OKLCH 颜色引擎、安全策略全部共享。
+统一 facade + 双执行后端：**live 桥接**（操作运行中的编辑器，带 undo/协作）优先，**batch 无头**（持久 worker，可无头 CI）兜底。工具 schema、像素文本协议、OKLCH 颜色引擎、安全策略全部共享。
 
 > 设计依据见本仓库 `docs/MCP-DESIGN.md`（四参考实现审计与取舍矩阵）。
 
@@ -106,7 +106,7 @@ live e2e 会启动 **GUI 构建** 的 Aseprite（`build-ui/bin/aseprite.exe` 或
 - M2 live 后端（eval 单源 + guard/autosave/watch/undo + 能力协商 + 双后端一致性） ✓
 - M3 算法移植：M3a 调色板 ✓；M3b 质量 ✓；M3d 动画 ✓；M3e 原生滤镜 ✓；M3f slices ✓；M3g 导出 ✓ ← 当前，余 tilemap/text
 - M4 Godot/LDtk 导出、Lospec、MCP resources/prompts、HTTP 多会话、对称绘画
-- M5 能力冻结（v0.4 tag；自用定位：MCP 为 game-fx fork 的远程控制面，不对外打包 npm/Docker）
+- M5 能力冻结（v0.4 tag；MCP 为 game-fx fork 的远程控制面，仅自用）
 
 ---
 

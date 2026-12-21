@@ -95,7 +95,7 @@ MCP stdio / --port HTTP ⇄ dispatch map ⇄ execSync(`"${path}" -b --script "${
 
 | 功能 | Python mcp | sloplink 桥接 | js-mcp | ts-mcp | 采纳 | 理由 |
 |---|---|---|---|---|---|---|
-| 执行通道 | batch 子进程/调用 | live WS | batch execFile | batch execSync | **双后端**：live 优先 + 持久 batch worker | live 有 undo/协作；batch 可无头 CI/Docker |
+| 执行通道 | batch 子进程/调用 | live WS | batch execFile | batch execSync | **双后端**：live 优先 + 持久 batch worker | live 有 undo/协作；batch 可无头 CI |
 | 像素文本协议 | draw_rows/read_rows（legend+outline） | pixel_map（palette+rows+stamps+place+file+erase 键） | 无 | 无 | **桥接格式**，并入 Python 的 outline 参数 | 桥接是超集；read↔draw 同格式往返两家都有 |
 | 细线算法 | Bresenham+方形印章加粗 | app.useTool 原生 | Bresenham/中点圆 + useTool 双路径 | Bresenham（无加粗） | **js-mcp 双路径** | 细线 pixel-perfect、粗线原生笔刷 |
 | 层查找 | BFS+组路径回溯 | 递归 findLayer | 递归 findLayer | 仅顶层索引 | **Python FIND_LAYER** | 唯一正确处理层名含 `/` |
@@ -201,7 +201,7 @@ worker.lua: while true do local line = io.read("*l"); if not line then break end
 | undo/history | ✓ | ✗（checkpoint 近似） | history |
 | watch/selection/guard | ✓ | ✗ | changes, selection |
 | autosave 备份 | ✓ | ✗（checkpoint 替代） | backups |
-| headless CI/Docker | ✗ | ✓ | 全部 drawing/export |
+| headless CI | ✗ | ✓ | 全部 drawing/export |
 | 实时预览 | ✓ | 导出文件 | view |
 
 **安全（桥接模型全套）**：live 走 HMAC；batch 走 execFile + luaEscape(含\0) + 目录策略；`run_lua` 双 opt-in；file 侧信道白名单 + symlink 解析 + 错误不回显内容。
@@ -279,11 +279,11 @@ worker.lua: while true do local line = io.read("*l"); if not line then break end
 | M2 | live 后端：协议/扩展移植 + guard/autosave/watch/undo + 能力协商 + 双后端路由 | 同一工具双后端结果一致性测试 |
 | M3 | 算法移植：fx/anim/tilemap/slices/text/quality → 共享 Lua + TS raster | 逐工具 golden image 回归 |
 | M4 | 特色：Godot/LDtk 导出、Lospec、resources/prompts、HTTP 多会话、对称绘画 | 各特性端到端 demo |
-| M5 | 能力冻结：v0.4 tag + 定位声明（自用，不对外打包 npm/Docker） | 接口冻结清单 |
+| M5 | 能力冻结：v0.4 tag + 定位声明（自用） | 接口冻结清单 |
 
 每阶段独立可交付；M1/M2 完成即已超越任一单家实现。
 
-进度（2026-12-21）：M0–M4 全部完成——71 工具 + resources/prompts + StreamableHTTP 多会话（--http，每会话独立 transport/backend，规避 ts-mcp §3.1.8 缺陷模式）。M5 按 FORK-ROADMAP.md 调整为能力冻结：MCP 定位为 game-fx fork 的远程控制面，自用不分发，原 npm/Docker 对外打包计划取消。运行时架构裁决见 RUNTIME-ARCH.md（不引入 Python sidecar）。
+进度（2026-12-21）：M0–M4 全部完成——71 工具 + resources/prompts + StreamableHTTP 多会话（--http，每会话独立 transport/backend，规避 ts-mcp §3.1.8 缺陷模式）。M5 为能力冻结：MCP 定位为 game-fx fork 的远程控制面，仅自用。运行时架构裁决见 RUNTIME-ARCH.md（不引入 Python sidecar）。
 
 ---
 

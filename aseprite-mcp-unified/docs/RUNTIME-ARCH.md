@@ -2,7 +2,7 @@
 
 日期：2026-12-21
 状态：裁决 = 暂不引入 Python sidecar；Bun 作为可选运行时
-关联：MCP-DESIGN.md §4（统一架构提案）；FORK-ROADMAP.md（项目定位已更新为 game-fx 自维护 fork，MCP 为其远程控制面，自用不分发——本裁决继续有效）
+关联：MCP-DESIGN.md §4（统一架构提案）；FORK-ROADMAP.md（项目定位已更新为 game-fx 自维护 fork，MCP 为其远程控制面，仅自用——本裁决继续有效）
 
 ---
 
