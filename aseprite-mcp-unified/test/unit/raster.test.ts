@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodePng, renderView, critiqueSheet, parseHexGrid } from "../../src/core/raster.js";
+import { encodePng, renderView, critiqueSheet, parseHexGrid, renderRowChunk, MAX_VIEW_PIXELS } from "../../src/core/raster.js";
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -37,5 +37,16 @@ describe("raster", () => {
   it("rejects oversized views", () => {
     const big = Array.from({ length: 100 }, () => Array.from({ length: 100 }, () => [0, 0, 0, 255]));
     expect(() => renderView(big, { scale: 64 })).toThrow();
+  });
+
+  it("renderRowChunk bounds one strip's output pixels", () => {
+    // Small canvases: one strip.
+    expect(renderRowChunk(320, 1)).toBeGreaterThanOrEqual(180);
+    // Oversized source at scale 1: chunk rows so gw*rows stays within budget.
+    const chunk = renderRowChunk(5000, 1);
+    expect(5000 * chunk).toBeLessThanOrEqual(MAX_VIEW_PIXELS);
+    expect(chunk).toBeGreaterThanOrEqual(1);
+    // Higher scale shrinks the chunk.
+    expect(renderRowChunk(5000, 2)).toBeLessThan(chunk);
   });
 });

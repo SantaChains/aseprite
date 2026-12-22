@@ -79,6 +79,8 @@ export const textTools: ToolDef[] = [
       shadow_color: z.string().optional(),
       shadow_dx: z.number().int().default(1),
       shadow_dy: z.number().int().default(1),
+      max_width: z.number().int().min(1).optional()
+        .describe("Container width: warn when the rendered text is wider instead of clipping silently"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -95,12 +97,18 @@ export const textTools: ToolDef[] = [
       let pixels: [number, number, string][];
       let originX: number, originY: number;
       let minX = 0, minY = 0;
+      let overflow: string | undefined;
       try {
         font = resolveFont(args.font);
         const anchor = (args.anchor ?? "topleft") as TextAnchor;
         const { ink, metrics } = shape(args.text, font, args.size ?? 1, args.letter_spacing ?? 0, args.bold ?? 0);
         if (!ink.size) return json({ drawn: 0, note: "text has no visible glyphs" });
         [originX, originY] = anchorOrigin(anchor, args.x, args.y, metrics);
+        // Surface overflow up front instead of drawing past the container edge
+        // unnoticed (the stamp is blitted as-is either way).
+        if (args.max_width && metrics.width > args.max_width) {
+          overflow = `text is ${metrics.width}px wide, over the ${args.max_width}px container; it will overflow`;
+        }
         const stamp = composeStamp({
           ink,
           fill: normHex(args.color),
@@ -125,12 +133,19 @@ local cel = target_cel(spr, ${layer}, ${frame}, true)
 local img, commit_img = cel_img(cel)
 local pts = ${pts}
 local bx, by = ${originX + minX}, ${originY + minY}
+local oob = 0
 app.transaction(function()
-  for _, p in ipairs(pts) do pset(img, bx + p[1], by + p[2], p[3]) end
+  for _, p in ipairs(pts) do
+    if bx + p[1] < 0 or by + p[2] < 0 or bx + p[1] >= img.width or by + p[2] >= img.height then
+      oob = oob + 1
+    else
+      pset(img, bx + p[1], by + p[2], p[3])
+    end
+  end
   commit_img()
 end)
 save(spr)
-ok_result({ drawn = #pts, blit = { bx, by }, font = "${luaEscape(font.name)}" })
+ok_result({ drawn = #pts, out_of_bounds = oob, blit = { bx, by }, font = "${luaEscape(font.name)}"${overflow ? `, warning = "${luaEscape(overflow)}"` : ""} })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

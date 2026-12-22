@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { critiqueSheet, parseHexGrid, renderView, type CritiquePanel } from "../core/raster.js";
-import { fail, image, runBody, type ToolDef } from "./registry.js";
+import { critiqueSheet, parseHexGrid, renderRowChunk, renderView } from "../core/raster.js";
+import { fail, image, runBody, type Content, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
 // Visual feedback: render the composite of a frame and return it as MCP image
@@ -43,13 +43,32 @@ ok_result({ rows = hexrows, width = ${w}, height = ${h} })
       let scale = args.scale ?? Math.max(6, Math.min(32, Math.floor(384 / Math.max(gw, gh, 1))));
       if (gw * scale > 1568 || gh * scale > 1568) scale = Math.max(1, Math.floor(1568 / Math.max(gw, gh, 1)));
       try {
-        if (args.critique) {
-          const panels: CritiquePanel[] = ["color", "gray", "silhouette", "deutan", "1x"];
-          const { png } = critiqueSheet(grid, panels, scale);
-          return image(png, `Critique sheet: color | grayscale | silhouette | deutan | 1x (frame ${args.frame ?? 1}, ${gw}x${gh})`);
+        const renderStrip = (strip: typeof grid) =>
+          args.critique
+            ? critiqueSheet(strip, ["color", "gray", "silhouette", "deutan", "1x"], scale).png
+            : renderView(strip, { scale, checker: true, gridLines: args.grid ?? false }).png;
+
+        // Strip canvases taller/wider than the renderer's output budget instead
+        // of failing: UI tables are exactly the oversized case, so chunk rows
+        // client-side and return one image per strip.
+        const rowsPerStrip = renderRowChunk(gw, scale);
+        if (gh <= rowsPerStrip) {
+          return image(renderStrip(grid), `Frame ${args.frame ?? 1}, ${gw}x${gh} at ${scale}x`);
         }
-        const { png } = renderView(grid, { scale, checker: true, gridLines: args.grid ?? false });
-        return image(png, `Frame ${args.frame ?? 1}, ${gw}x${gh} at ${scale}x`);
+        const content: Content[] = [];
+        for (let y0 = 0; y0 < gh; y0 += rowsPerStrip) {
+          const strip = grid.slice(y0, y0 + rowsPerStrip);
+          content.push({
+            type: "image",
+            data: renderStrip(strip).toString("base64"),
+            mimeType: "image/png",
+          });
+          content.push({
+            type: "text",
+            text: `rows ${y0}-${Math.min(y0 + rowsPerStrip - 1, gh - 1)} of ${gh} at ${scale}x`,
+          });
+        }
+        return { content };
       } catch (err) {
         return fail((err as Error).message);
       }

@@ -44,6 +44,12 @@ export type Grid = number[][][]; // [y][x] = [r,g,b,a]
 
 export const MAX_VIEW_PIXELS = 4096 * 4096;
 
+// Rows per render strip so one strip's OUTPUT stays under MAX_VIEW_PIXELS.
+// Callers slice the grid into chunks of this height when gh exceeds it.
+export function renderRowChunk(gw: number, scale: number): number {
+  return Math.max(1, Math.floor(MAX_VIEW_PIXELS / Math.max(1, gw * scale)));
+}
+
 export interface ViewOptions { scale: number; checker?: boolean; gridLines?: boolean }
 
 // Upscale a pixel grid with checkerboard transparency and optional grid lines.

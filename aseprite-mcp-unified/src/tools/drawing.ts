@@ -241,24 +241,72 @@ ok_result({ drawn = true })
   },
   {
     name: "fill_area",
-    description: "Paint-bucket flood fill at (x, y) with optional tolerance and contiguous flag.",
+    description: "Paint-bucket flood fill at (x, y) with optional tolerance and contiguous flag. " +
+      "Guarded: the fill is diffed pixel-by-pixel afterwards; when it changed more than max_pixels " +
+      "(default: the whole canvas area) the cel is rolled back and the tool reports rolled_back=true " +
+      "instead of silently flooding an unbounded region.",
     schema: {
       file: fileArg,
       x: z.number().int(), y: z.number().int(), color: z.string(),
       tolerance: z.number().int().min(0).max(255).default(0),
       contiguous: z.boolean().default(true),
+      max_pixels: z.number().int().min(1).optional()
+        .describe("Fill cap: roll back when more than this many pixels change (default: full canvas)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      const cap = args.max_pixels ?? "spr.width * spr.height";
+      const layer = args.layer ? `"${luaEscape(args.layer)}"` : "nil";
+      const frame = args.frame ?? "nil";
       const body = `
 ${luaOpen(file)}
 ${activeLua(args)}
+local cel = target_cel(spr, ${layer}, ${frame}, true)
+local before = Image(cel.image)
+local beforePos = Point(cel.position.x, cel.position.y)
 app.transaction(function()
   app.useTool{ tool="paint_bucket", color=${luaColor(args.color)}, points={ Point(${args.x},${args.y}) }, tolerance=${args.tolerance ?? 0}, contiguous=${args.contiguous ?? true} }
 end)
-save(spr)
-ok_result({ filled = true })
+-- The tool may TRIM the cel to its dirty rect, so diff in canvas coordinates
+-- over the union of both cels' bounds; out-of-bounds counts as transparent 0.
+-- Content that the trim drops from the cel then still registers as a change.
+local after = cel.image
+local afterPos = cel.position
+local function cel_get(img, pos, cx, cy)
+  local x, y = cx - pos.x, cy - pos.y
+  if x < 0 or y < 0 or x >= img.width or y >= img.height then return 0 end
+  return img:getPixel(x, y)
+end
+local changed = 0
+local x0 = math.min(beforePos.x, afterPos.x)
+local y0 = math.min(beforePos.y, afterPos.y)
+local x1 = math.max(beforePos.x + before.width - 1, afterPos.x + after.width - 1)
+local y1 = math.max(beforePos.y + before.height - 1, afterPos.y + after.height - 1)
+for cy = y0, y1 do
+  for cx = x0, x1 do
+    if cel_get(before, beforePos, cx, cy) ~= cel_get(after, afterPos, cx, cy) then
+      changed = changed + 1
+    end
+  end
+end
+if changed > ${cap} then
+  -- Re-resolve the cel: the tool transaction replaced the old object, and an
+  -- assignment on the stale handle lands on a detached cel. Restore as a
+  -- full-canvas image so the trim cannot lose position or content.
+  local cel2 = target_cel(spr, ${layer}, ${frame}, true)
+  app.transaction(function()
+    local restore = Image(spr.width, spr.height, spr.colorMode)
+    restore:drawImage(before, beforePos)
+    cel2.image = restore
+    cel2.position = Point(0, 0)
+  end)
+  save(spr)
+  ok_result({ rolled_back = true, changed = changed, cap = ${cap}, message = "fill exceeded cap and was rolled back; draw the containing outline first" })
+else
+  save(spr)
+  ok_result({ filled_pixels = changed, cap = ${cap} })
+end
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

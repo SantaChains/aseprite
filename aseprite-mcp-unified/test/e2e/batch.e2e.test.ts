@@ -617,6 +617,32 @@ maybe("batch e2e (real Aseprite)", () => {
         expect((tres.match(/region = Rect2\(\d+, \d+, 8, 8\)/g) ?? []).length).toBe(4);
       });
 
+      it("guards fill_area with a pixel cap and rolls back floods", async () => {
+        const f = join(dir, `${mode}-fill.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 16, height: 16 });
+        await call(mode, "add_layer", { file: f, name: "art" });
+        // Bounded region: outline rect, fill inside stays under the cap.
+        await call(mode, "pixel_map", {
+          file: f, layer: "art", palette: { o: "#000000" },
+          rows: ["oooo", "o..o", "o..o", "oooo"], x: 4, y: 4,
+        });
+        const ok = parseText(await call(mode, "fill_area", {
+          file: f, x: 5, y: 5, color: "#ff0000", layer: "art", max_pixels: 100,
+        }));
+        expect(ok.rolled_back).toBeFalsy();
+        expect(ok.filled_pixels).toBeGreaterThan(0);
+
+        // Unbounded region with a tiny cap: the flood trips the cap and the
+        // cel is restored — the bug that once flooded a whole canvas.
+        const flood = parseText(await call(mode, "fill_area", {
+          file: f, x: 1, y: 1, color: "#0000ff", layer: "art", max_pixels: 10,
+        }));
+        expect(flood.rolled_back).toBe(true);
+        expect(flood.changed).toBeGreaterThan(10);
+        const inside = parseText(await call(mode, "read_pixels", { file: f, layer: "art", x: 5, y: 5, width: 1, height: 1 }));
+        expect(Object.values(inside.palette)).toContain("#ff0000ff"); // red survived the rollback
+      });
+
       it("measures and draws text from a bitmap font", async () => {
         // build a minimal font fixture with the zero-dep encoder
         const { encodePng } = await import("../../src/core/raster.js");
@@ -647,6 +673,18 @@ maybe("batch e2e (real Aseprite)", () => {
 
         const list = parseText(await call(mode, "list_text_fonts", {}));
         expect(Array.isArray(list.bitmap)).toBe(true);
+
+        // Container overflow surfaces a warning instead of clipping silently.
+        const warn = parseText(await call(mode, "draw_text", {
+          file: f, text: "AB", x: 2, y: 8, font: fontDir, color: "#ffffff", max_width: 3,
+        }));
+        expect(warn.warning).toContain("overflow");
+
+        // Text hanging off the canvas edge reports the dropped pixels.
+        const oob = parseText(await call(mode, "draw_text", {
+          file: f, text: "AB", x: 15, y: 1, font: fontDir, color: "#ffffff",
+        }));
+        expect(oob.out_of_bounds).toBeGreaterThan(0);
       });
     });
   }
