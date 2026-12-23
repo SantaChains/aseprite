@@ -2,7 +2,7 @@
 // live extension handlers). FIND_LAYER / NORMALIZE_CEL / PSET ported from
 // diivi/aseprite-mcp (MIT); result helpers follow the structured JSON protocol.
 
-import { RESULT_MARKER } from "../core/result.js";
+import { RESULT_MARKER, RESULT_DONE } from "../core/result.js";
 
 // Resolve a layer by name: exact full-name BFS first, then "group/child" path
 // with longest-prefix backtracking (Aseprite allows "/" inside layer names).
@@ -115,6 +115,9 @@ end
 -- undoable (verified on 1.3.18). Live persistence = user save + autosave.
 local function save(spr)
   if SAVE_FILE == false then return end
+  if not spr or type(spr.filename) ~= "string" or spr.filename == "" then
+    error("save: sprite has no filename — call spr:saveAs(path) first")
+  end
   spr:saveAs(spr.filename)
 end
 -- Cross-version palette access: older Aseprite exposes spr.palette; 1.3.18+
@@ -124,6 +127,35 @@ local function get_palette(spr)
   if ok and p then return p end
   return spr.palettes[1]
 end
+-- Correct tag creation for the 1.3.18-dev build (I7): spr:newTag only parses
+-- from/to — the default name "Tag" sticks unless tag.name is assigned
+-- afterwards, and a tag ending on the last frame grows when frames are
+-- appended. new_tag asserts the range up front so silent full-frame tags
+-- cannot happen. Colors for tag.color must be built with Color{...} — this
+-- build has no app.color.
+local function new_tag(spr, from, to, name, direction)
+  if from < 1 or to > #spr.frames or from > to then
+    error(string.format("Tag range %d-%d out of bounds (sprite has %d frames)", from, to, #spr.frames))
+  end
+  local tag = spr:newTag(from, to)
+  tag.name = name
+  if direction and direction ~= "forward" then
+    local dirs = {
+      reverse = AniDir.REVERSE,
+      pingpong = AniDir.PING_PONG,
+      pingpong_reverse = AniDir.PING_PONG_REVERSE,
+    }
+    if dirs[direction] then tag.aniDir = dirs[direction] end
+  end
+  return tag
+end
+-- Export to _G (I6): the wrapper chunk's locals are invisible to chunks
+-- loaded via dofile(), which silently fail with "attempt to call a nil
+-- value". Every helper a user library may need is re-exported as a global.
+_G.find_layer, _G.normalize_cel, _G.cel_img, _G.pset =
+  find_layer, normalize_cel, cel_img, pset
+_G.resolve_layer, _G.target_cel, _G.ok_result, _G.save, _G.get_palette, _G.new_tag =
+  resolve_layer, target_cel, ok_result, save, get_palette, new_tag
 `;
 
 // Color entry points, absorbed from sloplink handlers.lua so every pixel write
@@ -246,6 +278,8 @@ local function hex_rows(spr, img, x0, y0, x1, y1, dotted)
   end
   return rows
 end
+_G.parse_color, _G.palette_index, _G.pixel_value, _G.pixel_rgba, _G.hex_rows =
+  parse_color, palette_index, pixel_value, pixel_rgba, hex_rows
 `;
 
 // Composite frame renderer for analysis tools. Honours layer visibility,
@@ -290,6 +324,7 @@ local function render_layers(spr, frame_idx, layerName)
   for _, s in ipairs(saved) do s.l.isVisible = s.v end
   return img
 end
+_G.render_layers = render_layers
 `;
 
 // Easing curves for animation tools (ported from diivi/aseprite-mcp).
@@ -305,6 +340,7 @@ local function ease(t, mode)
   end
   return t * t * (3 - 2 * t) -- smoothstep
 end
+_G.ease = ease
 `;
 
 export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS + EASE;
@@ -321,7 +357,11 @@ export function wrapScript(body: string): string {
 }
 
 // The persistent worker: read JSON {script} commands from stdin, load+pcall each
-// self-contained script (which prints its own result line). Validated on 1.3.18.
+// self-contained script (which prints its own result line). A DONE sentinel is
+// printed after the op fully finishes — Aseprite print is unbuffered, so the
+// node side must not treat the first marker line as completion (post-result
+// side effects like the save=true tail would race with the next queued op).
+// Validated on 1.3.18.
 export const WORKER_SCRIPT = `
 while true do
   local line = io.read("*l")
@@ -338,6 +378,7 @@ while true do
       if not pok then print("${RESULT_MARKER}" .. json.encode({ ok = false, error = tostring(perr) })) end
     end
   end
+  io.write("${RESULT_DONE}\\n")
   io.flush()
 end
 `;

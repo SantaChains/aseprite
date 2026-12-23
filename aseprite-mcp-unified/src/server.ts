@@ -32,27 +32,30 @@ import { sceneTools } from "./tools/scene.js";
 import { textTools } from "./tools/text.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
 import { fail, type ToolDef, type ToolResult } from "./tools/registry.js";
+import { DOMAIN_LOCK, domainLockHint, initialDomains, OPTIONAL_DOMAINS } from "./tools/domains.js";
 
 export const VERSION = "0.3.0";
 
 export function allTools(): ToolDef[] {
+  const inDomain = (domain: string, tools: ToolDef[]): ToolDef[] =>
+    tools.map((t) => (t.domain ? t : { ...t, domain }));
   return [
     ...canvasTools,
     ...drawingTools,
     ...layerTools,
     ...frameTools,
     ...paletteTools,
-    ...qualityTools,
+    ...inDomain("quality", qualityTools),
     ...animTools,
-    ...fxTools,
-    ...sliceTools,
-    ...exportTools,
-    ...transformTools,
-    ...tilemapTools,
-    ...sceneTools,
-    ...textTools,
+    ...inDomain("fx", fxTools),
+    ...inDomain("slices", sliceTools),
+    ...exportTools, // bta/godot/ldtk carry domain "advanced_export" from export.ts
+    ...inDomain("transform", transformTools),
+    ...inDomain("tilemap", tilemapTools),
+    ...inDomain("scene", sceneTools),
+    ...inDomain("text", textTools),
     ...viewTools,
-    ...liveTools,
+    ...liveTools, // capability-gated live tools are domain-free
     ...(ALLOW_LUA ? [runLuaTool] : []),
   ];
 }
@@ -81,9 +84,17 @@ export function buildServer(backend: Backend): Server {
     { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: true }, resources: {}, prompts: {} } },
   );
 
+  // Domain state lives per server instance (one per stdio session). Hidden
+  // domains are revealed on first call (unless DOMAIN_LOCK); the listChanged
+  // notification is best-effort — clients that ignore it still see correct
+  // results because the triggering call executes either way.
+  const enabledDomains = initialDomains();
+  const domainVisible = (t: ToolDef) => !t.domain || enabledDomains.has(t.domain);
+  const capabilityVisible = (t: ToolDef) => !t.capability || backend.capabilities.has(t.capability);
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: TOOLS
-      .filter((t) => !t.capability || backend.capabilities.has(t.capability))
+      .filter((t) => capabilityVisible(t) && domainVisible(t))
       .map((t) => ({ name: t.name, description: t.description, inputSchema: jsonSchema(t) })),
   }));
 
@@ -91,6 +102,16 @@ export function buildServer(backend: Backend): Server {
     const name = req.params.name;
     const def = TOOLS.find((t) => t.name === name);
     if (!def) return asContent(fail(`Unknown tool: ${name}`));
+    if (def.domain && !enabledDomains.has(def.domain)) {
+      if (DOMAIN_LOCK) {
+        return asContent(fail(
+          `Tool '${name}' belongs to the disabled '${def.domain}' domain. Optional domains: ${OPTIONAL_DOMAINS.join(", ")}.`,
+          domainLockHint(def.domain),
+        ));
+      }
+      enabledDomains.add(def.domain);
+      notifyToolsChanged(server);
+    }
     if (def.capability && !backend.capabilities.has(def.capability)) {
       return asContent(fail(
         `Tool '${name}' requires the live backend (an Aseprite editor connected via the MCP Unified Bridge extension). ` +

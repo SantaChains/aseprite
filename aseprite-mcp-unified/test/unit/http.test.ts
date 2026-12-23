@@ -103,7 +103,16 @@ describe("http transport", () => {
 
     const list = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": sid });
     const listBody = await jsonOf(list);
-    expect(listBody.result.tools.length).toBeGreaterThan(70);
+    // Default tool surface: core domains only — optional domains are hidden
+    // until first call (or ASEPRITE_MCP_TOOLS). Assert the core range, and that
+    // the hidden domains are indeed absent.
+    const listed = listBody.result.tools.map((t: { name: string }) => t.name) as string[];
+    expect(listed.length).toBeGreaterThan(30);
+    expect(listed.length).toBeLessThan(70);
+    expect(listed).not.toContain("list_text_fonts");
+    expect(listed).not.toContain("export_bta");
+    expect(listed).toContain("create_sprite");
+    expect(listed).toContain("export_image");
 
     const call = await post(
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_palette", arguments: { file: "x.aseprite" } } },

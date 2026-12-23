@@ -9,7 +9,7 @@ import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
+import { RESULT_MARKER, RESULT_DONE, parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
 import { innerScript, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
 import { CAP, type Backend } from "./types.js";
@@ -23,6 +23,7 @@ export interface BatchOptions {
 
 interface Job {
   script: string;
+  lines: string[];
   resolve: (r: ScriptResult) => void;
   timer: NodeJS.Timeout;
 }
@@ -131,31 +132,48 @@ export class BatchBackend implements Backend {
     while ((nl = this.buf.indexOf("\n")) !== -1) {
       const line = this.buf.slice(0, nl).trim();
       this.buf = this.buf.slice(nl + 1);
-      if (line.startsWith(RESULT_MARKER) && this.current) {
+      if (!this.current) continue;
+      // Marker lines are buffered; the job resolves only on the DONE sentinel
+      // the worker prints after the op fully finishes. Resolving on the first
+      // marker raced with post-result side effects (save=true tail) and let
+      // the next queued op run concurrently with a still-executing op.
+      if (line === RESULT_DONE) {
         const job = this.current;
         this.current = null;
         clearTimeout(job.timer);
-        job.resolve(parseResult(line));
+        job.resolve(parseResult(job.lines.join("\n")));
         this.pump();
+      } else if (line.startsWith(RESULT_MARKER)) {
+        this.current.lines.push(line);
       }
     }
   }
 
   private execWorker(script: string): Promise<ScriptResult> {
     return new Promise<ScriptResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.failCurrent(`worker timeout after ${this.timeoutMs}ms`);
-        // If the job was still queued (worker busy elsewhere), drop it by
-        // identity so a restarted worker never re-sends an already-rejected job.
+      // job is declared before the timer so the callback never touches a TDZ binding.
+      const job: Job = { script, lines: [], resolve, timer: undefined as unknown as NodeJS.Timeout };
+      job.timer = setTimeout(() => {
+        clearTimeout(job.timer);
+        // A queued (not yet started) job timing out only means the caller gave
+        // up waiting — the worker itself may be healthy on another op. Tear it
+        // down only when the timed-out job is the one being executed.
         const i = this.queue.indexOf(job);
-        if (i !== -1) this.queue.splice(i, 1);
-        this.teardownWorker();
-        reject(new Error(`timeout after ${this.timeoutMs}ms`));
+        if (i !== -1) {
+          this.queue.splice(i, 1);
+          reject(new Error(`timeout after ${this.timeoutMs}ms (still queued)`));
+          return;
+        }
+        if (this.current === job) {
+          this.failCurrent(`worker timeout after ${this.timeoutMs}ms`);
+          this.teardownWorker();
+          reject(new Error(`timeout after ${this.timeoutMs}ms`));
+        }
+        // else: already settled via DONE/failCurrent — nothing to do.
       }, this.timeoutMs);
-      const job: Job = { script, resolve, timer };
       this.queue.push(job);
       this.ensureWorker().then(() => this.pump()).catch((err) => {
-        clearTimeout(timer);
+        clearTimeout(job.timer);
         const i = this.queue.indexOf(job);
         if (i !== -1) this.queue.splice(i, 1);
         reject(err);
@@ -202,5 +220,8 @@ export class BatchBackend implements Backend {
       j.resolve({ ok: false, error: "backend closed" });
     }
     this.queue = [];
+    // The executing job also gets settled — otherwise its caller hangs until
+    // the per-call timeout fires after close().
+    this.failCurrent("backend closed");
   }
 }

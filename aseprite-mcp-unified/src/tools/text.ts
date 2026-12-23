@@ -21,8 +21,9 @@ export const textTools: ToolDef[] = [
   {
     name: "list_text_fonts",
     description:
-      "List bitmap fonts usable by draw_text. Bitmap fonts live in ~/.aseprite-mcp/fonts: a directory holding " +
-      "font.json plus its sheet PNGs (diivi font.json schema). TTF files are listed for discovery only — " +
+      "List bitmap fonts usable by draw_text. The built-in 'builtin5x7' (5x7 pixel font, always available) is listed first; " +
+      "user-installed bitmap fonts live in ~/.aseprite-mcp/fonts as directories holding font.json plus sheet PNGs " +
+      "(diivi font.json schema). TTF files are listed for discovery only — " +
       "draw_text supports bitmap fonts, which is what pixel art needs anyway.",
     schema: {},
     handler: async () => {
@@ -34,7 +35,7 @@ export const textTools: ToolDef[] = [
       lines.push(...usable.map((f) => `  ${f.name}  [${f.source}] ${f.path}`));
       lines.push(`TTF/OTF found (${ttf.length}, not rasterizable by this server):`);
       lines.push(...ttf.map((f) => `  ${f.name}`));
-      if (!fonts.length) lines.push("No fonts found. Drop a bitmap font directory (font.json + sheets) into ~/.aseprite-mcp/fonts.");
+      if (usable.length === 1) lines.push("No user fonts installed; draw_text uses the built-in 'builtin5x7'. To add fonts, drop a bitmap font directory (font.json + sheets) into ~/.aseprite-mcp/fonts.");
       return json({ bitmap: usable, truetype_discovered: ttf.length, fonts: lines.join("\n") });
     },
   },
@@ -43,7 +44,8 @@ export const textTools: ToolDef[] = [
     description: "Measure text with a bitmap font without drawing it — width/height/advance plus ink extents.",
     schema: {
       text: z.string().min(1),
-      font: z.string().describe("Font name from list_text_fonts, or a path to a bitmap font directory"),
+      font: z.string().optional().default("builtin5x7")
+        .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
       size: z.number().int().min(1).default(1).describe("Integer scale factor for bitmap fonts"),
       letter_spacing: z.number().int().default(0),
       bold: z.number().int().min(0).default(0),
@@ -67,7 +69,8 @@ export const textTools: ToolDef[] = [
       file: fileArg,
       text: z.string().min(1),
       x: z.number().int(), y: z.number().int(),
-      font: z.string().describe("Font name from list_text_fonts, or a path to a bitmap font directory"),
+      font: z.string().optional().default("builtin5x7")
+        .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
       size: z.number().int().min(1).default(1),
       color: z.string().default("#ffffff"),
       anchor: z.enum(TEXT_ANCHORS).default("topleft"),

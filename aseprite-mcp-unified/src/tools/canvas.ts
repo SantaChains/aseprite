@@ -8,7 +8,8 @@ const fileArg = z.string().describe("Sprite .aseprite file path (relative to cwd
 export const canvasTools: ToolDef[] = [
   {
     name: "create_sprite",
-    description: "Create a new .aseprite sprite with one layer. Optionally fill the background.",
+    description: "Create a new .aseprite sprite with one layer. Optionally fill the background. " +
+      "WARNING: silently overwrites an existing file at that path — batch rebuild pipelines rely on this; check before pointing it at source files.",
     schema: {
       file: z.string().describe("Output .aseprite path"),
       width: z.number().int().min(1).max(4096).default(32),

@@ -179,6 +179,7 @@ error("Tag not found: ${luaEscape(args.tag)}")
   },
   {
     name: "export_bta",
+    domain: "advanced_export",
     description:
       "Export the sprite as BTA v2 (.bta): a versioned runtime binary (magic + section table + deflated RGBA " +
       "images + layer metadata + per-frame layer image indices + tags + CRC32 trailer) for custom engines. " +
@@ -342,6 +343,7 @@ ok_result(out
   },
   {
     name: "export_godot",
+    domain: "advanced_export",
     description:
       "Export as a Godot 4 SpriteFrames resource (.tres) plus a packed spritesheet PNG beside it, ready to " +
       "drop into a project. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
@@ -436,6 +438,7 @@ ok_result({ frames = #spr.frames, tags = tags })
   },
   {
     name: "export_ldtk",
+    domain: "advanced_export",
     description:
       "Export a tilemap layer as an LDtk 1.5.3 project (.ldtk) plus a tileset PNG beside it, ready to open " +
       "in LDtk or feed an LDtk importer. Tile IDs are index-aligned with the tileset PNG (Aseprite tile 0 " +

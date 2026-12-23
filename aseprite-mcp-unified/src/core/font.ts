@@ -13,6 +13,7 @@ import { accessSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { decodePng } from "./raster.js";
+import { BUILTIN_FONT_NAME, builtinFontSpec } from "./font5x7.js";
 
 export class FontError extends Error {}
 
@@ -61,6 +62,9 @@ export function availableFonts(): FontInfo[] {
     seen.add(key);
     found.push(info);
   };
+  // The built-in font always exists — draw_text never runs into a fontless
+  // install (I8). A user font redefining "builtin5x7" is ignored, not merged.
+  push({ name: BUILTIN_FONT_NAME, kind: "bitmap", path: `<builtin:${BUILTIN_FONT_NAME}>`, source: "system" });
   const user = userFontDir();
   try {
     for (const entry of readdirSorted(user)) {
@@ -114,12 +118,14 @@ export class BitmapFont {
   private cache = new Map<number, Glyph | null>();
   readonly isBitmap = true as const;
 
-  constructor(readonly dir: string) {
-    let spec: any;
-    try {
-      spec = JSON.parse(readFileSync(join(dir, "font.json"), "utf-8"));
-    } catch (err) {
-      throw new FontError(`Could not read ${join(dir, "font.json")}: ${(err as Error).message}`);
+  constructor(readonly dir: string, specOverride?: any) {
+    let spec = specOverride;
+    if (!spec) {
+      try {
+        spec = JSON.parse(readFileSync(join(dir, "font.json"), "utf-8"));
+      } catch (err) {
+        throw new FontError(`Could not read ${join(dir, "font.json")}: ${(err as Error).message}`);
+      }
     }
     this.name = spec.name ?? dir.split(/[\\/]/).pop() ?? dir;
     this.letterGap = Math.trunc(spec.letter_gap ?? 1);
@@ -151,11 +157,13 @@ export class BitmapFont {
         }
       });
     }
-    if (!this.sheets.length) throw new FontError(`${dir}/font.json declares no sheets`);
-
     for (const [key, entry] of Object.entries(spec.overrides ?? {})) {
-      this.overrides.set(Number(key), glyphFromRows((entry as any).rows, (entry as any).ascent, this.letterGap));
+      this.overrides.set(Number(key), glyphFromRows((entry as any).rows, (entry as any).ascent, this.letterGap, this.spaceWidth));
     }
+    // Overrides-only fonts (no sheet PNGs) are legal — the built-in 5x7 is
+    // exactly that. Reject only fonts with neither source of glyphs.
+    if (!this.sheets.length && !this.overrides.size)
+      throw new FontError(`${dir}/font.json declares neither sheets nor glyph overrides`);
   }
 
   glyph(codepoint: number): Glyph | null {
@@ -230,7 +238,7 @@ export class BitmapFont {
   }
 }
 
-function glyphFromRows(rows: string[], ascent: number | undefined, letterGap: number): Glyph {
+function glyphFromRows(rows: string[], ascent: number | undefined, letterGap: number, spaceWidth: number): Glyph {
   const ink = new Set<string>();
   let width = 0;
   rows.forEach((line, y) => {
@@ -241,7 +249,9 @@ function glyphFromRows(rows: string[], ascent: number | undefined, letterGap: nu
       }
     }
   });
-  return { ink, advance: width + letterGap, ascent: ascent ?? rows.length, height: rows.length };
+  // Empty glyph (the space character) advances by space_width, mirroring the
+  // sheet ink-rule fallback in readCell.
+  return { ink, advance: (width || spaceWidth) + letterGap, ascent: ascent ?? rows.length, height: rows.length };
 }
 
 // Faux bold: grow right and down, keeping counters open.
@@ -259,7 +269,17 @@ function dilate(ink: Set<string>, passes: number): Set<string> {
   return cur;
 }
 
+let builtinSingleton: BitmapFont | null = null;
+
+// The built-in 5x7 font: a BitmapFont over the in-memory spec, no disk access.
+export function builtinFont(): BitmapFont {
+  if (!builtinSingleton) builtinSingleton = new BitmapFont(`<builtin:${BUILTIN_FONT_NAME}>`, structuredClone(builtinFontSpec));
+  return builtinSingleton;
+}
+
 export function resolveFont(spec: string): BitmapFont {
+  const name = spec.trim().toLowerCase();
+  if (name === "builtin" || name === "default" || name === BUILTIN_FONT_NAME) return builtinFont();
   const isPath = /[\\/]/.test(spec) || /\.(ttf|otf|ttc)$/i.test(spec);
   if (isPath) {
     const expanded = spec.replace(/^~/, homedir());
@@ -272,7 +292,7 @@ export function resolveFont(spec: string): BitmapFont {
     if (entry.name.toLowerCase() === spec.toLowerCase() && entry.kind === "bitmap") return new BitmapFont(entry.path);
   }
   throw new FontError(
-    `Font "${spec}" not found. Call list_text_fonts to see what is available, or pass a path to a bitmap font directory.`,
+    `Font "${spec}" not found. The built-in "${BUILTIN_FONT_NAME}" is always available; call list_text_fonts for the full list.`,
   );
 }
 

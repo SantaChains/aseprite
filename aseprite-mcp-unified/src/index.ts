@@ -33,7 +33,10 @@ Environment:
   ASEPRITE_MCP_TIMEOUT       per-command timeout in ms (default 60000)
   ASEPRITE_MCP_WORKER=0      disable the persistent batch worker
   ASEPRITE_MCP_FORCE_BATCH=1 disable the live bridge entirely
-  ASEPRITE_MCP_ALLOW_LUA=1   register the run_lua tool`;
+  ASEPRITE_MCP_ALLOW_LUA=1   register the run_lua tool
+  ASEPRITE_MCP_TOOLS         optional tool domains at start: "core" (default, core only),
+                             "all", or a comma list of: quality fx slices transform tilemap scene text advanced_export
+  ASEPRITE_MCP_TOOLS_LOCK=1  never auto-enable hidden domains on call (strict lists)`;
 
 async function token(renew: boolean): Promise<string> {
   const env = process.env.ASEPRITE_MCP_TOKEN?.trim();
@@ -125,21 +128,29 @@ async function main(): Promise<void> {
     const autosaveEnv = process.env.ASEPRITE_MCP_AUTOSAVE;
     const autosaveDir = autosaveEnv === "off" ? null : (autosaveEnv || join(tmpdir(), "aseprite-mcp-unified-backups"));
     const port = envInt("ASEPRITE_MCP_PORT", 9123);
-    live = new LiveBackend({
-      port,
-      token: await token(false),
-      timeoutMs,
-      autosaveDir,
-      autosaveKeep: envInt("ASEPRITE_MCP_AUTOSAVE_KEEP", 5),
-      autosaveDays: envInt("ASEPRITE_MCP_AUTOSAVE_DAYS", 14),
-      asepritePath: aseprite,
-      onChange: () => { if (server && router) notifyToolsChanged(server); },
-    });
-    router = new BackendRouter(live, batch);
-    // Bind now so an occupied port (second instance) dies here with a clear
-    // error instead of an unhandled rejection on the first client connect.
-    await live.ensureListening();
-    logDebug(`live bridge listening on 127.0.0.1:${live.boundPort} (autosave: ${autosaveDir ?? "off"})`);
+    try {
+      live = new LiveBackend({
+        port,
+        token: await token(false),
+        timeoutMs,
+        autosaveDir,
+        autosaveKeep: envInt("ASEPRITE_MCP_AUTOSAVE_KEEP", 5),
+        autosaveDays: envInt("ASEPRITE_MCP_AUTOSAVE_DAYS", 14),
+        asepritePath: aseprite,
+        onChange: () => { if (server && router) notifyToolsChanged(server); },
+      });
+      router = new BackendRouter(live, batch);
+      // Bind now so an occupied port surfaces here, not as an unhandled
+      // rejection on the first client connect.
+      await live.ensureListening();
+      logDebug(`live bridge listening on 127.0.0.1:${live.boundPort} (autosave: ${autosaveDir ?? "off"})`);
+    } catch (err) {
+      // Clients (WorkBuddy/Claude) spawn one server per session: a second
+      // session must degrade to batch-only, not die on EADDRINUSE.
+      logDebug(`live bridge unavailable (${(err as Error).message}); continuing batch-only`);
+      live = null;
+      router = null;
+    }
   }
 
   const backend: BackendRouter | BatchBackend = router ?? batch;

@@ -43,8 +43,22 @@ maybe("http e2e (StreamableHTTP, per-session backends)", () => {
   it("serves tools over HTTP with session isolation", async () => {
     const a = await connectClient("client-a");
     const tools = await a.listTools();
-    expect(tools.tools.length).toBeGreaterThan(70);
-    expect(tools.tools.some((t) => t.name === "export_bta")).toBe(true);
+    const names = tools.tools.map((t) => t.name);
+    expect(names.length).toBeGreaterThan(30);
+    expect(names.length).toBeLessThan(70);
+    expect(names).not.toContain("export_bta");
+    expect(names).not.toContain("measure_text");
+
+    // Hidden text domain auto-enables on first call and applies the builtin
+    // font default; domain visibility stays scoped to this session.
+    const measured = await a.callTool({ name: "measure_text", arguments: { text: "A" } });
+    expect(measured.isError).toBeFalsy();
+    expect((await a.listTools()).tools.map((t) => t.name)).toContain("measure_text");
+
+    const fresh = await connectClient("client-default");
+    const freshNames = (await fresh.listTools()).tools.map((t) => t.name);
+    expect(freshNames).not.toContain("measure_text");
+    expect(freshNames).not.toContain("export_bta");
   });
 
   it("runs a real create_sprite through an HTTP session", async () => {

@@ -15,6 +15,8 @@ export interface ToolDef {
   description: string;
   schema: z.ZodRawShape;
   capability?: string;
+  /** Optional feature domain (quality/fx/slices/...): hidden from tools/list unless enabled. Core tools have no domain. */
+  domain?: string;
   handler: (args: Record<string, any>, ctx: ToolContext) => Promise<ToolResult>;
 }
 

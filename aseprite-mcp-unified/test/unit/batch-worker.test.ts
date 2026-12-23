@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { innerScript, wrapScript } from "../../src/lua/snippets.js";
-import { RESULT_MARKER } from "../../src/core/result.js";
+import { RESULT_MARKER, RESULT_DONE } from "../../src/core/result.js";
 import type { ScriptResult } from "../../src/core/result.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 // Worker-mode unit tests without a real Aseprite: a fake child process whose
-// stdout emits RESULT_MARKER lines like the real worker.lua would.
+// stdout emits RESULT_MARKER lines followed by a RESULT_DONE sentinel, like
+// the real worker.lua does (the job resolves on DONE, never on the marker).
 
 interface FakeWorker extends ChildProcessWithoutNullStreams {
   reply(line: string): void;
@@ -68,6 +69,7 @@ describe("batch worker mode", () => {
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0]).script).toContain("ok_result({ value = 42 })");
     worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, value: 42 })}`);
+    worker.reply(RESULT_DONE);
     const r: ScriptResult = await pending;
     expect(r.ok).toBe(true);
     expect(r.data?.value).toBe(42);
@@ -82,9 +84,11 @@ describe("batch worker mode", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(1);
     worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 1 })}`);
+    worker.reply(RESULT_DONE);
     await new Promise((r) => setTimeout(r, 30));
     expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(2);
     worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 2 })}`);
+    worker.reply(RESULT_DONE);
     const [a, b] = await Promise.all([p1, p2]);
     expect(results).toEqual([1, 2]);
     expect(a.ok && b.ok).toBe(true);
@@ -128,6 +132,7 @@ describe("batch worker mode", () => {
     const p2 = backend.exec(`ok_result({ n = 2 })`);
     await new Promise((r) => setTimeout(r, 30));
     currentWorker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 2 })}`);
+    currentWorker.reply(RESULT_DONE);
     const r2 = await p2;
     expect(r2.ok).toBe(true);
     expect(r2.data?.n).toBe(2);

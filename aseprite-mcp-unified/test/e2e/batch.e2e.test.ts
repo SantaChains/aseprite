@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { allTools } from "../../src/server.js";
 import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
+import { runLuaTool } from "../../src/tools/script.js";
 
 // Real-Aseprite integration tests. Skipped when no binary is available.
 const CANDIDATES = [
@@ -688,4 +689,39 @@ maybe("batch e2e (real Aseprite)", () => {
       });
     });
   }
+
+  it("run_lua save=true persists completed edits and never saves failed scripts", async () => {
+    const f = join(dir, "run-lua-save.aseprite");
+    await call("worker", "create_sprite", { file: f, width: 8, height: 8 });
+    const ctx = { backend: backends.worker };
+    const ok = await runLuaTool.handler({
+      file: f, save: true,
+      script: [
+        "local img = spr.cels[1].image:clone()",
+        "img:putPixel(3, 3, Color{r=18, g=52, b=86, a=255})",
+        "spr.cels[1].image = img",
+        "ok_result({ saved = true })",
+      ].join("\n"),
+    }, ctx);
+    expect(ok.isError).toBeFalsy();
+
+    const bad = await runLuaTool.handler({
+      file: f, save: true,
+      script: [
+        "local img = spr.cels[1].image:clone()",
+        "img:putPixel(3, 3, Color{r=255, g=0, b=0, a=255})",
+        "spr.cels[1].image = img",
+        "ok_result({ stage = 'before-error' })",
+        'error("intentional post-marker failure")',
+      ].join("\n"),
+    }, ctx);
+    expect(bad.isError).toBe(true);
+
+    const disk = parseText(await tools.get("read_pixels")!.handler(
+      { file: f, x: 3, y: 3, width: 1, height: 1 },
+      { backend: backends.process },
+    ));
+    expect(Object.values(disk.palette)).toContain("#123456ff");
+    expect(Object.values(disk.palette)).not.toContain("#ff0000ff");
+  }, 60000);
 });
