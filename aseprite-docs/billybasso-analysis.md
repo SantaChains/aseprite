@@ -14,9 +14,8 @@ billybasso/aseprite 调研笔记
 本地已知克隆位置:
   ref/billybasso-aseprite        完整克隆(全部分支)
   ref/billybasso-bta-export      bta-export 分支浅克隆(depth 40)
-  ref/Aseprite1 与 ref/aseprite2/aseprite3 与工作区根目录
-                              均为 SantaChains/aseprite 拷贝(SantaChains master
-                              与 billybasso master 0 差异, 纯镜像)
+  原 SantaChains/aseprite 镜像现改为 game-fx 仓库; 其原 master
+                              归档于 SantaChains/aseprite-billybasso-mirror
 
 重要事实: master 分支自 2021-02-07 后再未前进, 但 bta-export 分支持续演进,
 最近一次推送 2026-01-16。Billy 的真实工作线是 bta-export, 不是 master。
@@ -225,8 +224,9 @@ fork 与分支
   https://github.com/billybasso/aseprite
   https://github.com/billybasso/aseprite/tree/bta-export
   关键提交: 50d1927 731d91c e663fc3 93b81b7 77546a3 3b7eb6f 51e8573 0e24fc9
-SantaChains 镜像(工作区原内容来源)
-  https://github.com/SantaChains/aseprite  (与 billybasso/master 0 差异)
+原 SantaChains 镜像归档(与 billybasso/master 0 差异)
+  https://github.com/SantaChains/aseprite-billybasso-mirror
+  game-fx 仓库: https://github.com/SantaChains/aseprite
 游戏内格式逆向(最权威公开规格)
   https://github.com/Redcrafter/Animal-Well-editor/blob/main/src/structures/sprite.hpp
   https://github.com/Redcrafter/Animal-Well-editor/blob/main/src/structures/asset.hpp

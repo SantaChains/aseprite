@@ -1,5 +1,9 @@
 # Aseprite
 
+<!-- game-fx: fork overview -->
+本仓库是 `game-fx` 分支维护的 Aseprite 二开仓库，当前上游基线为 `v1.3.18.7`。
+分支路线与工程规范见 [aseprite-docs/README.md](aseprite-docs/README.md) 与 [fork-roadmap.md](aseprite-docs/fork-roadmap.md)，统一 MCP 服务见 [aseprite-mcp-unified/README.md](aseprite-mcp-unified/README.md)。
+
 [![build](https://github.com/aseprite/aseprite/actions/workflows/build.yml/badge.svg)](https://github.com/aseprite/aseprite/actions/workflows/build.yml)
 [![Translation Status](https://hosted.weblate.org/widget/aseprite/aseprite/svg-badge.svg)](https://hosted.weblate.org/engage/aseprite/)
 [![Discourse Community](https://img.shields.io/badge/discourse-community-brightgreen.svg?style=flat)](https://community.aseprite.org/)
