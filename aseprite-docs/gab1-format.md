@@ -1,5 +1,5 @@
 GAB1 v1 实现细则（gamefx-mcp 0.5.0 / 扩展 0.9.1，2026-12-20）
-规格母本：BTA-EXPORT-GUIDE.md §6.3。本文件记录落地时确定的细节，读写两侧以此为准。
+规格母本：research/bta-export-guide.md §6.3。本文件记录落地时确定的细节，读写两侧以此为准。
 
 == 来源分工 ==
 图集矩形/裁剪偏移：官方 ExportSpriteSheet（ui=false, type=packed, trim=true,

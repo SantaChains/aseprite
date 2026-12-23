@@ -1,3 +1,5 @@
+> 存档说明: 阶段章节已由 fork-roadmap.md 取代; 本文 L1-L4 分层细则与 P3/P4 设计细节仍有效。
+
 aseprite 特化定制设计路线
 成文: 2026-12-20
 基底: 官方 aseprite v1.3.18.7 (2026-12-15), 工作分支 game-fx
@@ -13,7 +15,7 @@ aseprite 特化定制设计路线
 同时保持可以低成本吸收官方上游的每次更新。
 
 核心矛盾: 深度定制与跟随上游天然冲突。Billy 的 fork 五年不跟上游
-(见 billybasso-aseprite-analysis.txt 第 5 节), 因为他的改法是"散弹式
+(见 billybasso-analysis.md 第 5 节), 因为他的改法是"散弹式
 修改+标记", 迁移成本随时间滚雪球。我们的解法是分层隔离(第 2 节),
 让每一类改动有明确的归宿和同步成本预算。
 
@@ -24,11 +26,11 @@ aseprite 特化定制设计路线
 工作区根: 官方 v1.3.18.7 浅克隆, game-fx 分支, ref/ 已 git-exclude
 工具链: cmake 4.4.2 + ninja + VS2019 (D: 盘), 编译 v1.3.18 无障碍
 已有资产:
-  aseprite-docs/billybasso-aseprite-analysis.txt   Billy fork 完整解析
-  aseprite-docs/BTA-EXPORT-GUIDE.md                用户先前的引擎侧改造指南
+  aseprite-docs/billybasso-analysis.md   Billy fork 完整解析
+  aseprite-docs/bta-export-guide.md                用户先前的引擎侧改造指南
   aseprite-docs/aseprite2-ui-mods.patch            7 文件 UI 打磨补丁(98 行)
   aseprite-docs/aseprite-modern-theme/             现代主题扩展(@2x 皮肤表)
-  aseprite-docs/list.md                            竞品谱系研究(2026-10)
+  aseprite-docs/competitor-research.md                            竞品谱系研究(2026-10)
   ref/billybasso-bta-export                        Billy 活跃分支(bb/* 8 个
                                                    上游陈旧分支已核实非其工作)
   ref/animal-well-editor                           BTA v3 游戏内格式逆向
@@ -115,7 +117,7 @@ P2 程序生成(2-3 周, 与 P1 并行可)
         dither/Bayer/描边
   - [ ] 与上游 tilemap 层(Manual/Auto/Stack)协同, 不替代
 
-P3 AI 管线(2 周 + 持续; MCP 独立设计见 mcp-design.txt)
+P3 AI 管线(2 周 + 持续; MCP 独立设计见 mcp-design.md)
   - [ ] 内置 WebSocket 桥(L3, 一次): 已验证上游自带 WebSocket{} Lua
         类(websocket_class.cpp, 底层 IXWebSocket 同为我们捆绑库)——
         编辑器侧开箱即有 WS 能力; 协议/HMAC 握手/工具面按 mcp-design

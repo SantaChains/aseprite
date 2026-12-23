@@ -1,0 +1,29 @@
+# aseprite-docs 索引
+
+game-fx 项目文档全集。命名统一 kebab-case `.md`; 治理与路线以 fork-roadmap.md 为唯一权威。
+
+## 路线与治理
+- fork-roadmap.md — 总路线图(定位/基调/纪律/阶段/拒绝清单), 唯一权威
+- upgrade.md — 上游升级手册(rebase 演练验证)
+- AGENTS.md — 在仓库根, 工作区 AI 规则(产品定位/基调指针/C++ 原生化规/缺陷记录规)
+
+## 设计
+- mcp-design.md — gamefx-mcp 架构/协议/工具面/红线(历史设计, 部分已被 unified 实现吸收)
+- reference-window.md — 参考图工作台设计(以人为主, 三模式状态机)
+- gab1-format.md — GAB1 容器格式与实现附录
+- design-roadmap-v1.md — 存档: 阶段章节已被 fork-roadmap 取代, L1-L4 分层与 P3/P4 细节仍有效
+
+## 分析与调研
+- billybasso-analysis.md — billybasso fork 解析/BTA v3 规格/工作流推断
+- competitor-research.md — 像素工具谱系与竞品能力
+- plugins.md — Aseprite 插件与脚本生态取舍指南(注: 文中引用的 PIXEL-ART-TOOLBOX.md 尚未编写)
+
+## 构建与运维
+- build-pipeline.md — 编译管线/已知坑/优化清单
+- bugs.md — MCP 使用缺陷台账(当场记录, 含复现/根因/修复状态)
+- aseprite2-ui-mods.patch — UI 打磨补丁(已应用入库)
+- aseprite-modern-theme/ — Modern Dark 主题扩展源
+- scripts/ — build-headless.bat / build-ui.bat
+
+## 缺失待写
+- PIXEL-ART-TOOLBOX.md — 通用像素工具链调研(plugins.md 引用, 待写)

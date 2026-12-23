@@ -1,6 +1,6 @@
 gamefx-mcp 设计文档(结合四家所长的 Aseprite MCP)
 成文: 2026-12-20
-前置: design-roadmap.txt 的 P3 章节; billybasso-aseprite-analysis.txt
+前置: design-roadmap-v1.md 的 P3 章节; billybasso-aseprite-analysis.txt
 仓库定位: 与 game-fx fork 配套的 MCP 服务器, 也是独立可用的通用 Aseprite MCP
 名字暂定 gamefx-mcp, 仓位置 D:\LocalSend\Files\pro\gamefx-mcp(fork 外独立仓库,
 便于给原版 Aseprite 1.3 用户使用 —— 依赖仅 Lua 扩展时不触碰 EULA 红线)

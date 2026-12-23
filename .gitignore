@@ -23,3 +23,6 @@ aseprite/
 .history/
 try/
 *.zip
+.workbuddy/
+.screenshots/
+*.miora
