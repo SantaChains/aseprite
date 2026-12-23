@@ -26,7 +26,7 @@ billybasso/aseprite 调研笔记
 2 分支清单(9 个, 均含全部上游历史)
 ========================================================================
 
-master                    停在 2021-02-07, 3 个 BTA 提交, 即 SantaChains 镜像内容
+master                    停在 2021-02-07, 3 个 BTA 提交, 即归档镜像 master 内容
 bta-export                活跃工作线, 领先 master 11 个提交(见第 3 节)
 其余 7 个(8-connected / octree / color-fixes / new-export-sprite-sheet /
 debug / fix-2622 / fix-custom-brush / fix-gif)
