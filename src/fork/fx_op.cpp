@@ -1,0 +1,572 @@
+// game-fx: pure procedural operator implementations. See fx_op.h.
+#include "fork/fx_op.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fxd {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 6.28318530717958647692;
+constexpr double kDegToRad = kPi / 180.0;
+
+double clamp01(double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); }
+
+uint8_t toByte(double v)
+{
+  return static_cast<uint8_t>(std::lround(clamp01(v) * 255.0));
+}
+
+int wrapInt(int v, int n)
+{
+  const int r = v % n;
+  return r < 0 ? r + n : r;
+}
+
+int clampInt(int v, int lo, int hi)
+{
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+double hashDir(uint32_t h)
+{
+  return (h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+// 16 unit vectors for gradient noise lattice corners.
+constexpr double kSqrt2 = 0.70710678118654752440;
+const double kGrad[16][2] = {
+  {1.0, 0.0}, {kSqrt2, kSqrt2}, {0.0, 1.0}, {-kSqrt2, kSqrt2},
+  {-1.0, 0.0}, {-kSqrt2, -kSqrt2}, {0.0, -1.0}, {kSqrt2, -kSqrt2},
+  {0.9238795325, 0.3826834324}, {0.3826834324, 0.9238795325},
+  {-0.3826834324, 0.9238795325}, {-0.9238795325, 0.3826834324},
+  {-0.9238795325, -0.3826834324}, {-0.3826834324, -0.9238795325},
+  {0.3826834324, -0.9238795325}, {0.9238795325, -0.3826834324},
+};
+
+double gradDot(uint32_t seed, int gx, int gy, int periodX, int periodY,
+               uint32_t salt, double dx, double dy)
+{
+  const uint32_t h = hashU32(seed, wrapInt(gx, periodX), wrapInt(gy, periodY), salt);
+  const int idx = static_cast<int>(h & 15u);
+  return kGrad[idx][0] * dx + kGrad[idx][1] * dy;
+}
+
+double perlinUnit(double u, double v, int periodX, int periodY, uint32_t seed, uint32_t salt)
+{
+  const double px = u * periodX;
+  const double py = v * periodY;
+  const int x0 = static_cast<int>(std::floor(px));
+  const int y0 = static_cast<int>(std::floor(py));
+  const double fx = px - x0;
+  const double fy = py - y0;
+  const double ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+  const double uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+
+  const double n00 = gradDot(seed, x0, y0, periodX, periodY, salt, fx, fy);
+  const double n10 = gradDot(seed, x0 + 1, y0, periodX, periodY, salt, fx - 1.0, fy);
+  const double n01 = gradDot(seed, x0, y0 + 1, periodX, periodY, salt, fx, fy - 1.0);
+  const double n11 = gradDot(seed, x0 + 1, y0 + 1, periodX, periodY, salt, fx - 1.0, fy - 1.0);
+
+  const double nx0 = n00 + (n10 - n00) * ux;
+  const double nx1 = n01 + (n11 - n01) * ux;
+  return clamp01(0.5 + (nx0 + (nx1 - nx0) * uy) * 0.85);
+}
+
+double luminance(const Color& c)
+{
+  return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255.0;
+}
+
+Color sampleTex(const PixelBuf& buf, int w, int h, double u, double v, bool wrap, bool nearest)
+{
+  auto coord = [&](double c, int n) -> int {
+    return wrap ? wrapInt(c, n) : clampInt(c, 0, n - 1);
+  };
+  const double px = u * w - 0.5;
+  const double py = v * h - 0.5;
+  if (nearest) {
+    const int ix = coord(static_cast<int>(std::floor(px + 0.5)), w);
+    const int iy = coord(static_cast<int>(std::floor(py + 0.5)), h);
+    return buf[iy * w + ix];
+  }
+  const int x0 = static_cast<int>(std::floor(px));
+  const int y0 = static_cast<int>(std::floor(py));
+  const double fx = px - x0;
+  const double fy = py - y0;
+  const Color c00 = buf[coord(y0, h) * w + coord(x0, w)];
+  const Color c10 = buf[coord(y0, h) * w + coord(x0 + 1, w)];
+  const Color c01 = buf[coord(y0 + 1, h) * w + coord(x0, w)];
+  const Color c11 = buf[coord(y0 + 1, h) * w + coord(x0 + 1, w)];
+  Color out;
+  out.r = toByte((c00.r * (1 - fx) * (1 - fy) + c10.r * fx * (1 - fy) +
+                  c01.r * (1 - fx) * fy + c11.r * fx * fy) / 255.0);
+  out.g = toByte((c00.g * (1 - fx) * (1 - fy) + c10.g * fx * (1 - fy) +
+                  c01.g * (1 - fx) * fy + c11.g * fx * fy) / 255.0);
+  out.b = toByte((c00.b * (1 - fx) * (1 - fy) + c10.b * fx * (1 - fy) +
+                  c01.b * (1 - fx) * fy + c11.b * fx * fy) / 255.0);
+  out.a = toByte((c00.a * (1 - fx) * (1 - fy) + c10.a * fx * (1 - fy) +
+                  c01.a * (1 - fx) * fy + c11.a * fx * fy) / 255.0);
+  return out;
+}
+
+void rgbToHsv(double r, double g, double b, double& h, double& s, double& v)
+{
+  const double mx = std::max({r, g, b});
+  const double mn = std::min({r, g, b});
+  const double d = mx - mn;
+  v = mx;
+  s = mx > 1e-12 ? d / mx : 0.0;
+  h = 0.0;
+  if (d < 1e-12) return;
+  if (mx == r) h = (g - b) / d;
+  else if (mx == g) h = 2.0 + (b - r) / d;
+  else h = 4.0 + (r - g) / d;
+  h /= 6.0;
+  if (h < 0.0) h += 1.0;
+}
+
+Color hsvToRgb(double h, double s, double v, uint8_t a)
+{
+  h = h - std::floor(h);
+  const double c = v * s;
+  const double x = c * (1.0 - std::abs(std::fmod(h * 6.0, 2.0) - 1.0));
+  const double m = v - c;
+  double r = 0, g = 0, b = 0;
+  const int seg = static_cast<int>(h * 6.0) % 6;
+  switch (seg) {
+    case 0: r = c; g = x; break;
+    case 1: r = x; g = c; break;
+    case 2: g = c; b = x; break;
+    case 3: g = x; b = c; break;
+    case 4: r = x; b = c; break;
+    default: r = c; b = x; break;
+  }
+  return Color{toByte(r + m), toByte(g + m), toByte(b + m), a};
+}
+
+double srgbToLinear(double c)
+{
+  return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+double linearToSrgb(double c)
+{
+  c = std::max(0.0, c);
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+void rgbToOkLab(double r, double g, double b, double& L, double& A, double& B)
+{
+  r = srgbToLinear(r);
+  g = srgbToLinear(g);
+  b = srgbToLinear(b);
+  const double l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+  const double m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+  const double s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+  const double l_ = std::cbrt(l);
+  const double m_ = std::cbrt(m);
+  const double s_ = std::cbrt(s);
+  L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+  A = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+  B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+}
+
+Color okLabToRgb(double L, double A, double B, uint8_t a)
+{
+  const double l_ = L + 0.3963377774 * A + 0.2158037573 * B;
+  const double m_ = L - 0.1055613458 * A - 0.0638541728 * B;
+  const double s_ = L - 0.0894841775 * A - 1.2914855480 * B;
+  const double l = l_ * l_ * l_;
+  const double m = m_ * m_ * m_;
+  const double s = s_ * s_ * s_;
+  const double r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const double g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const double b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  return Color{toByte(linearToSrgb(r)), toByte(linearToSrgb(g)), toByte(linearToSrgb(b)), a};
+}
+
+double bayerThreshold(int size, int x, int y, bool invert)
+{
+  static constexpr int b2[4] = {0, 2, 3, 1};
+  static constexpr int b4[16] = {
+     0,  8,  2, 10,
+    12,  4, 14,  6,
+     3, 11,  1,  9,
+    15,  7, 13,  5,
+  };
+  static constexpr int b8[64] = {
+     0, 32,  8, 40,  2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44,  4, 36, 14, 46,  6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+     3, 35, 11, 43,  1, 33,  9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47,  7, 39, 13, 45,  5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+  };
+  const int n = size == 2 ? 2 : (size == 8 ? 8 : 4);
+  const int* m = n == 2 ? b2 : (n == 8 ? b8 : b4);
+  const double v = (m[(y % n) * n + (x % n)] + 0.5) / (n * n);
+  return invert ? 1.0 - v : v;
+}
+
+double quantChannel(double n, int levels, double thr, double contrast)
+{
+  levels = std::max(2, levels);
+  const double span = levels - 1.0;
+  const double pos = clamp01(n) * span;
+  const int lo = static_cast<int>(std::floor(pos));
+  const double frac = pos - lo;
+  if (frac < 1e-9 || 1.0 - frac < 1e-9) return std::round(pos) / span;
+  const double threshold = 0.5 + (thr - 0.5) * (1.0 - clamp01(contrast));
+  const int out = frac >= threshold ? lo + 1 : lo;
+  return clampInt(out, 0, static_cast<int>(levels - 1)) / span;
+}
+
+Color quantizePixel(const Color& c, const QuantizeParams& p, double thr)
+{
+  const uint8_t a = p.alphaStep >= 2
+    ? toByte(quantChannel(c.a / 255.0, p.alphaStep, thr, p.contrast))
+    : c.a;
+  const int lr = p.levelsR > 0 ? p.levelsR : p.levels;
+  const int lg = p.levelsG > 0 ? p.levelsG : p.levels;
+  const int lb = p.levelsB > 0 ? p.levelsB : p.levels;
+
+  if (p.space == ColorSpace::Rgb) {
+    return Color{
+      toByte(quantChannel(c.r / 255.0, lr, thr, p.contrast)),
+      toByte(quantChannel(c.g / 255.0, lg, thr, p.contrast)),
+      toByte(quantChannel(c.b / 255.0, lb, thr, p.contrast)),
+      a,
+    };
+  }
+  if (p.space == ColorSpace::Hsv) {
+    double h, s, v;
+    rgbToHsv(c.r / 255.0, c.g / 255.0, c.b / 255.0, h, s, v);
+    h = quantChannel(h, lr, thr, p.contrast);
+    s = quantChannel(s, lg, thr, p.contrast);
+    v = quantChannel(v, lb, thr, p.contrast);
+    return hsvToRgb(h, s, v, a);
+  }
+  if (p.space == ColorSpace::Yiq) {
+    const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+    const double y = 0.299 * r + 0.587 * g + 0.114 * b;
+    const double i = 0.596 * r - 0.274 * g - 0.322 * b;
+    const double q = 0.211 * r - 0.523 * g + 0.312 * b;
+    const double yq = quantChannel(y, lr, thr, p.contrast);
+    const double iq = quantChannel((i + 0.595) / 1.19, lg, thr, p.contrast) * 1.19 - 0.595;
+    const double qq = quantChannel((q + 0.523) / 1.046, lb, thr, p.contrast) * 1.046 - 0.523;
+    return Color{
+      toByte(yq + 0.956 * iq + 0.619 * qq),
+      toByte(yq - 0.272 * iq - 0.647 * qq),
+      toByte(yq - 1.106 * iq + 1.703 * qq),
+      a,
+    };
+  }
+  double L, A, B;
+  rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0, L, A, B);
+  L = quantChannel(L, lr, thr, p.contrast);
+  const int abLevels = lg > 0 ? lg : std::max(2, (lr + 1) / 2);
+  A = quantChannel((A + 0.3) / 0.6, abLevels, thr, p.contrast) * 0.6 - 0.3;
+  B = quantChannel((B + 0.3) / 0.6, p.levelsB > 0 ? lb : abLevels, thr, p.contrast) * 0.6 - 0.3;
+  return okLabToRgb(L, A, B, a);
+}
+
+void drawSegment(PixelBuf& buf, int w, int h, double ax, double ay, double bx, double by,
+                 double thickness, const Color& col)
+{
+  const double r = std::max(0.5, thickness * 0.5);
+  const double r2 = r * r;
+  const double dx = bx - ax, dy = by - ay;
+  const double len2 = dx * dx + dy * dy;
+  const int xmin = std::max(0, static_cast<int>(std::floor(std::min(ax, bx) - r - 1)));
+  const int xmax = std::min(w - 1, static_cast<int>(std::ceil(std::max(ax, bx) + r + 1)));
+  const int ymin = std::max(0, static_cast<int>(std::floor(std::min(ay, by) - r - 1)));
+  const int ymax = std::min(h - 1, static_cast<int>(std::ceil(std::max(ay, by) + r + 1)));
+
+  for (int y = ymin; y <= ymax; ++y) {
+    for (int x = xmin; x <= xmax; ++x) {
+      const double px = x + 0.5, py = y + 0.5;
+      double t = len2 > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0;
+      t = std::max(0.0, std::min(1.0, t));
+      const double cx = ax + t * dx - px;
+      const double cy = ay + t * dy - py;
+      if (cx * cx + cy * cy <= r2)
+        buf[y * w + x] = col;
+    }
+  }
+}
+
+} // namespace
+
+bool operator==(const Color& a, const Color& b)
+{
+  return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+bool operator!=(const Color& a, const Color& b) { return !(a == b); }
+
+uint32_t hashU32(uint32_t seed, int32_t a, int32_t b, uint32_t salt)
+{
+  uint32_t h = seed ^ 0x9e3779b9u;
+  h = (h ^ static_cast<uint32_t>(a)) * 0x85ebca6bu;
+  h ^= h >> 13;
+  h = (h ^ (static_cast<uint32_t>(b) * 0xc2b2ae35u + salt)) * 0x27d4eb2fu;
+  h ^= h >> 15;
+  h *= 0x165667b1u;
+  h ^= h >> 16;
+  return h;
+}
+
+double hash01(uint32_t seed, int32_t a, int32_t b, uint32_t salt)
+{
+  return hashDir(hashU32(seed, a, b, salt));
+}
+
+PixelBuf noiseRgba(const NoiseParams& p)
+{
+  const int w = std::max(1, p.width);
+  const int h = std::max(1, p.height);
+  const int px0 = std::max(1, p.periodX);
+  const int py0 = std::max(1, p.periodY);
+  const int octaves = std::max(1, std::min(12, p.octaves));
+  const double gain = std::max(0.0, std::min(1.0, p.gain));
+
+  PixelBuf out(w * h);
+  for (int y = 0; y < h; ++y) {
+    const double v = static_cast<double>(y) / h;
+    for (int x = 0; x < w; ++x) {
+      const double u = static_cast<double>(x) / w;
+      double value = 0.0;
+      double norm = 1.0;
+      double amp = 1.0;
+      for (int o = 0; o < octaves; ++o) {
+        const int shift = std::min(o, 12);
+        const double n = perlinUnit(u, v, px0 << shift, py0 << shift, p.seed, 0x100u * o);
+        if (o == 0)
+          value = n;
+        else if (p.blend == NoiseBlend::Add) {
+          value += n * amp;
+          norm += amp;
+        }
+        else if (p.blend == NoiseBlend::Max)
+          value = std::max(value, n);
+        else if (p.blend == NoiseBlend::Min)
+          value = std::min(value, n);
+        else
+          value *= n;
+        amp *= gain;
+      }
+      if (p.blend == NoiseBlend::Add)
+        value /= norm;
+
+      const double inSpan = std::max(1e-9, p.levelInMax - p.levelInMin);
+      value = p.levelOutMin + (p.levelOutMax - p.levelOutMin) *
+              clamp01((value - p.levelInMin) / inSpan);
+      value = clamp01(value);
+
+      Color c{
+        static_cast<uint8_t>(p.colorA.r + (p.colorB.r - p.colorA.r) * value + 0.5),
+        static_cast<uint8_t>(p.colorA.g + (p.colorB.g - p.colorA.g) * value + 0.5),
+        static_cast<uint8_t>(p.colorA.b + (p.colorB.b - p.colorA.b) * value + 0.5),
+        static_cast<uint8_t>(p.colorA.a + (p.colorB.a - p.colorA.a) * value + 0.5),
+      };
+      out[y * w + x] = c;
+    }
+  }
+  return out;
+}
+
+PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
+                      const PixelBuf& map, int mapW, int mapH,
+                      const DisplaceParams& p)
+{
+  PixelBuf out(std::max(0, srcW) * std::max(0, srcH));
+  if (srcW <= 0 || srcH <= 0 || mapW <= 0 || mapH <= 0)
+    return out;
+
+  const double angleOff = p.angleOffsetDeg * kDegToRad;
+  const double ca = std::cos(angleOff), sa = std::sin(angleOff);
+  const double cx = p.centerX * srcW;
+  const double cy = p.centerY * srcH;
+
+  for (int y = 0; y < srcH; ++y) {
+    for (int x = 0; x < srcW; ++x) {
+      const double u = (x + 0.5) / srcW;
+      const double v = (y + 0.5) / srcH;
+      const Color m = sampleTex(map, mapW, mapH, u, v, p.wrap, p.nearest);
+
+      double sx = 0.0, sy = 0.0;
+      double dx = 0.0, dy = 0.0;
+
+      switch (p.mode) {
+        case DisplaceMode::Linear: {
+          const double s = luminance(m) - p.mid;
+          dx = s * p.strengthX;
+          dy = s * p.strengthY;
+          break;
+        }
+        case DisplaceMode::Vector:
+          dx = (m.r / 255.0 - p.mid) * p.strengthX;
+          dy = (m.g / 255.0 - p.mid) * p.strengthY;
+          break;
+        case DisplaceMode::Angle: {
+          const double ang = (m.r / 255.0) * kTwoPi + angleOff;
+          const double mag = (m.g / 255.0 - p.mid) * p.strengthX;
+          dx = mag * std::cos(ang);
+          dy = mag * std::sin(ang);
+          break;
+        }
+        case DisplaceMode::Gradient: {
+          const double du = 1.0 / mapW, dv = 1.0 / mapH;
+          const double l = luminance(sampleTex(map, mapW, mapH, u - du, v, p.wrap, p.nearest));
+          const double r = luminance(sampleTex(map, mapW, mapH, u + du, v, p.wrap, p.nearest));
+          const double up = luminance(sampleTex(map, mapW, mapH, u, v - dv, p.wrap, p.nearest));
+          const double dn = luminance(sampleTex(map, mapW, mapH, u, v + dv, p.wrap, p.nearest));
+          const double gx = r - l, gy = dn - up;
+          dx = (gx * ca - gy * sa) * p.strengthX * mapW * 0.25;
+          dy = (gx * sa + gy * ca) * p.strengthY * mapH * 0.25;
+          break;
+        }
+        case DisplaceMode::Radial: {
+          const double ang = (luminance(m) - p.mid) * p.strengthX;
+          const double c = std::cos(ang), s = std::sin(ang);
+          const double rx = x - cx, ry = y - cy;
+          const double nx = cx + rx * c - ry * s;
+          const double ny = cy + rx * s + ry * c;
+          sx = nx - 0.5;
+          sy = ny - 0.5;
+          if (p.nearest) {
+            const int ix = p.wrap ? wrapInt(static_cast<int>(std::floor(sx + 0.5)), srcW)
+                                  : clampInt(static_cast<int>(std::floor(sx + 0.5)), 0, srcW - 1);
+            const int iy = p.wrap ? wrapInt(static_cast<int>(std::floor(sy + 0.5)), srcH)
+                                  : clampInt(static_cast<int>(std::floor(sy + 0.5)), 0, srcH - 1);
+            out[y * srcW + x] = src[iy * srcW + ix];
+            continue;
+          }
+          out[y * srcW + x] = sampleTex(src, srcW, srcH, (sx + 0.5) / srcW, (sy + 0.5) / srcH,
+                                        p.wrap, false);
+          continue;
+        }
+        case DisplaceMode::Zoom: {
+          const double scale = (luminance(m) - p.mid) * p.strengthX * 0.05;
+          sx = cx + (x + 0.5 - cx) * (1.0 + scale) - 0.5;
+          sy = cy + (y + 0.5 - cy) * (1.0 + scale) - 0.5;
+          if (p.nearest) {
+            const int ix = p.wrap ? wrapInt(static_cast<int>(std::floor(sx + 0.5)), srcW)
+                                  : clampInt(static_cast<int>(std::floor(sx + 0.5)), 0, srcW - 1);
+            const int iy = p.wrap ? wrapInt(static_cast<int>(std::floor(sy + 0.5)), srcH)
+                                  : clampInt(static_cast<int>(std::floor(sy + 0.5)), 0, srcH - 1);
+            out[y * srcW + x] = src[iy * srcW + ix];
+            continue;
+          }
+          out[y * srcW + x] = sampleTex(src, srcW, srcH, (sx + 0.5) / srcW, (sy + 0.5) / srcH,
+                                        p.wrap, false);
+          continue;
+        }
+      }
+
+      const double fx = x + dx, fy = y + dy;
+      if (p.nearest) {
+        const int ix = static_cast<int>(std::floor(fx + 0.5));
+        const int iy = static_cast<int>(std::floor(fy + 0.5));
+        const int tx = p.wrap ? wrapInt(ix, srcW) : clampInt(ix, 0, srcW - 1);
+        const int ty = p.wrap ? wrapInt(iy, srcH) : clampInt(iy, 0, srcH - 1);
+        out[y * srcW + x] = src[ty * srcW + tx];
+      }
+      else {
+        out[y * srcW + x] = sampleTex(src, srcW, srcH, (fx + 0.5) / srcW, (fy + 0.5) / srcH,
+                                      p.wrap, false);
+      }
+    }
+  }
+  return out;
+}
+
+PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p)
+{
+  const int n = std::min(static_cast<int>(src.size()), std::max(0, w) * std::max(0, h));
+  PixelBuf out(src.begin(), src.begin() + n);
+  const int bayer = p.bayerSize == 2 ? 2 : (p.bayerSize == 8 ? 8 : 4);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      if (y * w + x >= n) break;
+      out[y * w + x] = quantizePixel(src[y * w + x], p,
+                                     bayerThreshold(bayer, x, y, p.invert));
+    }
+  }
+  return out;
+}
+
+double evalSine(double base, double amplitude, int cycles, double phase,
+                int frame, int totalFrames)
+{
+  const double t = totalFrames > 0 ? static_cast<double>(frame) / totalFrames : 0.0;
+  return base + amplitude * std::sin(kTwoPi * (phase + t * cycles));
+}
+
+double evalPeriodicWiggle(double base, double amplitude, int cycles, uint32_t seed,
+                          int frame, int totalFrames)
+{
+  const double t = totalFrames > 0 ? static_cast<double>(frame) / totalFrames : 0.0;
+  const int h0 = std::max(1, cycles);
+  const double p0 = hash01(seed, 0, 0, 11u);
+  const double p1 = hash01(seed, 0, 0, 29u);
+  const double p2 = hash01(seed, 0, 0, 47u);
+  const double s0 = std::sin(kTwoPi * (h0 * t + p0));
+  const double s1 = std::sin(kTwoPi * ((h0 + 1) * t + p1));
+  const double s2 = std::sin(kTwoPi * ((h0 + 2) * t + p2));
+  return base + amplitude * (s0 + 0.6 * s1 + 0.3 * s2) / 1.9;
+}
+
+PixelBuf cableFrameRgba(const CableParams& p, int frame, int totalFrames)
+{
+  const int w = std::max(1, p.width);
+  const int h = std::max(1, p.height);
+  PixelBuf out(w * h, Color{0, 0, 0, 0});
+  const int cables = std::max(1, p.cables);
+  const int segs = std::max(2, std::min(1024, p.segments));
+  const double gravRad = p.gravityAngleDeg * kDegToRad;
+  const double gx = std::cos(gravRad), gy = std::sin(gravRad);
+  const double chx = p.x1 - p.x0, chy = p.y1 - p.y0;
+  const double chordLen = std::sqrt(chx * chx + chy * chy);
+  const double lx = chordLen > 1e-9 ? -chy / chordLen : 0.0;
+  const double ly = chordLen > 1e-9 ? chx / chordLen : 1.0;
+  const double phaseUnit = totalFrames > 0 ? static_cast<double>(frame) / totalFrames : 0.0;
+  const double thStart = std::max(0.5, p.thickness);
+  const double thEnd = p.thicknessEnd >= 0.0 ? std::max(0.5, p.thicknessEnd) : thStart;
+
+  std::vector<double> vx(segs + 1), vy(segs + 1), vt(segs + 1);
+  for (int c = 0; c < cables; ++c) {
+    const double jitter0 = (hash01(p.seed, c, 0, 101u) - 0.5) * p.spread;
+    const double jitter1 = (hash01(p.seed, c, 1, 103u) - 0.5) * p.spread;
+    const double ax0 = p.x0 + lx * jitter0, ay0 = p.y0 + ly * jitter0;
+    const double ax1 = p.x1 + lx * jitter1, ay1 = p.y1 + ly * jitter1;
+    const double ph = p.phase + hash01(p.seed, c, 2, 107u);
+
+    for (int j = 0; j <= segs; ++j) {
+      const double t = static_cast<double>(j) / segs;
+      const double env = p.anchorMode == AnchorMode::Both ? std::sin(kPi * t) : t;
+      const double sagPx = p.sag * env;
+      const double swingPx = p.swing * env * std::sin(kTwoPi * (p.cycles * phaseUnit + ph));
+      vx[j] = ax0 + (ax1 - ax0) * t + gx * sagPx + lx * swingPx;
+      vy[j] = ay0 + (ay1 - ay0) * t + gy * sagPx + ly * swingPx;
+      vt[j] = thStart + (thEnd - thStart) * t;
+    }
+
+    if (p.outline && p.outlineColor.a > 0) {
+      for (int j = 0; j < segs; ++j)
+        drawSegment(out, w, h, vx[j], vy[j], vx[j + 1], vy[j + 1],
+                    std::max(vt[j], vt[j + 1]) + 2.0, p.outlineColor);
+    }
+    for (int j = 0; j < segs; ++j) {
+      drawSegment(out, w, h, vx[j], vy[j], vx[j + 1], vy[j + 1],
+                  0.5 * (vt[j] + vt[j + 1]), p.color);
+    }
+  }
+  return out;
+}
+
+} // namespace fxd

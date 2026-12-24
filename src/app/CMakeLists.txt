@@ -142,7 +142,12 @@ endif()
 
 # game-fx: fork extension modules live in src/fork/ (fxd:: namespace)
 target_sources(app-lib PRIVATE
-  ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp)
+  ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp
+  ${CMAKE_SOURCE_DIR}/src/fork/fx_op.cpp)
+if(ENABLE_SCRIPTING)
+  target_sources(app-lib PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/fork/fx_lua.cpp)
+endif()
 
 # game-fx: unit tests for fork modules, gated like the upstream find_tests
 if(ENABLE_TESTS)
@@ -150,6 +155,11 @@ if(ENABLE_TESTS)
     ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp)
   target_link_libraries(fxd-tests laf-base)
   add_test(NAME fxd-tests COMMAND fxd-tests)
+
+  add_executable(fx-op-tests ${CMAKE_SOURCE_DIR}/src/fork/fx_op_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/fork/fx_op.cpp)
+  target_include_directories(fx-op-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  add_test(NAME fx-op-tests COMMAND fx-op-tests)
 endif()
 
 # File formats

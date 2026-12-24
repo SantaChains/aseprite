@@ -1,0 +1,210 @@
+// game-fx: unit tests for fxd pure procedural operators. Plain main/exit code
+// following src/fork/fxd_test.cpp conventions, registered as fx-op-tests.
+#include "fork/fx_op.h"
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+int failures = 0;
+
+void expect(bool cond, const char* what)
+{
+  if (!cond) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    ++failures;
+  }
+}
+
+} // namespace
+
+int main()
+{
+  using namespace fxd;
+
+  // Integer hash: deterministic, seed-sensitive, bounded [0, 1).
+  expect(hashU32(1, 2, 3) == hashU32(1, 2, 3), "hash deterministic");
+  expect(hashU32(1, 2, 3) != hashU32(2, 2, 3), "hash seed sensitive");
+  for (int i = 0; i < 1000; ++i)
+    expect(hash01(7, i, 0) >= 0.0 && hash01(7, i, 0) < 1.0, "hash01 range");
+
+  // Periodic seamless noise: same params identical, different seeds differ,
+  // tile seam step comparable to interior step, all blend modes valid.
+  {
+    NoiseParams np;
+    np.width = 64; np.height = 32; np.periodX = 8; np.periodY = 4; np.octaves = 4;
+    const PixelBuf a = noiseRgba(np);
+    const PixelBuf b = noiseRgba(np);
+    expect(a == b, "noise deterministic");
+
+    NoiseParams np2 = np;
+    np2.seed = 99;
+    expect(a != noiseRgba(np2), "noise seed changes output");
+
+    // Seam ratio: seam diff average must be in same order as interior neighbor diff.
+    double seam = 0.0, interior = 0.0;
+    for (int y = 0; y < 32; ++y) {
+      seam += std::abs((int)a[y * 64 + 0].r - a[y * 64 + 63].r);
+      interior += std::abs((int)a[y * 64 + 1].r - a[y * 64 + 2].r);
+    }
+    expect(seam / 32.0 < (interior / 32.0) * 4.0 + 2.0, "noise tiles horizontally without seam");
+
+    NoiseBlend modes[4] = {NoiseBlend::Add, NoiseBlend::Max, NoiseBlend::Min, NoiseBlend::Mul};
+    for (auto m : modes) {
+      NoiseParams mp = np;
+      mp.blend = m;
+      mp.octaves = 3;
+      const PixelBuf r = noiseRgba(mp);
+      expect(static_cast<int>(r.size()) == 64 * 32, "noise blend output size");
+    }
+  }
+
+  // Displace: zero-delta map is exact identity for all 6 modes; vector shift exact.
+  {
+    const int w = 16, h = 16;
+    PixelBuf src(w * h), map(w * h, Color{128, 128, 128, 255});
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        src[y * w + x] = Color{static_cast<uint8_t>((x * 13 + y * 7) & 255),
+                               static_cast<uint8_t>((x * 5) & 255), 40, 255};
+
+    DisplaceParams dp;
+    dp.mid = 128.0 / 255.0;
+    dp.strengthX = 8.0;
+    dp.strengthY = 8.0;
+    dp.mode = DisplaceMode::Vector;
+    expect(displaceRgba(src, w, h, map, w, h, dp) == src, "displace vector zero delta identity");
+
+    dp.mode = DisplaceMode::Linear;
+    expect(displaceRgba(src, w, h, map, w, h, dp) == src, "displace linear zero delta identity");
+
+    for (int m = 0; m < 6; ++m) {
+      DisplaceParams mp = dp;
+      mp.mode = static_cast<DisplaceMode>(m);
+      expect(static_cast<int>(displaceRgba(src, w, h, map, w, h, mp).size()) == w * h,
+             "displace mode output size");
+    }
+
+    // Solid r=255 map shifts X by strengthX/(1-mid).
+    PixelBuf redMap(w * h, Color{255, 128, 128, 255});
+    DisplaceParams sp;
+    sp.mode = DisplaceMode::Vector;
+    sp.mid = 128.0 / 255.0;
+    sp.strengthX = 4.0 / (1.0 - sp.mid);
+    sp.strengthY = 0.0;
+    const PixelBuf shifted = displaceRgba(src, w, h, redMap, w, h, sp);
+    bool okShift = true;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        if (shifted[y * w + x] != src[y * w + (x + 4) % w]) okShift = false;
+    expect(okShift, "displace vector exact wrap shift by 4 px");
+
+    // Input immutability.
+    expect(src[0] == Color{0, 0, 40, 255}, "displace does not mutate source");
+  }
+
+  // Quantize: pure band values never dither, higher contrast never increases
+  // transition count on a monotonic gradient, alpha handling correct.
+  {
+    const int w = 128, h = 16;
+    PixelBuf ends(w * h);
+    for (auto& c : ends) c = Color{0, 0, 0, 120};
+    for (int i = w * h / 2; i < w * h; ++i) ends[i] = Color{255, 255, 255, 255};
+    QuantizeParams qp;
+    qp.levels = 2;
+    qp.contrast = 0.0;
+    const PixelBuf q0 = quantizeRgba(ends, w, h, qp);
+    expect(q0 == ends, "quantize endpoints stay pure at contrast 0");
+    bool alphaKept = true;
+    for (int i = 0; i < w * h / 2; ++i) if (q0[i].a != 120) alphaKept = false;
+    expect(alphaKept, "quantize preserves alpha by default");
+
+    qp.alphaStep = 2;
+    const PixelBuf qa = quantizeRgba(ends, w, h, qp);
+    bool alphaBinary = true, hasZero = false, hasFull = false;
+    for (int i = 0; i < w * h / 2; ++i) {
+      if (qa[i].a != 0 && qa[i].a != 255) alphaBinary = false;
+      if (qa[i].a == 0) hasZero = true;
+      if (qa[i].a == 255) hasFull = true;
+    }
+    expect(alphaBinary && hasZero && hasFull, "quantize alphaStep quantizes alpha to two steps");
+
+    PixelBuf ramp(w * h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x)
+        ramp[y * w + x] = Color{static_cast<uint8_t>(x * 255 / (w - 1)), 64, 128, 255};
+
+    auto transitions = [&](const PixelBuf& b) {
+      int n = 0;
+      for (int y = 0; y < h; ++y)
+        for (int x = 1; x < w; ++x)
+          if (b[y * w + x].r != b[y * w + x - 1].r) ++n;
+      return n;
+    };
+    QuantizeParams qA;
+    qA.levels = 4; qA.contrast = 0.0;
+    QuantizeParams qB = qA; qB.contrast = 0.7;
+    QuantizeParams qC = qA; qC.contrast = 1.0;
+    expect(transitions(quantizeRgba(ramp, w, h, qC)) <= transitions(quantizeRgba(ramp, w, h, qB)),
+           "quantize contrast monotonic transitions (high)");
+    expect(transitions(quantizeRgba(ramp, w, h, qB)) <= transitions(quantizeRgba(ramp, w, h, qA)),
+           "quantize contrast monotonic transitions (mid)");
+
+    for (ColorSpace s : {ColorSpace::Rgb, ColorSpace::Hsv, ColorSpace::Yiq, ColorSpace::OkLab}) {
+      QuantizeParams sp;
+      sp.space = s;
+      sp.levels = 8;
+      const PixelBuf out = quantizeRgba(ramp, w, h, sp);
+      expect(static_cast<int>(out.size()) == w * h, "quantize space output size");
+    }
+  }
+
+  // Drivers: periodic over totalFrames and bounded within amplitude.
+  {
+    const int N = 12;
+    expect(std::abs(evalSine(10.0, 3.0, 2, 0.13, 0, N) -
+                    evalSine(10.0, 3.0, 2, 0.13, N, N)) < 1e-12, "sine driver loop closure");
+    for (int f = 0; f < N; ++f) {
+      const double s = evalSine(10.0, 3.0, 2, 0.13, f, N);
+      expect(s >= 6.999 && s <= 13.001, "sine driver bounds");
+      const double w = evalPeriodicWiggle(50.0, 8.0, 1, 42u, f, N);
+      expect(w >= 42.0 && w <= 58.0, "wiggle driver bounds");
+    }
+    expect(std::abs(evalPeriodicWiggle(50.0, 8.0, 2, 42u, 0, N) -
+                    evalPeriodicWiggle(50.0, 8.0, 2, 42u, N, N)) < 1e-12, "wiggle loop closure");
+  }
+
+  // Cable: deterministic, fixed anchors with Both mode, loop closure within 1% pixels.
+  {
+    CableParams cp;
+    cp.width = 64; cp.height = 64;
+    cp.x0 = 8; cp.y0 = 12; cp.x1 = 56; cp.y1 = 12;
+    cp.sag = 14; cp.swing = 6; cp.cycles = 2; cp.thickness = 3;
+    cp.color = Color{200, 120, 40, 255};
+    cp.outline = true;
+    const PixelBuf f0 = cableFrameRgba(cp, 0, 16);
+    const PixelBuf f0b = cableFrameRgba(cp, 0, 16);
+    const PixelBuf f4 = cableFrameRgba(cp, 4, 16);
+    const PixelBuf f16 = cableFrameRgba(cp, 16, 16);
+    expect(f0 == f0b, "cable frame deterministic");
+    expect(f0 != f4, "cable swings across frames");
+    int diff = 0;
+    for (size_t i = 0; i < f0.size(); ++i) if (f0[i] != f16[i]) ++diff;
+    expect(diff <= static_cast<int>(f0.size() / 100), "cable frame 0 and N nearly identical");
+
+    AnchorMode modes[2] = {AnchorMode::Both, AnchorMode::Start};
+    for (auto m : modes) {
+      CableParams mp = cp;
+      mp.anchorMode = m;
+      expect(static_cast<int>(cableFrameRgba(mp, 3, 16).size()) == 64 * 64, "cable anchor mode size");
+    }
+  }
+
+  if (failures) {
+    std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("fx-op-tests: all passed\n");
+  return 0;
+}

@@ -1,0 +1,131 @@
+// game-fx: pure procedural operators for the fork. Independent of Aseprite
+// document types so unit tests run without GUI or document setup. Algorithms
+// follow procedural generator concepts studied from Pixel Composer (MIT,
+// copyright Tanasart), reimplemented here with deterministic integer hashing
+// and pixel-art oriented sampling.
+#ifndef FXD_FX_OP_H_INCLUDED
+#define FXD_FX_OP_H_INCLUDED
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fxd {
+
+struct Color {
+  uint8_t r = 0;
+  uint8_t g = 0;
+  uint8_t b = 0;
+  uint8_t a = 255;
+};
+
+bool operator==(const Color& a, const Color& b);
+bool operator!=(const Color& a, const Color& b);
+
+using PixelBuf = std::vector<Color>;
+
+// Deterministic integer hash, stable across compilers and platforms.
+uint32_t hashU32(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);
+double hash01(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);
+
+enum class NoiseBlend { Add, Max, Min, Mul };
+
+struct NoiseParams {
+  int width = 64;
+  int height = 64;
+  int periodX = 8;
+  int periodY = 8;
+  uint32_t seed = 1;
+  int octaves = 1;
+  double gain = 0.5;
+  NoiseBlend blend = NoiseBlend::Add;
+  double levelInMin = 0.0;
+  double levelInMax = 1.0;
+  double levelOutMin = 0.0;
+  double levelOutMax = 1.0;
+  Color colorA{0, 0, 0, 255};
+  Color colorB{255, 255, 255, 255};
+};
+
+// Seamless periodic gradient fbm mapped onto a canvas of width x height. Every
+// octave doubles the integer lattice period so the result tiles exactly.
+PixelBuf noiseRgba(const NoiseParams& p);
+
+enum class DisplaceMode { Linear = 0, Vector = 1, Angle = 2, Gradient = 3, Radial = 4, Zoom = 5 };
+
+struct DisplaceParams {
+  DisplaceMode mode = DisplaceMode::Linear;
+  double strengthX = 16.0; // pixels, meaning depends on mode
+  double strengthY = 16.0; // pixels, used by Linear/Angle
+  double mid = 0.5;
+  double angleOffsetDeg = 0.0;
+  double centerX = 0.5;
+  double centerY = 0.5;
+  bool wrap = true;
+  bool nearest = true;
+};
+
+// Six displacement modes. Returns a new buffer, src and map are read-only.
+PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
+                      const PixelBuf& map, int mapW, int mapH,
+                      const DisplaceParams& p);
+
+enum class ColorSpace { Rgb, Hsv, Yiq, OkLab };
+
+struct QuantizeParams {
+  ColorSpace space = ColorSpace::Rgb;
+  int levels = 16;       // default levels for all channels
+  int levelsR = 0;       // >0 overrides first channel (L in OKLab, Y in YIQ)
+  int levelsG = 0;       // >0 overrides second channel
+  int levelsB = 0;       // >0 overrides third channel
+  int alphaStep = 0;     // 0 keeps alpha, >=2 quantizes alpha to N steps
+  int bayerSize = 4;     // 2, 4 or 8
+  double contrast = 0.0; // 0 = full Bayer, 1 = no dither
+  bool invert = false;
+};
+
+// Ordered Bayer quantization with transition-width control: threshold window
+// narrows as contrast rises so exact band values stay pure. Exact OKLab uses
+// standard sRGB linearization and Ottosson matrices.
+PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p);
+
+// Parameter drivers. frame is 0-based, totalFrames >= 1. Both drivers are
+// strictly periodic with period totalFrames.
+double evalSine(double base, double amplitude, int cycles, double phase,
+                int frame, int totalFrames);
+double evalPeriodicWiggle(double base, double amplitude, int cycles, uint32_t seed,
+                          int frame, int totalFrames);
+
+enum class AnchorMode { Both, Start };
+
+struct CableParams {
+  int width = 64;
+  int height = 64;
+  double x0 = 8.0;
+  double y0 = 16.0;
+  double x1 = 56.0;
+  double y1 = 16.0;
+  int cables = 1;
+  uint32_t seed = 1;
+  double spread = 0.0;       // perpendicular endpoint spread in pixels
+  double sag = 16.0;         // sag in pixels along gravity direction
+  double gravityAngleDeg = 90.0; // screen coords, 90 = down
+  AnchorMode anchorMode = AnchorMode::Both;
+  double swing = 0.0;        // lateral swing amplitude in pixels
+  int cycles = 1;            // integer cycles per totalFrames
+  double phase = 0.0;        // base phase in turns [0, 1)
+  int segments = 32;
+  double thickness = 2.0;
+  double thicknessEnd = -1.0; // <0 uses thickness
+  Color color{255, 255, 255, 255};
+  bool outline = false;
+  Color outlineColor{0, 0, 0, 255};
+};
+
+// Stateless analytic cable generator: identical for any independent frame,
+// seamless over totalFrames. Renders onto a fresh transparent canvas.
+PixelBuf cableFrameRgba(const CableParams& p, int frame, int totalFrames);
+
+} // namespace fxd
+
+#endif
