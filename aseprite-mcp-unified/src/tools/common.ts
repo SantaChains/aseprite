@@ -11,7 +11,10 @@ export function spritePath(file: string): string {
 export function luaOpen(absPath: string): string {
   return `local spr = nil
 for _, s in ipairs(app.sprites) do
-  if s.filename == "${luaPath(absPath)}" then spr = s break end
+  -- Normalize backslashes: s.filename on Windows uses backslashes while
+  -- luaPath produces forward slashes. Comparing raw strings missed open
+  -- sprites and re-opened stale copies from disk on every call.
+  if (s.filename or ""):gsub("\\\\", "/") == "${luaPath(absPath)}" then spr = s break end
 end
 if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end
 -- Ops like ChangePixelFormat target the active sprite; the reused copy may not

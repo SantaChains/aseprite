@@ -23,6 +23,7 @@ import { paletteTools } from "./tools/palette.js";
 import { qualityTools } from "./tools/quality.js";
 import { animTools } from "./tools/anim.js";
 import { fxTools } from "./tools/fx.js";
+import { genTools } from "./tools/gen.js";
 import { sliceTools } from "./tools/slices.js";
 import { exportTools } from "./tools/export.js";
 import { viewTools } from "./tools/view.js";
@@ -47,7 +48,8 @@ export function allTools(): ToolDef[] {
     ...paletteTools,
     ...inDomain("quality", qualityTools),
     ...animTools,
-    ...inDomain("fx", fxTools),
+    ...inDomain("fx", fxTools), // game-fx procedural operators
+    ...inDomain("fx", genTools),
     ...inDomain("slices", sliceTools),
     ...exportTools, // bta/godot/ldtk carry domain "advanced_export" from export.ts
     ...inDomain("transform", transformTools),

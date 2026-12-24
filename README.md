@@ -61,6 +61,10 @@ and contributors.
 Check the [AUTHORS](AUTHORS.md) file for details about the active team
 of developers working on Aseprite.
 
+The game-fx procedural operators (`src/fork/fx_op.cpp`) draw design inspiration
+from Pixel Composer (Tanasart) by studying its generator parameter models and
+procedural pixel techniques. All C++ implementations are independent rewrites.
+
 ## License
 
 This program is distributed under three different licenses:

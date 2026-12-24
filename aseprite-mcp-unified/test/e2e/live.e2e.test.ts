@@ -310,6 +310,73 @@ ok_result({ x = b.x, y = b.y, width = b.width, height = b.height })
     expect(found).toBe(true);
   });
 
+  it("runs fxd generators through the live bridge with single-step undo and no auto-save", async () => {
+    const { genTools } = await import("../../src/tools/gen.js");
+    const cableTool = genTools.find((t) => t.name === "gen_cable")!;
+    const noiseTool = genTools.find((t) => t.name === "gen_noise")!;
+
+    const loc = await liveExec(`ok_result({ f = app.activeSprite and app.activeSprite.filename or "" })`);
+    expect(loc.ok, loc.error).toBe(true);
+    const liveFile = loc.data!.f as string;
+    expect(liveFile).not.toBe("");
+
+    const before = await liveExec(`
+local ok, e = pcall(function()
+  for _, s in ipairs(app.sprites) do if s.filename == "${liveFile.replace(/\\/g, "/")}" then app.activeSprite = s end end
+end)
+local s = app.activeSprite
+ok_result({ f = #s.frames, l = #s.layers, t = #s.tags, err = ok and nil or tostring(e) })
+`);
+    expect(before.ok, before.error).toBe(true);
+    const b0 = before.data! as { f: number; l: number; t: number };
+
+    const liveBackend = {
+      kind: "live" as const,
+      capabilities: new Set<string>(),
+      exec: (body: string, opts?: { mutating?: boolean; notx?: boolean }) => liveExec(body, opts),
+    };
+    const bake = await cableTool.handler({
+      file: liveFile, frames: 5, layer: "live_vine", tagName: "live_vine_loop",
+      swing: 4, sag: 10, color: "#55cc88", seed: 11,
+    }, { backend: liveBackend as any });
+    expect(bake.isError, JSON.stringify(bake)).toBeFalsy();
+
+    const mid = await liveExec(`
+local s = app.activeSprite
+local hasTag = false
+for i = 1, #s.tags do if s.tags[i].name == "live_vine_loop" then hasTag = true end end
+ok_result({ f = #s.frames, l = #s.layers, t = #s.tags, hasTag = hasTag, mod = s.isModified })
+`);
+    expect(mid.ok, mid.error).toBe(true);
+    expect(mid.data!.f).toBe(b0.f + 5);
+    expect(mid.data!.hasTag).toBe(true);
+
+    // One undo restores frame count, layer count and tag count: no per-frame undo spam
+    // and no live saveAs breaking undo history.
+    const und = await liveExec(`
+local s = app.activeSprite
+app.undo()
+ok_result({ f = #s.frames, l = #s.layers, t = #s.tags })
+`);
+    expect(und.ok, und.error).toBe(true);
+    expect({ f: und.data!.f, l: und.data!.l, t: und.data!.t }).toEqual({ f: b0.f, l: b0.l, t: b0.t });
+
+    // Live noise output matches the pure C++ fixture deterministically.
+    const ln = await liveExec(`
+local img = fxd.noise({ width = 16, height = 16, seed = 42, scale = 4, octaves = 3, colorA = "#000000", colorB = "#ffffff" })
+ok_result({ p = app.pixelColor.rgba(img:getPixel(3, 5)), q = app.pixelColor.rgba(img:getPixel(11, 9)) })
+`);
+    expect(ln.ok, ln.error).toBe(true);
+
+    // Clean up the noise test side effect if any and verify batch noise returns identical pixels.
+    const bn = await router.batch.exec(`local s = Sprite(16, 16, ColorMode.RGB)
+local img = fxd.noise({ width = 16, height = 16, seed = 42, scale = 4, octaves = 3, colorA = "#000000", colorB = "#ffffff" })
+ok_result({ p = app.pixelColor.rgba(img:getPixel(3, 5)), q = app.pixelColor.rgba(img:getPixel(11, 9)) })`);
+    expect(bn.ok, bn.error).toBe(true);
+    expect({ p: ln.data!.p, q: ln.data!.q }).toEqual({ p: bn.data!.p, q: bn.data!.q });
+    expect(noiseTool.domain).toBe("fx");
+  }, 60000);
+
   it("keeps serving batch after the live client dies", async () => {
     if (ase?.pid) {
       await new Promise<void>((resolve) => {

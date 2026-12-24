@@ -343,7 +343,186 @@ end
 _G.ease = ease
 `;
 
-export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS + EASE;
+// Single-source procedural generator orchestration backed by the fork's C++
+// fxd module. All output Images are computed BEFORE any document mutation so
+// invalid parameters leave the sprite untouched, and all writes happen inside
+// one app.transaction via cel.image setter / newCel for a single undo step.
+export const FXD_HELPERS = `
+local function fxd_copy_tbl(src)
+  local t = {}
+  for k, v in pairs(src or {}) do t[k] = v end
+  return t
+end
+
+local function fxd_make_noise(p, w, h)
+  local t = fxd_copy_tbl(p)
+  t.width, t.height = w, h
+  return fxd.noise(t)
+end
+
+local function fxd_gen_filter(spr, opts)
+  if type(opts) ~= "table" then error("fxd_gen_filter: opts table required") end
+  local op = opts.op
+  if op ~= "noise" and op ~= "quantize" and op ~= "displace" then
+    error("fxd_gen_filter: op must be noise, quantize, or displace")
+  end
+  local w, h = spr.width, spr.height
+  local frames = {}
+  if opts.allFrames then
+    for i = 1, #spr.frames do frames[#frames + 1] = i end
+  else
+    local f = opts.frame or 1
+    if f < 1 or f > #spr.frames then error("Frame out of range: " .. tostring(f)) end
+    frames[1] = f
+  end
+
+  local newLayer = opts.newLayer
+  local targetLayer = nil
+  if newLayer and newLayer ~= "" then
+    if find_layer(spr, newLayer) then error("Layer already exists: " .. newLayer) end
+  else
+    targetLayer = resolve_layer(spr, opts.layer)
+    if targetLayer.isGroup then error("Target layer is a group: " .. targetLayer.name) end
+  end
+
+  local p = fxd_copy_tbl(opts.params)
+  local mapImg = nil
+  if op == "displace" then
+    if p.map and type(p.map) == "table" then
+      mapImg = fxd_make_noise(p.map, w, h)
+    end
+  end
+
+  local function canvas_image_of(cel, label)
+    if cel.image.colorMode ~= ColorMode.RGB then
+      error("fxd_gen_filter: " .. label .. " requires RGB cel image")
+    end
+    local src = cel.image
+    if cel.position.x == 0 and cel.position.y == 0 and src.width == w and src.height == h then
+      return src
+    end
+    local dst = Image(w, h, ColorMode.RGB)
+    dst:clear()
+    dst:drawImage(src, cel.position)
+    return dst
+  end
+
+  -- Precompute every output image before touching the document. Cel-local
+  -- images with offsets are placed on a fresh full-canvas RGB image first so
+  -- offsets are preserved without mutating existing cels before transaction.
+  local outImages = {}
+  for i, f in ipairs(frames) do
+    if op == "noise" then
+      outImages[i] = fxd_make_noise(p, w, h)
+    else
+      local cel = targetLayer:cel(f)
+      if not cel then error("No cel at layer/frame " .. tostring(f) .. " and op=" .. op) end
+      local srcImg = canvas_image_of(cel, op)
+      if op == "quantize" then
+        outImages[i] = fxd.quantize(srcImg, p)
+      else
+        local m = mapImg or srcImg
+        if mapImg == nil and p.mapLayer and p.mapLayer ~= "" then
+          local ml = find_layer(spr, p.mapLayer)
+          if not ml or ml.isGroup then error("Map layer not found: " .. p.mapLayer) end
+          local mc = ml:cel(f) or ml:cel(1)
+          if not mc then error("Map layer has no cel") end
+          m = canvas_image_of(mc, "mapLayer")
+        end
+        outImages[i] = fxd.displace(srcImg, m, p)
+      end
+    end
+  end
+
+  app.transaction(opts.label or ("fxd " .. op), function()
+    if newLayer and newLayer ~= "" then
+      targetLayer = spr:newLayer()
+      targetLayer.name = newLayer
+    end
+    for i, f in ipairs(frames) do
+      local cel = normalize_cel(spr, targetLayer, f, true)
+      cel.image = outImages[i]
+    end
+  end)
+  app.activeLayer = targetLayer
+  local out = { op = op, changed = #frames, layer = targetLayer.name }
+  return out
+end
+
+local function fxd_gen_bake_cable(spr, opts)
+  if type(opts) ~= "table" then error("fxd_gen_bake_cable: opts table required") end
+  local n = opts.frames or 8
+  if type(n) ~= "number" or n < 1 or n > 360 or n % 1 ~= 0 then
+    error("fxd_gen_bake_cable: frames must be an integer in 1..360")
+  end
+  local from = opts.from or (#spr.frames + 1)
+  if from < 1 or from > #spr.frames + 1 then
+    error("fxd_gen_bake_cable: from must be in 1.." .. tostring(#spr.frames + 1))
+  end
+  local direction = opts.direction or "forward"
+  local validDir = { forward = true, reverse = true, pingpong = true, pingpong_reverse = true }
+  if not validDir[direction] then error("Invalid direction: " .. tostring(direction)) end
+
+  local layerName = opts.layer or "fx-cable"
+  local existing = find_layer(spr, layerName)
+  if existing and not opts.overwrite then
+    error("Layer already exists: " .. layerName)
+  end
+  if existing and existing.isGroup then error("Target layer is a group: " .. layerName) end
+
+  local tagEnabled = opts.tag ~= false
+  local tagName = opts.tagName or (type(opts.tag) == "string" and opts.tag or layerName)
+  if tagEnabled and (type(tagName) ~= "string" or #tagName == 0) then
+    error("Tag name must be a non-empty string")
+  end
+
+  local cOpts = fxd_copy_tbl(opts.params)
+  cOpts.width, cOpts.height = spr.width, spr.height
+
+  -- Precompute all frames first: any parameter error aborts before mutation.
+  local images = {}
+  for i = 1, n do
+    images[i] = fxd.cable(cOpts, i - 1, n)
+  end
+
+  local tagObj = nil
+  app.transaction(opts.label or "fxd cable bake", function()
+    while #spr.frames < from + n - 1 do
+      spr:newEmptyFrame()
+    end
+    local layer = existing
+    if not layer then
+      layer = spr:newLayer()
+      layer.name = layerName
+    end
+    for i = 1, n do
+      spr:newCel(layer, from + i - 1, images[i], Point(0, 0))
+    end
+    if tagEnabled then
+      tagObj = new_tag(spr, from, from + n - 1, tagName, direction)
+      if opts.repeats then tagObj.repeats = opts.repeats end
+    end
+    _G.__fxd_baked_layer = layer
+  end)
+  local layer = _G.__fxd_baked_layer
+  _G.__fxd_baked_layer = nil
+  app.activeLayer = layer
+  app.activeFrame = spr.frames[from]
+  return {
+    layer = layer.name,
+    tag = tagEnabled and tagName or nil,
+    from = from,
+    to = from + n - 1,
+    frames = n,
+    spriteFrames = #spr.frames,
+  }
+end
+
+_G.fxd_gen_filter = fxd_gen_filter
+_G.fxd_gen_bake_cable = fxd_gen_bake_cable
+`;
+
+export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + COLOR_HELPERS + RENDER_HELPERS + EASE + FXD_HELPERS;
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.

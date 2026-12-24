@@ -142,6 +142,7 @@ live e2e 会启动 **GUI 构建** 的 Aseprite（`build-ui/bin/aseprite.exe` 或
 - **[Igara Studio](https://www.aseprite.org/)** 的 Aseprite 及其 Lua Scripting API——所有能力的根基。
 - **Lj Miranda** 的 [Draw Me a Swordsman](https://ljvmiranda921.github.io/notebook/2025/07/20/draw-me-a-swordsman/) 基准，启发了面向 LLM 的像素画工具面设计。
 - **[Lospec](https://lospec.com/palette-list)** 社区调色板生态。
+- **Pixel Composer（Tanasart）**：gen_noise、gen_quantize、gen_displace 与参数周期化驱动器的设计参考了其周期噪声、边界感知 Bayer 量化与置换算子的参数化思路，C++ 实现为 fork 内独立重写，详见根目录 `src/fork/fx_op.cpp`。
 - 付费 [aseprite-mcp-pro](https://y1uda.itch.io/aseprite-mcp-pro) 展示了 Godot 同步等特性方向（本项目独立实现，未使用其代码）。
 
 若本项目复用了上述仓库的代码片段，均遵循其 MIT 许可并在此署名。如有遗漏或署名不当，欢迎提 issue 修正。
