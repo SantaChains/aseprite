@@ -237,4 +237,72 @@ ok_result({ leftEmpty = pc.rgbaA(l:cel(1).image:getPixel(2, 4)) == 0, moved = is
 `));
     expect({ leftEmpty: check.leftEmpty, moved: check.moved }, JSON.stringify(check)).toEqual({ leftEmpty: true, moved: true });
   }, 60000);
+
+  it("C++ Lua bridge rejects out-of-range, NaN and malformed color parameters with clean errors", async () => {
+    const r = await backends.worker.exec(`
+local img = fxd.noise({ width = 8, height = 8 })
+local cases = {
+  function() return fxd.noise({ periodX = 100000 }) end,
+  function() return fxd.noise({ octaves = 99 }) end,
+  function() return fxd.noise({ seed = 4294967296 }) end,
+  function() return fxd.noise({ gain = 0 / 0 }) end,
+  function() return fxd.noise({ gain = 1 / 0 }) end,
+  function() return fxd.noise({ colorA = { red = 300 } }) end,
+  function() return fxd.noise({ colorA = { red = -1 } }) end,
+  function() return fxd.noise({ colorA = true }) end,
+  function() return fxd.quantize(img, { alphaStep = 1 }) end,
+  function() return fxd.quantize(img, { levelsG = 1 }) end,
+  function() return fxd.quantize(img, { contrast = 2 }) end,
+  function() return fxd.displace(img, img, { strength = 1e9 }) end,
+  function() return fxd.displace(img, img, { strength = 0 / 0 }) end,
+  function() return fxd.cable({ cables = 10000 }, 0, 1) end,
+  function() return fxd.cable({ segments = 0 }, 0, 1) end,
+  function() return fxd.cable({ thickness = 0 }, 0, 1) end,
+  function() return fxd.driver("sine", {}, 0, 2 ^ 40) end,
+}
+local allFailed = true
+local messages = {}
+for i, fn in ipairs(cases) do
+  local ok, err = pcall(fn)
+  if ok then allFailed = false end
+  messages[#messages + 1] = tostring(err)
+end
+local maxSeed = fxd.noise({ width = 4, height = 4, seed = 4294967295 })
+local a = fxd.driver("sine", { base = 1, amplitude = 2 }, 0, 4)
+local b = fxd.driver("sine", { base = 1, amplitude = 2 }, 4, 4)
+ok_result({ allFailed = allFailed, count = #cases, seedOk = maxSeed ~= nil,
+  driverClose = math.abs(a - b) < 1e-12, sampleErr = messages[1], nonStringErr = messages[8] })
+`);
+    expect(r.ok, r.error).toBe(true);
+    expect(r.data!.allFailed).toBe(true);
+    expect(r.data!.count).toBe(17);
+    expect(r.data!.seedOk).toBe(true);
+    expect(r.data!.driverClose).toBe(true);
+    expect(String(r.data!.sampleErr)).toContain("periodX");
+    expect(String(r.data!.nonStringErr)).toContain("color must be");
+  }, 60000);
+
+  it("overwrite bake replaces cels and tags without duplicates, fraction from fails cleanly, no globals leak", async () => {
+    const file = join(dir, "overwrite.aseprite");
+    await tools.get("create_sprite")!.handler({ file, width: 20, height: 20 }, { backend: backends.worker });
+
+    const r = await lua("worker", file, `
+fxd_gen_bake_cable(spr, { frames = 4, from = 1, layer = "ow", tagName = "ow_tag", params = { swing = 2 } })
+local r2 = fxd_gen_bake_cable(spr, { frames = 6, from = 1, layer = "ow", overwrite = true, tagName = "ow_tag", params = { swing = 3 } })
+local tags = 0
+for _, t in ipairs(spr.tags) do if t.name == "ow_tag" then tags = tags + 1 end end
+local noGlobal = rawget(_G, "__fxd_baked_layer") == nil
+local okFrac = pcall(function() fxd_gen_bake_cable(spr, { frames = 2, from = 1.5 }) end)
+local okMapBool = pcall(function()
+  fxd_gen_filter(spr, { op = "displace", layer = "ow", frame = 1, params = { map = true } })
+end)
+ok_result({ from = r2.from, to = r2.to, tags = tags, layers = #spr.layers, noGlobal = noGlobal,
+  okFrac = okFrac, okMapBool = okMapBool, tagsAfterFail = #spr.tags, framesAfterFail = #spr.frames })
+`);
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
+    expect(parseText(r)).toMatchObject({
+      from: 1, to: 6, tags: 1, layers: 2, noGlobal: true,
+      okFrac: false, okMapBool: false, tagsAfterFail: 1, framesAfterFail: 6,
+    });
+  }, 60000);
 });

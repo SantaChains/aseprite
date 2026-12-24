@@ -372,7 +372,9 @@ local function fxd_gen_filter(spr, opts)
     for i = 1, #spr.frames do frames[#frames + 1] = i end
   else
     local f = opts.frame or 1
-    if f < 1 or f > #spr.frames then error("Frame out of range: " .. tostring(f)) end
+    if type(f) ~= "number" or f % 1 ~= 0 or f < 1 or f > #spr.frames then
+      error("Frame out of range: " .. tostring(f))
+    end
     frames[1] = f
   end
 
@@ -387,9 +389,14 @@ local function fxd_gen_filter(spr, opts)
 
   local p = fxd_copy_tbl(opts.params)
   local mapImg = nil
+  local mapLayerObj = nil
   if op == "displace" then
-    if p.map and type(p.map) == "table" then
+    if p.map ~= nil then
+      if type(p.map) ~= "table" then error("fxd_gen_filter: params.map must be a noise options table") end
       mapImg = fxd_make_noise(p.map, w, h)
+    elseif p.mapLayer and p.mapLayer ~= "" then
+      mapLayerObj = find_layer(spr, p.mapLayer)
+      if not mapLayerObj or mapLayerObj.isGroup then error("Map layer not found: " .. tostring(p.mapLayer)) end
     end
   end
 
@@ -422,10 +429,8 @@ local function fxd_gen_filter(spr, opts)
         outImages[i] = fxd.quantize(srcImg, p)
       else
         local m = mapImg or srcImg
-        if mapImg == nil and p.mapLayer and p.mapLayer ~= "" then
-          local ml = find_layer(spr, p.mapLayer)
-          if not ml or ml.isGroup then error("Map layer not found: " .. p.mapLayer) end
-          local mc = ml:cel(f) or ml:cel(1)
+        if mapLayerObj then
+          local mc = mapLayerObj:cel(f) or mapLayerObj:cel(1)
           if not mc then error("Map layer has no cel") end
           m = canvas_image_of(mc, "mapLayer")
         end
@@ -456,8 +461,8 @@ local function fxd_gen_bake_cable(spr, opts)
     error("fxd_gen_bake_cable: frames must be an integer in 1..360")
   end
   local from = opts.from or (#spr.frames + 1)
-  if from < 1 or from > #spr.frames + 1 then
-    error("fxd_gen_bake_cable: from must be in 1.." .. tostring(#spr.frames + 1))
+  if type(from) ~= "number" or from % 1 ~= 0 or from < 1 or from > #spr.frames + 1 then
+    error("fxd_gen_bake_cable: from must be an integer in 1.." .. tostring(#spr.frames + 1))
   end
   local direction = opts.direction or "forward"
   local validDir = { forward = true, reverse = true, pingpong = true, pingpong_reverse = true }
@@ -485,27 +490,34 @@ local function fxd_gen_bake_cable(spr, opts)
     images[i] = fxd.cable(cOpts, i - 1, n)
   end
 
-  local tagObj = nil
+  local bakedLayer = existing
   app.transaction(opts.label or "fxd cable bake", function()
     while #spr.frames < from + n - 1 do
       spr:newEmptyFrame()
     end
-    local layer = existing
+    local layer = bakedLayer
     if not layer then
       layer = spr:newLayer()
       layer.name = layerName
+      bakedLayer = layer
     end
     for i = 1, n do
       spr:newCel(layer, from + i - 1, images[i], Point(0, 0))
     end
+    if opts.overwrite then
+      local overlapping = {}
+      for _, t in ipairs(spr.tags) do
+        local tf, tt = t.fromFrame.frameNumber, t.toFrame.frameNumber
+        if tf <= from + n - 1 and tt >= from then overlapping[#overlapping + 1] = t end
+      end
+      for _, t in ipairs(overlapping) do spr:deleteTag(t) end
+    end
     if tagEnabled then
-      tagObj = new_tag(spr, from, from + n - 1, tagName, direction)
+      local tagObj = new_tag(spr, from, from + n - 1, tagName, direction)
       if opts.repeats then tagObj.repeats = opts.repeats end
     end
-    _G.__fxd_baked_layer = layer
   end)
-  local layer = _G.__fxd_baked_layer
-  _G.__fxd_baked_layer = nil
+  local layer = bakedLayer
   app.activeLayer = layer
   app.activeFrame = spr.frames[from]
   return {

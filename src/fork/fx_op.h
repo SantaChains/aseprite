@@ -53,10 +53,15 @@ PixelBuf noiseRgba(const NoiseParams& p);
 
 enum class DisplaceMode { Linear = 0, Vector = 1, Angle = 2, Gradient = 3, Radial = 4, Zoom = 5 };
 
+// Sample-offset convention: output pixel (x, y) reads source coordinate
+// (fx, fy) around x+dx. Gradient mode uses central luminance difference
+// (gx, gy) over +-1 texel scaled by size*0.25, so a full-range 0..1 linear ramp
+// displaces by 0.5*strength along the ramp axis. Zero-delta maps are exact
+// identity in every mode for both nearest and bilinear sampling.
 struct DisplaceParams {
   DisplaceMode mode = DisplaceMode::Linear;
   double strengthX = 16.0; // pixels, meaning depends on mode
-  double strengthY = 16.0; // pixels, used by Linear/Angle
+  double strengthY = 16.0; // pixels, used by Linear/Angle/Gradient
   double mid = 0.5;
   double angleOffsetDeg = 0.0;
   double centerX = 0.5;

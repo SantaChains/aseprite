@@ -11,6 +11,8 @@
 #include "doc/image.h"
 #include "doc/primitives.h"
 
+#include <cmath>
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -21,7 +23,31 @@ namespace {
 int optInt(lua_State* L, int t, const char* key, int def)
 {
   lua_getfield(L, t, key);
-  int v = lua_isnil(L, -1) ? def : static_cast<int>(luaL_checkinteger(L, -1));
+  int v = def;
+  if (!lua_isnil(L, -1)) {
+    const lua_Integer iv = luaL_checkinteger(L, -1);
+    if (iv < INT_MIN || iv > INT_MAX) {
+      lua_pop(L, 1);
+      luaL_error(L, "fxd: %s integer out of range", key);
+    }
+    v = static_cast<int>(iv);
+  }
+  lua_pop(L, 1);
+  return v;
+}
+
+uint32_t optSeed(lua_State* L, int t, const char* key, uint32_t def)
+{
+  lua_getfield(L, t, key);
+  uint32_t v = def;
+  if (!lua_isnil(L, -1)) {
+    const lua_Integer iv = luaL_checkinteger(L, -1);
+    if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u) {
+      lua_pop(L, 1);
+      luaL_error(L, "fxd: %s must be in 0..4294967295", key);
+    }
+    v = static_cast<uint32_t>(iv);
+  }
   lua_pop(L, 1);
   return v;
 }
@@ -31,8 +57,12 @@ double optNum(lua_State* L, int t, const char* key, double def)
   lua_getfield(L, t, key);
   double v = lua_isnil(L, -1) ? def : luaL_checknumber(L, -1);
   lua_pop(L, 1);
+  if (!std::isfinite(v))
+    luaL_error(L, "fxd: %s must be a finite number", key);
   return v;
 }
+
+bool inRange(int v, int lo, int hi) { return v >= lo && v <= hi; }
 
 bool optBool(lua_State* L, int t, const char* key, bool def)
 {
@@ -86,15 +116,27 @@ fxd::Color optColor(lua_State* L, int t, const char* key, fxd::Color def)
     c.a = s.size() == 8 ? hexByte(s.c_str(), 6) : 255;
   }
   else if (!lua_isnil(L, -1)) {
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 1);
+      luaL_argerror(L, t, "color must be a hex string or a {r,g,b,a} table");
+    }
     auto ch = [&](const char* shortK, const char* longK, uint8_t dv) -> uint8_t {
       lua_getfield(L, -1, shortK);
       if (lua_isnil(L, -1)) {
         lua_pop(L, 1);
         lua_getfield(L, -1, longK);
       }
-      const uint8_t v = lua_isnil(L, -1) ? dv : static_cast<uint8_t>(luaL_checkinteger(L, -1));
+      lua_Integer v = dv;
+      if (!lua_isnil(L, -1)) {
+        v = luaL_checkinteger(L, -1);
+        if (v < 0 || v > 255) {
+          lua_pop(L, 1);
+          lua_pop(L, 1);
+          luaL_error(L, "fxd: color channel %s must be an integer in 0..255", shortK);
+        }
+      }
       lua_pop(L, 1);
-      return v;
+      return static_cast<uint8_t>(v);
     };
     c.r = ch("r", "red", c.r);
     c.g = ch("g", "green", c.g);
@@ -148,7 +190,7 @@ int Fx_noise(lua_State* L)
   p.height = optInt(L, 1, "height", p.width);
   p.periodX = optInt(L, 1, "periodX", optInt(L, 1, "scale", 8));
   p.periodY = optInt(L, 1, "periodY", optInt(L, 1, "scale", 8));
-  p.seed = static_cast<uint32_t>(optInt(L, 1, "seed", 1));
+  p.seed = optSeed(L, 1, "seed", 1);
   p.octaves = optInt(L, 1, "octaves", 1);
   p.gain = optNum(L, 1, "gain", 0.5);
   p.levelInMin = optNum(L, 1, "levelInMin", 0.0);
@@ -167,6 +209,10 @@ int Fx_noise(lua_State* L)
 
   if (p.width < 1 || p.width > 8192 || p.height < 1 || p.height > 8192)
     return luaL_error(L, "fxd.noise: width and height must be in 1..8192");
+  if (!inRange(p.periodX, 1, 4096) || !inRange(p.periodY, 1, 4096))
+    return luaL_error(L, "fxd.noise: periodX and periodY must be in 1..4096");
+  if (!inRange(p.octaves, 1, 12))
+    return luaL_error(L, "fxd.noise: octaves must be in 1..12");
 
   const fxd::PixelBuf out = fxd::noiseRgba(p);
   pushRgbaImage(L, out, p.width, p.height);
@@ -204,6 +250,9 @@ int Fx_displace(lua_State* L)
     p.nearest = optBool(L, optIdx, "nearest", true);
   }
 
+  if (std::abs(p.strengthX) > 1e6 || std::abs(p.strengthY) > 1e6)
+    return luaL_error(L, "fxd.displace: strengthX and strengthY must be in -1000000..1000000");
+
   int sw, sh, mw, mh;
   const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
   const fxd::PixelBuf map = readRgbImage(L, mapImg, mw, mh);
@@ -238,6 +287,14 @@ int Fx_quantize(lua_State* L)
   }
   if (p.levels < 2 || p.levels > 256)
     return luaL_error(L, "fxd.quantize: levels must be in 2..256");
+  if (!inRange(p.levelsR, 0, 256) || p.levelsR == 1 ||
+      !inRange(p.levelsG, 0, 256) || p.levelsG == 1 ||
+      !inRange(p.levelsB, 0, 256) || p.levelsB == 1)
+    return luaL_error(L, "fxd.quantize: levelsR/G/B must be 0 or in 2..256");
+  if (!inRange(p.alphaStep, 0, 256) || p.alphaStep == 1)
+    return luaL_error(L, "fxd.quantize: alphaStep must be 0 or in 2..256");
+  if (p.contrast < 0.0 || p.contrast > 1.0)
+    return luaL_error(L, "fxd.quantize: contrast must be in 0..1");
   if (p.bayerSize != 2 && p.bayerSize != 4 && p.bayerSize != 8)
     return luaL_error(L, "fxd.quantize: bayerSize must be 2, 4, or 8");
 
@@ -253,15 +310,17 @@ int Fx_driver(lua_State* L)
   const std::string type = luaL_checkstring(L, 1);
   const bool hasOpts = lua_istable(L, 2);
   if (!hasOpts && !lua_isnil(L, 2)) luaL_error(L, "fxd.driver opts must be a table");
-  const int frame = static_cast<int>(luaL_checkinteger(L, 3));
-  const int total = static_cast<int>(luaL_checkinteger(L, 4));
-  if (total < 1) return luaL_error(L, "fxd.driver: totalFrames must be >= 1");
+  lua_Integer fi = luaL_checkinteger(L, 3), ti = luaL_checkinteger(L, 4);
+  if (fi < INT_MIN || fi > INT_MAX || ti < 1 || ti > INT_MAX)
+    return luaL_error(L, "fxd.driver: frame and totalFrames must be integers in int32 range with totalFrames >= 1");
+  const int frame = static_cast<int>(fi);
+  const int total = static_cast<int>(ti);
 
   const double base = hasOpts ? optNum(L, 2, "base", 0.0) : 0.0;
   const double amp = hasOpts ? optNum(L, 2, "amplitude", 1.0) : 1.0;
   const int cycles = hasOpts ? optInt(L, 2, "cycles", 1) : 1;
   const double phase = hasOpts ? optNum(L, 2, "phase", 0.0) : 0.0;
-  const uint32_t seed = static_cast<uint32_t>(hasOpts ? optInt(L, 2, "seed", 1) : 1);
+  const uint32_t seed = hasOpts ? optSeed(L, 2, "seed", 1) : 1;
 
   double v = 0.0;
   if (type == "sine")
@@ -278,9 +337,11 @@ int Fx_driver(lua_State* L)
 int Fx_cable(lua_State* L)
 {
   requireTable(L, 1, "cable");
-  const int frame = static_cast<int>(luaL_checkinteger(L, 2));
-  const int total = static_cast<int>(luaL_checkinteger(L, 3));
-  if (total < 1) return luaL_error(L, "fxd.cable: totalFrames must be >= 1");
+  const lua_Integer fi = luaL_checkinteger(L, 2), ti = luaL_checkinteger(L, 3);
+  if (fi < INT_MIN || fi > INT_MAX || ti < 1 || ti > INT_MAX)
+    return luaL_error(L, "fxd.cable: frame and totalFrames must be integers in int32 range with totalFrames >= 1");
+  const int frame = static_cast<int>(fi);
+  const int total = static_cast<int>(ti);
 
   fxd::CableParams p;
   p.width = optInt(L, 1, "width", 64);
@@ -292,7 +353,9 @@ int Fx_cable(lua_State* L)
   p.x1 = optNum(L, 1, "x1", p.width * 0.85);
   p.y1 = optNum(L, 1, "y1", p.y0);
   p.cables = optInt(L, 1, "cables", 1);
-  p.seed = static_cast<uint32_t>(optInt(L, 1, "seed", 1));
+  if (!inRange(p.cables, 1, 64))
+    return luaL_error(L, "fxd.cable: cables must be in 1..64");
+  p.seed = optSeed(L, 1, "seed", 1);
   p.spread = optNum(L, 1, "spread", 0.0);
   p.sag = optNum(L, 1, "sag", p.width * 0.2);
   p.gravityAngleDeg = optNum(L, 1, "gravityAngle", 90.0);
@@ -304,8 +367,13 @@ int Fx_cable(lua_State* L)
   p.cycles = optInt(L, 1, "cycles", 1);
   p.phase = optNum(L, 1, "phase", 0.0);
   p.segments = optInt(L, 1, "segments", 32);
+  if (!inRange(p.segments, 2, 1024))
+    return luaL_error(L, "fxd.cable: segments must be in 2..1024");
   p.thickness = optNum(L, 1, "thickness", 2.0);
   p.thicknessEnd = optNum(L, 1, "thicknessEnd", -1.0);
+  if (p.thickness < 0.25 || p.thickness > 256.0 ||
+      (p.thicknessEnd >= 0.0 && (p.thicknessEnd < 0.25 || p.thicknessEnd > 256.0)))
+    return luaL_error(L, "fxd.cable: thickness and thicknessEnd must be in 0.25..256 (thicknessEnd < 0 uses thickness)");
   p.color = optColor(L, 1, "color", fxd::Color{255, 255, 255, 255});
   p.outlineColor = optColor(L, 1, "outlineColor", fxd::Color{0, 0, 0, 255});
   p.outline = optBool(L, 1, "outline", false);

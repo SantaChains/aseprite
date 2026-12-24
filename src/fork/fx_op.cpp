@@ -268,9 +268,8 @@ Color quantizePixel(const Color& c, const QuantizeParams& p, double thr)
   double L, A, B;
   rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0, L, A, B);
   L = quantChannel(L, lr, thr, p.contrast);
-  const int abLevels = lg > 0 ? lg : std::max(2, (lr + 1) / 2);
-  A = quantChannel((A + 0.3) / 0.6, abLevels, thr, p.contrast) * 0.6 - 0.3;
-  B = quantChannel((B + 0.3) / 0.6, p.levelsB > 0 ? lb : abLevels, thr, p.contrast) * 0.6 - 0.3;
+  A = quantChannel((A + 0.3) / 0.6, lg, thr, p.contrast) * 0.6 - 0.3;
+  B = quantChannel((B + 0.3) / 0.6, lb, thr, p.contrast) * 0.6 - 0.3;
   return okLabToRgb(L, A, B, a);
 }
 
@@ -333,6 +332,11 @@ PixelBuf noiseRgba(const NoiseParams& p)
   const int py0 = std::max(1, p.periodY);
   const int octaves = std::max(1, std::min(12, p.octaves));
   const double gain = std::max(0.0, std::min(1.0, p.gain));
+  int perX[12], perY[12];
+  for (int o = 0; o < octaves; ++o) {
+    perX[o] = static_cast<int>(std::min<int64_t>(65536, static_cast<int64_t>(px0) << o));
+    perY[o] = static_cast<int>(std::min<int64_t>(65536, static_cast<int64_t>(py0) << o));
+  }
 
   PixelBuf out(w * h);
   for (int y = 0; y < h; ++y) {
@@ -343,8 +347,7 @@ PixelBuf noiseRgba(const NoiseParams& p)
       double norm = 1.0;
       double amp = 1.0;
       for (int o = 0; o < octaves; ++o) {
-        const int shift = std::min(o, 12);
-        const double n = perlinUnit(u, v, px0 << shift, py0 << shift, p.seed, 0x100u * o);
+        const double n = perlinUnit(u, v, perX[o], perY[o], p.seed, 0x100u * o);
         if (o == 0)
           value = n;
         else if (p.blend == NoiseBlend::Add) {
@@ -398,25 +401,24 @@ PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
       const double v = (y + 0.5) / srcH;
       const Color m = sampleTex(map, mapW, mapH, u, v, p.wrap, p.nearest);
 
-      double sx = 0.0, sy = 0.0;
-      double dx = 0.0, dy = 0.0;
+      double fx = 0.0, fy = 0.0;
 
       switch (p.mode) {
         case DisplaceMode::Linear: {
           const double s = luminance(m) - p.mid;
-          dx = s * p.strengthX;
-          dy = s * p.strengthY;
+          fx = x + s * p.strengthX;
+          fy = y + s * p.strengthY;
           break;
         }
         case DisplaceMode::Vector:
-          dx = (m.r / 255.0 - p.mid) * p.strengthX;
-          dy = (m.g / 255.0 - p.mid) * p.strengthY;
+          fx = x + (m.r / 255.0 - p.mid) * p.strengthX;
+          fy = y + (m.g / 255.0 - p.mid) * p.strengthY;
           break;
         case DisplaceMode::Angle: {
           const double ang = (m.r / 255.0) * kTwoPi + angleOff;
           const double mag = (m.g / 255.0 - p.mid) * p.strengthX;
-          dx = mag * std::cos(ang);
-          dy = mag * std::sin(ang);
+          fx = x + mag * std::cos(ang);
+          fy = y + mag * std::sin(ang);
           break;
         }
         case DisplaceMode::Gradient: {
@@ -426,49 +428,26 @@ PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
           const double up = luminance(sampleTex(map, mapW, mapH, u, v - dv, p.wrap, p.nearest));
           const double dn = luminance(sampleTex(map, mapW, mapH, u, v + dv, p.wrap, p.nearest));
           const double gx = r - l, gy = dn - up;
-          dx = (gx * ca - gy * sa) * p.strengthX * mapW * 0.25;
-          dy = (gx * sa + gy * ca) * p.strengthY * mapH * 0.25;
+          fx = x + (gx * ca - gy * sa) * p.strengthX * mapW * 0.25;
+          fy = y + (gx * sa + gy * ca) * p.strengthY * mapH * 0.25;
           break;
         }
         case DisplaceMode::Radial: {
           const double ang = (luminance(m) - p.mid) * p.strengthX;
           const double c = std::cos(ang), s = std::sin(ang);
           const double rx = x - cx, ry = y - cy;
-          const double nx = cx + rx * c - ry * s;
-          const double ny = cy + rx * s + ry * c;
-          sx = nx - 0.5;
-          sy = ny - 0.5;
-          if (p.nearest) {
-            const int ix = p.wrap ? wrapInt(static_cast<int>(std::floor(sx + 0.5)), srcW)
-                                  : clampInt(static_cast<int>(std::floor(sx + 0.5)), 0, srcW - 1);
-            const int iy = p.wrap ? wrapInt(static_cast<int>(std::floor(sy + 0.5)), srcH)
-                                  : clampInt(static_cast<int>(std::floor(sy + 0.5)), 0, srcH - 1);
-            out[y * srcW + x] = src[iy * srcW + ix];
-            continue;
-          }
-          out[y * srcW + x] = sampleTex(src, srcW, srcH, (sx + 0.5) / srcW, (sy + 0.5) / srcH,
-                                        p.wrap, false);
-          continue;
+          fx = cx + rx * c - ry * s;
+          fy = cy + rx * s + ry * c;
+          break;
         }
         case DisplaceMode::Zoom: {
-          const double scale = (luminance(m) - p.mid) * p.strengthX * 0.05;
-          sx = cx + (x + 0.5 - cx) * (1.0 + scale) - 0.5;
-          sy = cy + (y + 0.5 - cy) * (1.0 + scale) - 0.5;
-          if (p.nearest) {
-            const int ix = p.wrap ? wrapInt(static_cast<int>(std::floor(sx + 0.5)), srcW)
-                                  : clampInt(static_cast<int>(std::floor(sx + 0.5)), 0, srcW - 1);
-            const int iy = p.wrap ? wrapInt(static_cast<int>(std::floor(sy + 0.5)), srcH)
-                                  : clampInt(static_cast<int>(std::floor(sy + 0.5)), 0, srcH - 1);
-            out[y * srcW + x] = src[iy * srcW + ix];
-            continue;
-          }
-          out[y * srcW + x] = sampleTex(src, srcW, srcH, (sx + 0.5) / srcW, (sy + 0.5) / srcH,
-                                        p.wrap, false);
-          continue;
+          const double scale = 1.0 + (luminance(m) - p.mid) * p.strengthX * 0.05;
+          fx = cx + (x - cx) * scale;
+          fy = cy + (y - cy) * scale;
+          break;
         }
       }
 
-      const double fx = x + dx, fy = y + dy;
       if (p.nearest) {
         const int ix = static_cast<int>(std::floor(fx + 0.5));
         const int iy = static_cast<int>(std::floor(fy + 0.5));
@@ -487,14 +466,16 @@ PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
 
 PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p)
 {
-  const int n = std::min(static_cast<int>(src.size()), std::max(0, w) * std::max(0, h));
+  const size_t n = w > 0 && h > 0
+    ? std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h))
+    : 0;
   PixelBuf out(src.begin(), src.begin() + n);
   const int bayer = p.bayerSize == 2 ? 2 : (p.bayerSize == 8 ? 8 : 4);
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
-      if (y * w + x >= n) break;
-      out[y * w + x] = quantizePixel(src[y * w + x], p,
-                                     bayerThreshold(bayer, x, y, p.invert));
+      const size_t idx = static_cast<size_t>(y) * w + x;
+      if (idx >= n) return out;
+      out[idx] = quantizePixel(src[idx], p, bayerThreshold(bayer, x, y, p.invert));
     }
   }
   return out;

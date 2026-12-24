@@ -58,6 +58,10 @@ int main()
       const PixelBuf r = noiseRgba(mp);
       expect(static_cast<int>(r.size()) == 64 * 32, "noise blend output size");
     }
+
+    NoiseParams huge = np;
+    huge.width = 8; huge.height = 8; huge.periodX = 1 << 30; huge.octaves = 12;
+    expect(static_cast<int>(noiseRgba(huge).size()) == 64, "noise huge period clamped without UB");
   }
 
   // Displace: zero-delta map is exact identity for all 6 modes; vector shift exact.
@@ -80,10 +84,13 @@ int main()
     expect(displaceRgba(src, w, h, map, w, h, dp) == src, "displace linear zero delta identity");
 
     for (int m = 0; m < 6; ++m) {
-      DisplaceParams mp = dp;
-      mp.mode = static_cast<DisplaceMode>(m);
-      expect(static_cast<int>(displaceRgba(src, w, h, map, w, h, mp).size()) == w * h,
-             "displace mode output size");
+      for (int bil = 0; bil < 2; ++bil) {
+        DisplaceParams mp = dp;
+        mp.mode = static_cast<DisplaceMode>(m);
+        mp.nearest = bil == 0;
+        expect(displaceRgba(src, w, h, map, w, h, mp) == src,
+               "displace zero-delta map is exact identity for every mode and sampler");
+      }
     }
 
     // Solid r=255 map shifts X by strengthX/(1-mid).

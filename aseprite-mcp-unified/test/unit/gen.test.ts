@@ -42,7 +42,7 @@ describe("gen tools passthrough and validation", () => {
     expect(b.bodies[0]).toContain('opts.op = "noise"');
     expect(b.bodies[0]).toContain("seed = 7");
     expect(b.bodies[0]).toContain("scale = 4");
-    expect(b.bodies[0]).toContain('opts.newLayer = "a\\"b"');
+    expect(b.bodies[0]).toContain('newLayer = "a\\"b"');
     expect(b.bodies[0]).toContain("save(spr)");
   });
 
@@ -81,5 +81,17 @@ describe("gen tools passthrough and validation", () => {
     b.next = { ok: false, error: "boom" };
     const failed = await call(t, { file: "D:/tmp/s.aseprite" }, b);
     expect(failed.isError).toBe(true);
+  });
+
+  it("zod schemas reject out-of-range seeds, periods, cable counts and non-finite strengths", async () => {
+    const b = new StubBackend();
+    await expect(call(getTool("gen_noise"), { file: "D:/tmp/s.aseprite", seed: -1 }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_noise"), { file: "D:/tmp/s.aseprite", seed: 2 ** 32 }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_noise"), { file: "D:/tmp/s.aseprite", periodX: 100000 }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_cable"), { file: "D:/tmp/s.aseprite", cables: 1000 }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_cable"), { file: "D:/tmp/s.aseprite", segments: 1 }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_displace"), { file: "D:/tmp/s.aseprite", strength: NaN }, b)).rejects.toThrow();
+    await expect(call(getTool("gen_displace"), { file: "D:/tmp/s.aseprite", strength: 1e9 }, b)).rejects.toThrow();
+    expect(b.bodies).toHaveLength(0);
   });
 });

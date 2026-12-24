@@ -32,30 +32,17 @@ function luaTable(obj: Record<string, unknown>): string {
   return `{ ${parts.join(", ")} }`;
 }
 
-function optNum(v: unknown, min?: number, max?: number): number | undefined {
-  if (v === undefined) return undefined;
-  if (typeof v !== "number" || !Number.isFinite(v)) throw new Error("Parameter must be a finite number");
-  if (min !== undefined && v < min) throw new Error(`Parameter must be >= ${min}`);
-  if (max !== undefined && v > max) throw new Error(`Parameter must be <= ${max}`);
-  return v;
-}
-
-function optInt(v: unknown, min?: number, max?: number): number | undefined {
-  optNum(v, min, max);
-  if (v !== undefined && !Number.isInteger(v)) throw new Error("Parameter must be an integer");
-  return v as number | undefined;
-}
-
+const uint32Arg = z.number().int().min(0).max(4294967295);
 const fileArg = z.string().describe("Sprite .aseprite file path");
 const layerArg = z.string().optional().describe("Target layer name (defaults to first drawable layer)");
 const newLayerArg = z.string().optional().describe("Create a new layer with this name instead of editing an existing layer");
 const frameArg = z.number().int().min(1).default(1);
 
 const noiseShape = {
-  seed: z.number().int().optional().describe("Integer noise seed (deterministic integer hash)"),
-  scale: z.number().int().min(1).optional().describe("Cells across the image for seamless tiling"),
-  periodX: z.number().int().min(1).optional(),
-  periodY: z.number().int().min(1).optional(),
+  seed: uint32Arg.optional().describe("Integer noise seed 0..4294967295 (deterministic integer hash)"),
+  scale: z.number().int().min(1).max(4096).optional().describe("Cells across the image for seamless tiling"),
+  periodX: z.number().int().min(1).max(4096).optional(),
+  periodY: z.number().int().min(1).max(4096).optional(),
   octaves: z.number().int().min(1).max(12).optional(),
   gain: z.number().min(0).max(1).optional(),
   blendMode: z.enum(["add", "max", "min", "mul"]).optional(),
@@ -67,24 +54,17 @@ const noiseShape = {
   levelOutMax: z.number().min(0).max(1).optional(),
 };
 
-function pickNoiseParams(args: Record<string, unknown>): Record<string, unknown> {
-  const keys = ["seed", "scale", "periodX", "periodY", "octaves", "gain", "blendMode",
-    "colorA", "colorB", "levelInMin", "levelInMax", "levelOutMin", "levelOutMax"];
+function pickKeys(src: Record<string, unknown>, keys: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of keys) if (args[k] !== undefined) out[k] = args[k];
+  for (const k of keys) if (src[k] !== undefined) out[k] = src[k];
   return out;
 }
 
 function targetLua(args: Record<string, unknown>, extra: string): string {
-  const file = spritePath(String(args.file));
-  const frame = optInt(args.frame, 1) ?? 1;
-  const layer = typeof args.layer === "string" ? luaEscape(args.layer) : "";
-  const newLayer = typeof args.newLayer === "string" ? luaEscape(args.newLayer) : "";
+  const opts = luaTable({ frame: args.frame ?? 1, layer: args.layer, newLayer: args.newLayer });
   return `
-${luaOpen(file)}
-local opts = { frame = ${frame} }
-${layer ? `opts.layer = "${layer}"` : ""}
-${newLayer ? `opts.newLayer = "${newLayer}"` : ""}
+${luaOpen(spritePath(String(args.file)))}
+local opts = ${opts}
 ${extra}
 local res = fxd_gen_filter(spr, opts)
 save(spr)
@@ -104,7 +84,7 @@ export const genTools: ToolDef[] = [
       ...noiseShape,
     },
     handler: async (args, ctx) => {
-      const params = pickNoiseParams(args);
+      const params = pickKeys(args, Object.keys(noiseShape));
       const body = targetLua(args, `opts.op = "noise"\nopts.params = ${luaTable(params)}`);
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -118,22 +98,19 @@ export const genTools: ToolDef[] = [
     schema: {
       file: fileArg, layer: layerArg, frame: frameArg,
       mode: z.enum(["linear", "vector", "angle", "gradient", "radial", "zoom"]).optional(),
-      strength: z.number().optional(), strengthX: z.number().optional(), strengthY: z.number().optional(),
+      strength: z.number().min(-1e6).max(1e6).optional(),
+      strengthX: z.number().min(-1e6).max(1e6).optional(),
+      strengthY: z.number().min(-1e6).max(1e6).optional(),
       mid: z.number().min(0).max(1).optional(), angleOffset: z.number().optional(),
       wrap: z.boolean().optional(), nearest: z.boolean().optional(),
-      mapLayer: z.string().optional(), mapSeed: z.number().int().optional(),
-      mapScale: z.number().int().min(1).optional(), mapOctaves: z.number().int().min(1).max(12).optional(),
+      mapLayer: z.string().optional(), mapSeed: uint32Arg.optional(),
+      mapScale: z.number().int().min(1).max(4096).optional(), mapOctaves: z.number().int().min(1).max(12).optional(),
     },
     handler: async (args, ctx) => {
-      const p: Record<string, unknown> = {};
-      for (const k of ["mode", "strength", "strengthX", "strengthY", "mid", "angleOffset", "wrap", "nearest", "mapLayer"])
-        if (args[k] !== undefined) p[k] = args[k];
+      const p = pickKeys(args, ["mode", "strength", "strengthX", "strengthY", "mid", "angleOffset", "wrap", "nearest", "mapLayer"]);
       if (!args.mapLayer && (args.mapSeed !== undefined || args.mapScale !== undefined || args.mapOctaves !== undefined)) {
-        const map: Record<string, unknown> = {};
-        if (args.mapSeed !== undefined) map.seed = optInt(args.mapSeed);
-        if (args.mapScale !== undefined) map.scale = optInt(args.mapScale, 1);
-        if (args.mapOctaves !== undefined) map.octaves = optInt(args.mapOctaves, 1, 12);
-        p.map = map;
+        p.map = pickKeys({ seed: args.mapSeed, scale: args.mapScale, octaves: args.mapOctaves },
+          ["seed", "scale", "octaves"]);
       }
       const body = targetLua(args, `opts.op = "displace"\nopts.params = ${luaTable(p)}`);
       return bodyResult(ctx, body, { mutating: true });
@@ -156,10 +133,7 @@ export const genTools: ToolDef[] = [
       alphaStep: z.number().int().min(0).max(256).optional(),
     },
     handler: async (args, ctx) => {
-      optInt(args.levels, 2, 256);
-      const p: Record<string, unknown> = {};
-      for (const k of ["space", "levels", "bayerSize", "contrast", "invert", "alphaStep"])
-        if (args[k] !== undefined) p[k] = args[k];
+      const p = pickKeys(args, ["space", "levels", "bayerSize", "contrast", "invert", "alphaStep"]);
       const body = targetLua(args,
         `opts.op = "quantize"\nopts.allFrames = ${args.allFrames ? "true" : "false"}\nopts.params = ${luaTable(p)}`);
       return bodyResult(ctx, body, { mutating: true });
@@ -182,24 +156,18 @@ export const genTools: ToolDef[] = [
       direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional(),
       repeats: z.number().int().min(0).optional(),
       x0: z.number().optional(), y0: z.number().optional(), x1: z.number().optional(), y1: z.number().optional(),
-      cables: z.number().int().min(1).optional(), spread: z.number().optional(),
+      cables: z.number().int().min(1).max(64).optional(), spread: z.number().optional(),
       sag: z.number().optional(), gravityAngle: z.number().optional(),
       anchorMode: z.enum(["both", "start"]).optional(),
       swing: z.number().optional(), cycles: z.number().int().optional(), phase: z.number().optional(),
-      segments: z.number().int().optional(), thickness: z.number().optional(), thicknessEnd: z.number().optional(),
+      segments: z.number().int().min(2).max(1024).optional(), thickness: z.number().min(0.25).max(256).optional(),
+      thicknessEnd: z.number().optional(),
       color: z.string().optional(), outline: z.boolean().optional(), outlineColor: z.string().optional(),
-      seed: z.number().int().optional(),
+      seed: uint32Arg.optional(),
     },
     handler: async (args, ctx) => {
-      optInt(args.frames, 1, 360);
-      optInt(args.from, 1);
-      optInt(args.cables, 1);
-      const p: Record<string, unknown> = {};
-      for (const k of ["x0", "y0", "x1", "y1", "cables", "spread", "sag", "gravityAngle", "anchorMode",
-        "swing", "cycles", "phase", "segments", "thickness", "thicknessEnd", "color", "outline", "outlineColor", "seed"])
-        if (args[k] !== undefined) p[k] = args[k];
-
-      const file = spritePath(String(args.file));
+      const p = pickKeys(args, ["x0", "y0", "x1", "y1", "cables", "spread", "sag", "gravityAngle", "anchorMode",
+        "swing", "cycles", "phase", "segments", "thickness", "thicknessEnd", "color", "outline", "outlineColor", "seed"]);
       const outer: Record<string, unknown> = {
         frames: args.frames,
         from: args.from,
@@ -208,12 +176,11 @@ export const genTools: ToolDef[] = [
         tag: args.tagEnabled === undefined ? true : Boolean(args.tagEnabled),
         tagName: args.tagName,
         direction: args.direction,
-        repeats: optInt(args.repeats, 0),
+        repeats: args.repeats,
         params: p,
       };
-      // tag accepts false to disable; luaTable handles booleans directly.
       const body = `
-${luaOpen(file)}
+${luaOpen(spritePath(String(args.file)))}
 local opts = ${luaTable(outer)}
 local res = fxd_gen_bake_cable(spr, opts)
 save(spr)
