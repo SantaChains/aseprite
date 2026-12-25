@@ -94,6 +94,31 @@ struct QuantizeParams {
 // standard sRGB linearization and Ottosson matrices.
 PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p);
 
+// ---------------------------------------------------------------------------
+// game-fx (2026-12-24): pixelate + error diffusion. Pixelate = alpha-weighted
+// spatial downscale to an exact gw x gh grid (cells always partition the
+// source, no gaps/overlaps). NOTE: keep this file pure ASCII; MSVC under
+// codepage 936 misparses UTF-8 comments and swallows lines (C4819).
+enum class PixelateAlgorithm { Box, Nearest, KCentroid };
+
+struct PixelateParams {
+  int gw = 32;
+  int gh = 32;
+  PixelateAlgorithm algorithm = PixelateAlgorithm::Box;
+  bool alphaWeighted = true; // Box: transparent pixels excluded from the mean
+};
+
+PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelateParams& p);
+
+enum class DiffusionKernel { FloydSteinberg, JarvisJudiceNinke, Atkinson };
+
+// Error-diffusion dithering to an exact palette. src is straight RGBA;
+// error accumulates in widened accumulators so repeated diffusion cannot
+// wrap. Alpha channels diffuse too (palette entries carry alpha).
+PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
+                          const std::vector<Color>& palette,
+                          DiffusionKernel kernel, bool serpentine = true);
+
 // Parameter drivers. frame is 0-based, totalFrames >= 1. Both drivers are
 // strictly periodic with period totalFrames.
 double evalSine(double base, double amplitude, int cycles, double phase,

@@ -550,4 +550,177 @@ PixelBuf cableFrameRgba(const CableParams& p, int frame, int totalFrames)
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2026-12-24): pixelate + error diffusion. See fx_op.h.
+// NOTE: keep this file pure ASCII (see C4819 note in fx_op.h).
+// ---------------------------------------------------------------------------
+
+PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelateParams& p)
+{
+  const int gw = std::max(1, p.gw);
+  const int gh = std::max(1, p.gh);
+  PixelBuf out(static_cast<size_t>(gw) * gh, Color{});
+
+  const double cw = double(srcW) / gw;
+  const double ch = double(srcH) / gh;
+
+  if (p.algorithm == PixelateAlgorithm::Nearest) {
+    for (int y = 0; y < gh; ++y) {
+      const int sy = std::min(srcH - 1, int((y + 0.5) * ch));
+      for (int x = 0; x < gw; ++x) {
+        const int sx = std::min(srcW - 1, int((x + 0.5) * cw));
+        out[size_t(y) * gw + x] = src[size_t(sy) * srcW + sx];
+      }
+    }
+    return out;
+  }
+
+  if (p.algorithm == PixelateAlgorithm::KCentroid) {
+    // Per-cell dominant color: stride-sampled alpha-weighted quadrant
+    // averages (deterministic, transparent samples excluded).
+    const int cellW = std::max(1, int(std::floor(cw)));
+    const int cellH = std::max(1, int(std::floor(ch)));
+    const int strideX = std::max(1, cellW / 8);
+    const int strideY = std::max(1, cellH / 8);
+    for (int cy = 0; cy < gh; ++cy) {
+      for (int cx = 0; cx < gw; ++cx) {
+        const int x0 = int(cx * cw);
+        const int y0 = int(cy * ch);
+        Color best{ 0, 0, 0, 0 };
+        int bestSupport = -1;
+        for (int q = 0; q < 4; ++q) {
+          const int qx = x0 + (q & 1) * (cellW / 2);
+          const int qy = y0 + (q >> 1) * (cellH / 2);
+          int64_t r = 0, g = 0, b = 0, a = 0, n = 0;
+          for (int yy = qy; yy < y0 + chh && yy < srcH; yy += strideY) {
+            for (int xx = qx; xx < x0 + cw && xx < srcW; xx += strideX) {
+              const Color& c = src[size_t(yy) * srcW + xx];
+              if (c.a > 16) {
+                r += int64_t(c.r) * c.a;
+                g += int64_t(c.g) * c.a;
+                b += int64_t(c.b) * c.a;
+                a += c.a;
+                ++n;
+              }
+            }
+          }
+          if (n == 0 || a == 0) continue;
+          const Color cand{ uint8_t(r / a), uint8_t(g / a), uint8_t(b / a),
+                            uint8_t(a / n) };
+          if (n > bestSupport) {
+            bestSupport = int(n);
+            best = cand;
+          }
+        }
+        out[size_t(cy) * gw + cx] = best;
+      }
+    }
+    return out;
+  }
+
+  // Box (alpha-weighted premultiplied average, transparent cells stay transparent)
+  for (int cy = 0; cy < gh; ++cy) {
+    const int y0 = int(cy * ch);
+    const int y1 = std::min(srcH - 1, int((cy + 1) * ch) - 1);
+    for (int cx = 0; cx < gw; ++cx) {
+      const int x0 = int(cx * cw);
+      const int x1 = std::min(srcW - 1, int((cx + 1) * cw) - 1);
+      int64_t r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (int yy = y0; yy <= y1; ++yy) {
+        for (int xx = x0; xx <= x1; ++xx) {
+          const Color& c = src[size_t(yy) * srcW + xx];
+          if (c.a == 0) continue; // alpha 加权: 透明像素不参与(不拉黑)
+          r += int64_t(c.r) * c.a;
+          g += int64_t(c.g) * c.a;
+          b += int64_t(c.b) * c.a;
+          a += c.a;
+          ++n;
+        }
+      }
+      Color outC{ 0, 0, 0, 0 };
+      if (n > 0 && a > 0) {
+        outC = Color{ uint8_t(r / a + 0.5), uint8_t(g / a + 0.5), uint8_t(b / a + 0.5),
+                      uint8_t(a / n + 0.5) };
+      }
+      out[size_t(cy) * gw + cx] = outC;
+    }
+  }
+  return out;
+}
+
+PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
+                          const std::vector<Color>& palette,
+                          DiffusionKernel kernel, bool serpentine)
+{
+  PixelBuf out(src);
+  if (palette.empty() || w < 1 || h < 1) return out;
+
+  // Widened accumulators: repeated diffusion cannot wrap u8.
+  std::vector<double> acc(size_t(w) * h * 4, 0.0);
+  for (size_t i = 0; i < src.size(); ++i) {
+    acc[i * 4 + 0] = src[i].r;
+    acc[i * 4 + 1] = src[i].g;
+    acc[i * 4 + 2] = src[i].b;
+    acc[i * 4 + 3] = src[i].a;
+  }
+
+  struct Tap {
+    int dx, dy;
+    double w;
+  };
+  std::vector<Tap> taps;
+  if (kernel == DiffusionKernel::FloydSteinberg) {
+    taps = { { 1, 0, 7.0 / 16 }, { -1, 1, 3.0 / 16 }, { 0, 1, 5.0 / 16 },
+             { 1, 1, 1.0 / 16 } };
+  } else if (kernel == DiffusionKernel::JarvisJudiceNinke) {
+    taps = { { 1, 0, 7.0 / 48 }, { 2, 0, 5.0 / 48 }, { -2, 1, 3.0 / 48 },
+             { -1, 1, 5.0 / 48 }, { 0, 1, 6.0 / 48 }, { 1, 1, 7.0 / 48 },
+             { 2, 1, 5.0 / 48 }, { -2, 2, 1.0 / 48 }, { -1, 2, 3.0 / 48 },
+             { 0, 2, 5.0 / 48 }, { 1, 2, 3.0 / 48 }, { 2, 2, 1.0 / 48 } };
+  } else { // Atkinson: 每抽头 1/8, 只扩散 6/8 的误差(柔和高光保护)
+    taps = { { 1, 0, 1.0 / 8 }, { 2, 0, 1.0 / 8 }, { -1, 1, 1.0 / 8 },
+             { 0, 1, 1.0 / 8 }, { 1, 1, 1.0 / 8 }, { 0, 2, 1.0 / 8 } };
+  }
+
+  for (int y = 0; y < h; ++y) {
+    const bool leftToRight = (y % 2 == 0) || !serpentine;
+    for (int xi = 0; xi < w; ++xi) {
+      const int x = leftToRight ? xi : (w - 1 - xi);
+      double* px = &acc[size_t(y) * w * 4 + size_t(x) * 4];
+      const double ar = px[0], ag = px[1], ab = px[2], aa = px[3];
+      if (aa <= 0.0) continue;
+
+      // 最近调色板色(RGBA 欧氏距离)
+      int best = 0;
+      double bd = 1e30;
+      for (size_t i = 0; i < palette.size(); ++i) {
+        const Color& pc = palette[i];
+        const double dr = ar - pc.r, dg = ag - pc.g, db = ab - pc.b, da = aa - pc.a;
+        const double d = dr * dr + dg * dg + db * db + da * da;
+        if (d < bd) { bd = d; best = int(i); }
+      }
+      const Color& chosen = palette[size_t(best)];
+      Color& dst = out[size_t(y) * w + x];
+      dst = chosen;
+      px[0] = ar - chosen.r;
+      px[1] = ag - chosen.g;
+      px[2] = ab - chosen.b;
+      px[3] = aa - chosen.a;
+
+      const double sign = leftToRight ? 1.0 : -1.0;
+      for (const Tap& tap : taps) {
+        const int nx = x + int(tap.dx * sign);
+        const int ny = y + tap.dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        double* np = &acc[size_t(ny) * w * 4 + size_t(nx) * 4];
+        np[0] += px[0] * tap.w;
+        np[1] += px[1] * tap.w;
+        np[2] += px[2] * tap.w;
+        np[3] += px[3] * tap.w;
+      }
+    }
+  }
+  return out;
+}
+
 } // namespace fxd

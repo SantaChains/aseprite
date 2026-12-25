@@ -395,12 +395,78 @@ int Fx_listOps(lua_State* L)
   return 1;
 }
 
+// game-fx (2026-12-24): spatial pixelate downscale from the fxd kernel.
+// alpha-weighted by default so transparent pixels cannot darken edges.
+int Fx_pixelate(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int sw, sh;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
+
+  fxd::PixelateParams p;
+  if (lua_istable(L, 2)) {
+    p.gw = optInt(L, 2, "gw", 32);
+    p.gh = optInt(L, 2, "gh", 32);
+    const std::string algo = optStr(L, 2, "algo", "box");
+    if (algo == "nearest") p.algorithm = fxd::PixelateAlgorithm::Nearest;
+    else if (algo == "kcentroid") p.algorithm = fxd::PixelateAlgorithm::KCentroid;
+    else p.algorithm = fxd::PixelateAlgorithm::Box;
+  }
+
+  const fxd::PixelBuf out = fxd::pixelateRgba(src, sw, sh, p);
+  pushRgbaImage(L, out, p.gw, p.gh);
+  return 1;
+}
+
+// game-fx (2026-12-24): error-diffusion dithering to an exact palette.
+// fxd.errdiffuse(image, palette, opts) where palette is an array of
+// 0xRRGGBBAA integers and opts = { kernel = "fs"|"jjn"|"atkinson",
+// serpentine = bool }.
+int Fx_errdiffuse(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+
+  std::vector<fxd::Color> palette;
+  if (lua_istable(L, 2)) {
+    for (lua_Integer i = 1;; ++i) {
+      lua_rawgeti(L, 2, i);
+      if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        break;
+      }
+      if (lua_isinteger(L, -1)) {
+        const uint32_t v = uint32_t(luaL_checkinteger(L, -1));
+        palette.push_back(fxd::Color{ uint8_t(v & 0xff), uint8_t((v >> 8) & 0xff),
+                                      uint8_t((v >> 16) & 0xff), uint8_t((v >> 24) & 0xff) });
+      }
+      lua_pop(L, 1);
+    }
+  }
+
+  fxd::DiffusionKernel kernel = fxd::DiffusionKernel::FloydSteinberg;
+  bool serpentine = true;
+  if (lua_istable(L, 3)) {
+    const std::string k = optStr(L, 3, "kernel", "fs");
+    if (k == "jjn") kernel = fxd::DiffusionKernel::JarvisJudiceNinke;
+    else if (k == "atkinson") kernel = fxd::DiffusionKernel::Atkinson;
+    serpentine = !optBool(L, 3, "noserpentine", false);
+  }
+
+  const fxd::PixelBuf out = fxd::errorDiffuseRgba(src, w, h, palette, kernel, serpentine);
+  pushRgbaImage(L, out, w, h);
+  return 1;
+}
+
 const luaL_Reg kFunctions[] = {
   { "noise",    Fx_noise    },
   { "displace", Fx_displace },
   { "quantize", Fx_quantize },
   { "driver",   Fx_driver   },
   { "cable",    Fx_cable    },
+  { "pixelate", Fx_pixelate },
+  { "errdiffuse", Fx_errdiffuse },
   { "listOps",  Fx_listOps  },
   { nullptr, nullptr },
 };

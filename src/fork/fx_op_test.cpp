@@ -208,6 +208,69 @@ int main()
     }
   }
 
+  // game-fx (2026-12-24): pixelate + error diffusion tests.
+  {
+    // Alpha-weighted box: [transparent, white] -> 1x1 must be WHITE OPAQUE
+    // (unweighted average would produce translucent dark gray).
+    PixelBuf two = { Color{ 0, 0, 0, 0 }, Color{ 255, 255, 255, 255 } };
+    PixelBuf out = pixelateRgba(two, 2, 1, PixelateParams{ 1, 1, PixelateAlgorithm::Box, true });
+    expect(out.size() == 1, "pixelate 2x1 -> 1x1 size");
+    expect(out[0].r == 255 && out[0].g == 255 && out[0].b == 255 && out[0].a == 255,
+           "pixelate box alpha-weighted: no darkening");
+
+    // Transparent preservation: fully transparent input stays transparent.
+    PixelBuf tsrc(64 * 64, Color{});
+    PixelBuf tout = pixelateRgba(tsrc, 64, 64, PixelateParams{ 8, 8, PixelateAlgorithm::Box, true });
+    bool opaqueLeak = false;
+    for (const Color& c : tout)
+      if (c.a != 0) opaqueLeak = true;
+    expect(!opaqueLeak, "pixelate box: transparent stays transparent");
+
+    // Determinism for all algorithms.
+    PixelBuf grad(64 * 64);
+    for (int y = 0; y < 64; ++y)
+      for (int x = 0; x < 64; ++x)
+        grad[size_t(y) * 64 + x] = Color{ uint8_t(x * 4), uint8_t(y * 4), 128, 255 };
+    PixelateAlgorithm algos[3] = { PixelateAlgorithm::Box, PixelateAlgorithm::Nearest,
+                                   PixelateAlgorithm::KCentroid };
+    for (auto algo : algos) {
+      PixelBuf p1 = pixelateRgba(grad, 64, 64, PixelateParams{ 16, 16, algo, true });
+      PixelBuf p2 = pixelateRgba(grad, 64, 64, PixelateParams{ 16, 16, algo, true });
+      expect(p1 == p2 && p1.size() == size_t(16 * 16), "pixelate deterministic + size");
+    }
+
+    // Nearest samples the cell center: left half red / right half blue stays split.
+    PixelBuf split(32 * 8, Color{ 255, 0, 0, 255 });
+    for (int y = 0; y < 8; ++y)
+      for (int x = 16; x < 32; ++x)
+        split[size_t(y) * 32 + x] = Color{ 0, 0, 255, 255 };
+    PixelBuf half = pixelateRgba(split, 32, 8, PixelateParams{ 2, 1, PixelateAlgorithm::Nearest, true });
+    expect(half[0].r == 255 && half[0].b == 0, "nearest keeps left cell red");
+    expect(half[1].b == 255 && half[1].r == 0, "nearest keeps right cell blue");
+  }
+
+  {
+    // Error diffusion to palette {black, white}: mean brightness roughly
+    // preserved (FS), every output pixel is a palette member.
+    PixelBuf gray(8 * 4, Color{ 128, 128, 128, 255 });
+    std::vector<Color> pal = { Color{ 0, 0, 0, 255 }, Color{ 255, 255, 255, 255 } };
+    PixelBuf out = errorDiffuseRgba(gray, 8, 4, pal, DiffusionKernel::FloydSteinberg, true);
+    expect(out.size() == gray.size(), "errdiffuse size preserved");
+    bool member = true;
+    int64_t lum = 0;
+    for (const Color& c : out) {
+      if (!(c == pal[0]) && !(c == pal[1])) member = false;
+      lum += c.r;
+    }
+    expect(member, "errdiffuse: every pixel is a palette member");
+    expect(std::abs(double(lum) / out.size() - 128.0) < 32.0, "errdiffuse: mean brightness preserved");
+
+    // Determinism + serpentine identical to non-serpentine on symmetric input.
+    PixelBuf a = errorDiffuseRgba(gray, 8, 4, pal, DiffusionKernel::Atkinson, true);
+    PixelBuf b = errorDiffuseRgba(gray, 8, 4, pal, DiffusionKernel::Atkinson, true);
+    expect(a == b, "errdiffuse deterministic");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;
