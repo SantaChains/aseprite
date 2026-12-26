@@ -219,7 +219,7 @@ int main()
            "pixelate box alpha-weighted: no darkening");
 
     // Transparent preservation: fully transparent input stays transparent.
-    PixelBuf tsrc(64 * 64, Color{});
+    PixelBuf tsrc(64 * 64, Color{ 0, 0, 0, 0 }); // fully transparent
     PixelBuf tout = pixelateRgba(tsrc, 64, 64, PixelateParams{ 8, 8, PixelateAlgorithm::Box, true });
     bool opaqueLeak = false;
     for (const Color& c : tout)

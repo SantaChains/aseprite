@@ -592,8 +592,8 @@ PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelatePar
           const int qx = x0 + (q & 1) * (cellW / 2);
           const int qy = y0 + (q >> 1) * (cellH / 2);
           int64_t r = 0, g = 0, b = 0, a = 0, n = 0;
-          for (int yy = qy; yy < y0 + chh && yy < srcH; yy += strideY) {
-            for (int xx = qx; xx < x0 + cw && xx < srcW; xx += strideX) {
+          for (int yy = qy; yy < y0 + cellH && yy < srcH; yy += strideY) {
+            for (int xx = qx; xx < x0 + cellW && xx < srcW; xx += strideX) {
               const Color& c = src[size_t(yy) * srcW + xx];
               if (c.a > 16) {
                 r += int64_t(c.r) * c.a;

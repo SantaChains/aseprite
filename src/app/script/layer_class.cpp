@@ -258,6 +258,20 @@ int Layer_get_isReference(lua_State* L)
   return 1;
 }
 
+// game-fx (2026-12-24): make the reference flag writable from scripts so the
+// reference window extension can place references on real reference layers
+// (upstream only exposes a read-only isReference).
+int Layer_set_isReference(lua_State* L)
+{
+  auto layer = get_docobj<Layer>(L, 1);
+  const bool newState = lua_toboolean(L, 2) != 0;
+  if (layer->isImage()) {
+    if (!set_layer_flags_with_undo(layer, newState, LayerFlags::Reference))
+      layer->setReference(newState);
+  }
+  return 0;
+}
+
 int Layer_get_cels(lua_State* L)
 {
   auto layer = get_docobj<Layer>(L, 1);
@@ -503,7 +517,7 @@ const Property Layer_properties[] = {
   { "isContinuous",  Layer_get_isContinuous,         Layer_set_isContinuous         },
   { "isCollapsed",   Layer_get_isCollapsed,          Layer_set_isCollapsed          },
   { "isExpanded",    Layer_get_isExpanded,           Layer_set_isExpanded           },
-  { "isReference",   Layer_get_isReference,          nullptr                        },
+  { "isReference",   Layer_get_isReference,          Layer_set_isReference          },
   { "cels",          Layer_get_cels,                 nullptr                        },
   { "color",         UserData_get_color<Layer>,      UserData_set_color<Layer>      },
   { "data",          UserData_get_text<Layer>,       UserData_set_text<Layer>       },
