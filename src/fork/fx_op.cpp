@@ -723,4 +723,79 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2026-12-25): IntGrid auto-tile rule engine (LDtk-style semantics).
+// Rules are evaluated in order for every cell; the first match wins and
+// writes outValue. Fully deterministic: chance uses hash01(seed, x, y,
+// ruleIndex), never ambient RNG state.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Pattern cell test against the source grid. Pattern coordinates are
+// centered: p(x,y) with pw/ph odd and the cell at the pattern center.
+bool patternMatches(const IntGrid& src, int cx, int cy,
+                    const AutoTileRule& r)
+{
+  if (r.pattern.size() < size_t(r.pw * r.ph)) return false; // defensive
+  const int halfW = r.pw / 2;
+  const int halfH = r.ph / 2;
+  for (int py = 0; py < r.ph; ++py) {
+    for (int px = 0; px < r.pw; ++px) {
+      const int want = r.pattern[size_t(py) * r.pw + px];
+      if (want == 0) continue; // wildcard
+      const int sx = cx + (px - halfW);
+      const int sy = cy + (py - halfH);
+      const int actual = src.get(sx, sy); // OOB reads 0 (empty)
+      if (want == -1) {
+        if (actual != 0) return false;
+      } else if (actual != want) {
+        return false;
+      }
+    }
+  }
+  // Pattern center must hold the value this rule paints.
+  const int center = src.get(cx, cy);
+  return center == r.matchValue;
+}
+
+} // namespace
+
+std::vector<int> autotileApply(const IntGrid& src,
+                               const std::vector<AutoTileRule>& rules,
+                               uint32_t seed)
+{
+  std::vector<int> out(size_t(src.w) * src.h, 0);
+
+  for (int y = 0; y < src.h; ++y) {
+    for (int x = 0; x < src.w; ++x) {
+      for (size_t ri = 0; ri < rules.size(); ++ri) {
+        const AutoTileRule& r = rules[ri];
+
+        // Spatial modulo filter.
+        if (r.modX > 1 && ((x - r.modOffsetX) % r.modX) != 0) continue;
+        if (r.modY > 1 && ((y - r.modOffsetY) % r.modY) != 0) continue;
+
+        // Checker filter: 1 = (x+y) even, 2 = x even, 3 = y even.
+        if (r.checker == 1 && ((x + y) % 2) != 0) continue;
+        if (r.checker == 2 && (x % 2) != 0) continue;
+        if (r.checker == 3 && (y % 2) != 0) continue;
+
+        // Center value must be what the rule paints.
+        if (src.get(x, y) != r.matchValue) continue;
+
+        // Pattern neighborhood match.
+        if (!patternMatches(src, x, y, r)) continue;
+
+        // Chance: deterministic per (seed, x, y, ruleIndex).
+        if (r.chance < 1.0 && hash01(seed, x, y, uint32_t(ri)) >= r.chance) continue;
+
+        out[size_t(y) * src.w + x] = r.outValue;
+        break; // first match wins (LDtk top-to-bottom priority)
+      }
+    }
+  }
+  return out;
+}
+
 } // namespace fxd

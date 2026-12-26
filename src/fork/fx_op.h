@@ -119,6 +119,54 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
                           const std::vector<Color>& palette,
                           DiffusionKernel kernel, bool serpentine = true);
 
+// ---------------------------------------------------------------------------
+// game-fx (2026-12-25): IntGrid + auto-tile rule engine (LDtk-style
+// semantics). src/fork-only hot path; see fx_op_test.cpp for the contract.
+// ---------------------------------------------------------------------------
+
+// Semantic integer grid: row-major, 0 = empty/out-of-bounds.
+struct IntGrid {
+  int w = 0;
+  int h = 0;
+  std::vector<int> cells;
+
+  int get(int x, int y) const
+  {
+    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+    return cells[size_t(y) * w + x];
+  }
+  void set(int x, int y, int v)
+  {
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    cells[size_t(y) * w + x] = v;
+  }
+};
+
+// One auto-tile rule. The odd-size square `pattern` is centered on the cell
+// being decided; pattern encoding mirrors IntGrid values:
+//   0  = wildcard (matches anything)
+//   -1  = must be empty (0)
+//   n>0 = must equal n
+// The pattern CENTER must equal `matchValue` (the value this rule paints).
+struct AutoTileRule {
+  std::vector<int> pattern;
+  int pw = 3;
+  int ph = 3;
+  int matchValue = 1;         // value the center cell must hold
+  int outValue = 1;           // value written when the rule fires
+  double chance = 1.0;        // hash01(seed, x, y, ruleId) < chance
+  int checker = 0;            // 0 none, 1 (x+y) even, 2 x even, 3 y even
+  int modX = 1, modY = 1;     // spatial modulo filter
+  int modOffsetX = 0, modOffsetY = 0;
+  int groupId = 0;            // rule group (for panel grouping)
+};
+
+// Deterministic auto-tiling: rules evaluated in order per cell, first match
+// wins and writes outValue. Fully seed-deterministic.
+std::vector<int> autotileApply(const IntGrid& src,
+                               const std::vector<AutoTileRule>& rules,
+                               uint32_t seed);
+
 // Parameter drivers. frame is 0-based, totalFrames >= 1. Both drivers are
 // strictly periodic with period totalFrames.
 double evalSine(double base, double amplitude, int cycles, double phase,

@@ -271,6 +271,108 @@ int main()
     expect(a == b, "errdiffuse deterministic");
   }
 
+  {
+    // game-fx: IntGrid auto-tile rule engine contract tests.
+    IntGrid g;
+    g.w = 4;
+    g.h = 4;
+    g.cells = {
+      1, 1, 0, 2,
+      1, 1, 0, 2,
+      0, 0, 0, 2,
+      0, 0, 0, 2,
+    };
+
+    // First-match priority: two rules both matching value 1 -> the first
+    // rule's outValue wins for every matching cell.
+    AutoTileRule first;
+    first.pattern = { 0, 0, 0, 0, 1, 0, 0, 0, 0 }; // wildcard ring, center=1
+    first.pw = first.ph = 3;
+    first.matchValue = 1;
+    first.outValue = 10;
+    AutoTileRule second = first;
+    second.outValue = 20;
+    auto out = autotileApply(g, { first, second }, 1);
+    int n10 = 0, n20 = 0;
+    for (int v : out) {
+      if (v == 10) ++n10;
+      if (v == 20) ++n20;
+    }
+    expect(n10 == 4 && n20 == 0, "autotile: first match wins");
+
+    // Center gate: rule with matchValue=2 only paints value-2 cells.
+    AutoTileRule r2 = first;
+    r2.matchValue = 2;
+    r2.pattern[4] = 2; // pattern center must match the new value
+    r2.outValue = 22;
+    auto out2 = autotileApply(g, { r2 }, 1);
+    int n2 = 0;
+    for (int v : out2) if (v == 22) ++n2;
+    expect(n2 == 4, "autotile: paints only value-2 cells (4 cells)");
+
+    // Pattern semantics: -1 requires empty, n requires exact value.
+    // Rule: center=1 with left neighbor empty (pattern -1 at left).
+    AutoTileRule edge;
+    edge.pattern = { 0, 0, 0, -1, 1, 0, 0, 0, 0 };
+    edge.pw = edge.ph = 3;
+    edge.matchValue = 1;
+    edge.outValue = 99;
+    auto oe = autotileApply(g, { edge }, 1);
+    // value-1 cells at (0,0),(1,0),(0,1),(1,1): only x==0 has empty left neighbor
+    int hits = 0;
+    for (int y = 0; y < 2; ++y) if (oe[size_t(y) * 4] == 99) ++hits;
+    expect(hits == 2, "autotile: -1 pattern requires empty left neighbor");
+
+    // Chance semantics: chance=0 never fires, chance=1 always fires.
+    AutoTileRule c0 = first;
+    c0.chance = 0.0;
+    auto oc0 = autotileApply(g, { c0 }, 1);
+    int n0 = 0;
+    for (int v : oc0) if (v == 10) ++n0;
+    expect(n0 == 0, "autotile: chance=0 never fires");
+    AutoTileRule c1 = first;
+    c1.chance = 1.0;
+    auto oc1 = autotileApply(g, { c1 }, 1);
+    int n1 = 0;
+    for (int v : oc1) if (v == 10) ++n1;
+    expect(n1 == 4, "autotile: chance=1 always fires");
+
+    // Checker: horizontal parity (x even only).
+    AutoTileRule chk = first;
+    chk.checker = 1;
+    auto ochk = autotileApply(g, { chk }, 1);
+    int chkHits = 0;
+    for (int y = 0; y < 2; ++y)
+      for (int x = 0; x < 2; ++x)
+        if (ochk[size_t(y) * 4 + x] == 10) ++chkHits;
+    expect(chkHits == 2, "autotile: checker x-even filter");
+
+    // Modulo: fire where (x - 1) % 2 == 0 (odd columns only).
+    AutoTileRule mod = first;
+    mod.modX = 2;
+    mod.modOffsetX = 1;
+    auto omod = autotileApply(g, { mod }, 1);
+    int modHits = 0;
+    for (int x = 0; x < 2; ++x)
+      for (int y = 0; y < 2; ++y)
+        if (omod[size_t(y) * 4 + x] == 10) ++modHits;
+    expect(modHits == 2, "autotile: modulo fires on odd columns only (2 hits)");
+
+    // Out-of-bounds reads as empty: rule requiring empty above works at top row.
+    AutoTileRule topEdge;
+    topEdge.pattern = { 0, -1, 0, 0, 1, 0, 0, 0, 0 };
+    topEdge.pw = topEdge.ph = 3;
+    topEdge.matchValue = 1;
+    topEdge.outValue = 7;
+    auto otop = autotileApply(g, { topEdge }, 1);
+    expect(otop[0] == 7, "autotile: OOB reads as empty");
+
+    // Determinism.
+    auto o1 = autotileApply(g, { first, r2 }, 42);
+    auto o2 = autotileApply(g, { first, r2 }, 42);
+    expect(o1 == o2, "autotile deterministic");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

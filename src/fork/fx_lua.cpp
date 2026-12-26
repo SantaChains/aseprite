@@ -14,6 +14,7 @@
 #include <cmath>
 #include <climits>
 #include <string>
+#include <cstdio>
 #include <vector>
 
 namespace app { namespace script {
@@ -459,6 +460,85 @@ int Fx_errdiffuse(lua_State* L)
   return 1;
 }
 
+// game-fx (2026-12-25): IntGrid auto-tile rule engine binding.
+// fxd.autotile(grid, rules, seed) ->
+//   grid  = { w=, h=, cells={...} }          (0 = empty)
+//   rules = array of { matchValue=, outValue=, pattern={...}, pw=, ph=,
+//                      chance=, checker=, modX=, modY=, modOffsetX=, modOffsetY= }
+// returns the painted IntGrid cells as an array.
+int Fx_autotile(lua_State* L)
+{
+  fxd::IntGrid g;
+  if (lua_istable(L, 1)) {
+    g.w = optInt(L, 1, "w", 0);
+    g.h = optInt(L, 1, "h", 0);
+    lua_getfield(L, 1, "cells");
+    if (lua_istable(L, -1)) {
+      const lua_Integer n = lua_rawlen(L, -1);
+      g.cells.reserve(size_t(n));
+      for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -1, i);
+        g.cells.push_back(int(luaL_optinteger(L, -1, 0)));
+        lua_pop(L, 1);
+      }
+    }
+    lua_pop(L, 1);
+  }
+
+  std::vector<fxd::AutoTileRule> rules;
+  if (lua_istable(L, 2)) {
+    const lua_Integer nr = lua_rawlen(L, 2);
+    rules.reserve(size_t(nr));
+    for (lua_Integer i = 1; i <= nr; ++i) {
+      lua_rawgeti(L, 2, i);
+      if (lua_istable(L, -1)) {
+        fxd::AutoTileRule r;
+        r.pw = optInt(L, -1, "pw", 3);
+        r.ph = optInt(L, -1, "ph", 3);
+        r.matchValue = optInt(L, -1, "matchValue", 1);
+        r.outValue = optInt(L, -1, "outValue", 1);
+        r.chance = optNum(L, -1, "chance", 1.0);
+        r.checker = optInt(L, -1, "checker", 0);
+        r.modX = optInt(L, -1, "modX", 1);
+        r.modY = optInt(L, -1, "modY", 1);
+        r.modOffsetX = optInt(L, -1, "modOffsetX", 0);
+        r.modOffsetY = optInt(L, -1, "modOffsetY", 0);
+        r.groupId = optInt(L, -1, "groupId", 0);
+        lua_getfield(L, -1, "pattern");
+        if (lua_istable(L, -1)) {
+          const lua_Integer np = lua_rawlen(L, -1);
+          r.pattern.reserve(size_t(np));
+          for (lua_Integer j = 1; j <= np; ++j) {
+            lua_rawgeti(L, -1, j);
+            r.pattern.push_back(int(luaL_optinteger(L, -1, 0)));
+            lua_pop(L, 1);
+          }
+        } else {
+          // 规则未带 pattern => 默认通配 3x3 环(仅中心值门控)
+          r.pattern.assign(9, 0);
+          r.pw = 3;
+          r.ph = 3;
+        }
+        rules.push_back(r); // game-fx: B8 教训——读完全部字段必须入列
+        lua_pop(L, 1);
+      }
+      lua_pop(L, 1);
+    }
+  }
+
+  // arg 3 is a plain number (seed), not a table — read positionally.
+  uint32_t seed = 1;
+  if (lua_isnumber(L, 3)) seed = uint32_t(luaL_checkinteger(L, 3));
+  const std::vector<int> out = fxd::autotileApply(g, rules, seed);
+
+  lua_newtable(L);
+  for (size_t i = 0; i < out.size(); ++i) {
+    lua_pushinteger(L, out[i]);
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  return 1;
+}
+
 const luaL_Reg kFunctions[] = {
   { "noise",    Fx_noise    },
   { "displace", Fx_displace },
@@ -467,6 +547,7 @@ const luaL_Reg kFunctions[] = {
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
   { "errdiffuse", Fx_errdiffuse },
+  { "autotile", Fx_autotile },
   { "listOps",  Fx_listOps  },
   { nullptr, nullptr },
 };
