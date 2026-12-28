@@ -107,7 +107,7 @@ local function target_cel(spr, layerName, frameIndex, create)
 end
 local function ok_result(t)
   t.ok = true
-  print("${RESULT_MARKER}" .. json.encode(t))
+  print(__mcp_marker .. json.encode(t))
 end
 -- Save to the sprite file. Skipped on the live backend (SAVE_FILE=false, set
 -- by the extension): the editor keeps the sprite in memory and saving would
@@ -564,38 +564,48 @@ export const PRELUDE = FIND_LAYER + NORMALIZE_CEL + CEL_IMG + PSET + HELPERS + C
 
 // The self-contained operation script: helpers + body. Both execution modes run
 // this identical text — per-call wraps it in an outer pcall, the worker load()s it.
-export function innerScript(body: string): string {
-  return `${PRELUDE}\n${body}\n`;
+// `__mcp_marker` is declared BEFORE PRELUDE so ok_result closes over it; default
+// equals RESULT_MARKER so live execution is byte-for-byte unchanged.
+export function innerScript(body: string, marker: string = RESULT_MARKER): string {
+  return `local __mcp_marker = ${JSON.stringify(marker)}\n${PRELUDE}\n${body}\n`;
 }
 
 // Wrap an operation body so any Lua error becomes a structured failure result.
-export function wrapScript(body: string): string {
-  return `local __ok, __err = pcall(function()\n${innerScript(body)}end)\nif not __ok then print("${RESULT_MARKER}" .. json.encode({ ok = false, error = tostring(__err) })) end\n`;
+export function wrapScript(body: string, marker: string = RESULT_MARKER): string {
+  return `local __ok, __err = pcall(function()\n${innerScript(body, marker)}end)\nif not __ok then print(${JSON.stringify(marker)} .. json.encode({ ok = false, error = tostring(__err) })) end\n`;
 }
 
-// The persistent worker: read JSON {script} commands from stdin, load+pcall each
-// self-contained script (which prints its own result line). A DONE sentinel is
-// printed after the op fully finishes — Aseprite print is unbuffered, so the
-// node side must not treat the first marker line as completion (post-result
-// side effects like the save=true tail would race with the next queued op).
-// Validated on 1.3.18.
+// The persistent worker: read JSON {script, marker, done} commands from stdin,
+// load+pcall each self-contained script (which prints its own result line).
+// Per-job marker/done strings prevent a script's print/io.write of fixed sentinel
+// strings from forging a result or prematurely ending the job (B52).
+// A DONE sentinel is printed after the op fully finishes — Aseprite print is
+// unbuffered, so the node side must not treat the first marker line as completion
+// (post-result side effects like the save=true tail would race with the next op).
 export const WORKER_SCRIPT = `
 while true do
   local line = io.read("*l")
   if not line then break end
   local dok, cmd = pcall(json.decode, line)
-  if not dok or (type(cmd) ~= "table" and type(cmd) ~= "userdata") or type(cmd.script) ~= "string" then
+  local m, d = nil, nil
+  if dok and (type(cmd) == "table" or type(cmd) == "userdata") then m = cmd.marker; d = cmd.done end
+  if type(m) ~= "string" or type(d) ~= "string" or m:sub(1, 6) ~= "__MCP_" or d:sub(1, 6) ~= "__MCP_" then
     print("${RESULT_MARKER}" .. json.encode({ ok = false, error = "bad command" }))
+    io.write("${RESULT_DONE}\\n")
   else
-    local fn, lerr = load(cmd.script, "op", "t")
-    if not fn then
-      print("${RESULT_MARKER}" .. json.encode({ ok = false, error = tostring(lerr) }))
+    if type(cmd.script) ~= "string" then
+      print(m .. json.encode({ ok = false, error = "bad command" }))
     else
-      local pok, perr = pcall(fn)
-      if not pok then print("${RESULT_MARKER}" .. json.encode({ ok = false, error = tostring(perr) })) end
+      local fn, lerr = load(cmd.script, "op", "t")
+      if not fn then
+        print(m .. json.encode({ ok = false, error = tostring(lerr) }))
+      else
+        local pok, perr = pcall(fn)
+        if not pok then print(m .. json.encode({ ok = false, error = tostring(perr) })) end
+      end
     end
+    io.write(d, "\\n")
   end
-  io.write("${RESULT_DONE}\\n")
   io.flush()
 end
 `;

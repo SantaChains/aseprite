@@ -6,6 +6,9 @@
 // list per session, the triggering call executes normally regardless of whether
 // the client refreshes its list. ASEPRITE_MCP_TOOLS_LOCK=1 opts into strict
 // static lists: disabled domains are hard errors until the process restarts.
+// Protocol note: on MCP 2025-11-25 (our SDK's LATEST_PROTOCOL_VERSION) per-session
+// lists + listChanged are legal; the 2026-07-28 spec (SEP-2567) tightens this so
+// tools/list MUST NOT vary per connection, which TOOLS_LOCK satisfies.
 
 export const OPTIONAL_DOMAINS = [
   "quality",          // lint / bounds / frame diff / histogram

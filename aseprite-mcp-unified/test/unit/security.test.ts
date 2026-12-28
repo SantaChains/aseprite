@@ -3,8 +3,12 @@ import { luaEscape, luaPath, luaColor, parseColor, rejectTraversal, checkImagePa
 import { parseResult, RESULT_MARKER } from "../../src/core/result.js";
 
 describe("security", () => {
-  it("luaEscape escapes backslash, quote, newlines and NUL", () => {
-    expect(luaEscape('a"b\\c\nd\re\0f')).toBe('a\\"b\\\\c\\nd\\re\\0f');
+  it("luaEscape escapes backslash, quote, newlines and NUL as three digits (B50)", () => {
+    expect(luaEscape('a"b\\c\nd\re\0f')).toBe('a\\"b\\\\c\\nd\\re\\000f');
+    // Greedy \ddd must not swallow following digits: \0 + '12' used to decode to byte 12.
+    expect(luaEscape("\0" + "12")).toBe("\\00012");
+    expect(luaEscape("\0" + "7")).toBe("\\0007");
+    expect(luaEscape("\0\0")).toBe("\\000\\000");
   });
 
   it("luaPath normalizes backslashes", () => {

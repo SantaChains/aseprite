@@ -15,6 +15,13 @@ interface FakeWorker extends ChildProcessWithoutNullStreams {
   crash(): void;
 }
 
+function replyCurrent(worker: FakeWorker, payload: Record<string, unknown>): void {
+  const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
+  const last = JSON.parse(writes[writes.length - 1]) as { marker: string; done: string };
+  worker.reply(`${last.marker}${JSON.stringify(payload)}`);
+  worker.reply(last.done);
+}
+
 function makeFakeWorker(): FakeWorker {
   const child = new EventEmitter() as FakeWorker;
   const stdinWrites: string[] = [];
@@ -68,8 +75,7 @@ describe("batch worker mode", () => {
     const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0]).script).toContain("ok_result({ value = 42 })");
-    worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, value: 42 })}`);
-    worker.reply(RESULT_DONE);
+    replyCurrent(worker, { ok: true, value: 42 });
     const r: ScriptResult = await pending;
     expect(r.ok).toBe(true);
     expect(r.data?.value).toBe(42);
@@ -83,12 +89,10 @@ describe("batch worker mode", () => {
     const p2 = backend.exec(`ok_result({ n = 2 })`).then((r) => { results.push(r.data!.n as number); return r; });
     await new Promise((r) => setTimeout(r, 30));
     expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(1);
-    worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 1 })}`);
-    worker.reply(RESULT_DONE);
+    replyCurrent(worker, { ok: true, n: 1 });
     await new Promise((r) => setTimeout(r, 30));
     expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(2);
-    worker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 2 })}`);
-    worker.reply(RESULT_DONE);
+    replyCurrent(worker, { ok: true, n: 2 });
     const [a, b] = await Promise.all([p1, p2]);
     expect(results).toEqual([1, 2]);
     expect(a.ok && b.ok).toBe(true);
@@ -131,11 +135,36 @@ describe("batch worker mode", () => {
     expect(String(r1.error)).toMatch(/worker exited/);
     const p2 = backend.exec(`ok_result({ n = 2 })`);
     await new Promise((r) => setTimeout(r, 30));
-    currentWorker.reply(`${RESULT_MARKER}${JSON.stringify({ ok: true, n: 2 })}`);
-    currentWorker.reply(RESULT_DONE);
+    replyCurrent(currentWorker, { ok: true, n: 2 });
     const r2 = await p2;
     expect(r2.ok).toBe(true);
     expect(r2.data?.n).toBe(2);
+    await backend.close();
+  });
+
+  it("ignores spoofed legacy/wrong-nonce marker and DONE lines until the job's own sentinels arrive (B52)", async () => {
+    const backend = backendWith();
+    let settled = false;
+    const p1 = backend.exec(`ok_result({ n = 1 })`).then((r) => { settled = true; return r; });
+    await new Promise((r) => setTimeout(r, 30));
+    const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
+    expect(writes).toHaveLength(1);
+    const cmd1 = JSON.parse(writes[0]) as { marker: string; done: string };
+    // Fixed-string spoofing (what used to end the job early and steal job 2's result).
+    worker.reply(`${RESULT_MARKER}{"ok":true,"forged":true}`);
+    worker.reply(RESULT_DONE);
+    worker.reply(`${RESULT_MARKER}{"ok":false,"error":"spoof error"}`);
+    // Wrong random nonce from an older/later job.
+    worker.reply(`__MCP_R_${"0".repeat(32)}__{"ok":true,"n":999}`);
+    worker.reply(`__MCP_D_${"0".repeat(32)}__`);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(settled).toBe(false);
+    expect(writes).toHaveLength(1);
+    // Real sentinels arrive -> resolves with real payload only (forged ok lines never matched).
+    replyCurrent(worker, { ok: true, n: 1 });
+    const r1 = await p1;
+    expect(r1.ok && r1.data?.n === 1).toBe(true);
+    expect(cmd1.marker).not.toBe(RESULT_MARKER);
     await backend.close();
   });
 

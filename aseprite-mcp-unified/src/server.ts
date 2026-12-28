@@ -66,16 +66,65 @@ export function allTools(): ToolDef[] {
 
 const TOOLS = allTools();
 const TOOL_MAP = new Map<string, ToolDef>(TOOLS.map((t) => [t.name, t]));
-const SCHEMAS = new Map<string, Record<string, unknown>>();
-function jsonSchema(t: ToolDef): Record<string, unknown> {
-  let s = SCHEMAS.get(t.name);
-  if (!s) {
+interface ToolValidator {
+  schema: z.ZodTypeAny;
+  jsonSchema: Record<string, unknown>;
+  allowedKeys: string[];
+}
+const VALIDATORS = new Map<string, ToolValidator>();
+
+// Build once and cache the compiled zod object (was rebuilt on every tools/call,
+// B51). `.strict()` rejects unknown parameters instead of silently stripping
+// them so a typo like frame_idx never runs with default frame=1.
+function toolValidator(t: ToolDef): ToolValidator {
+  let v = VALIDATORS.get(t.name);
+  if (!v) {
+    const obj = z.object(t.schema).strict();
     // io:"input" keeps .default() fields out of `required`; the "output" mode
     // marks them required and breaks client-side parameter validation.
-    s = z.toJSONSchema(z.object(t.schema), { io: "input" }) as Record<string, unknown>;
-    SCHEMAS.set(t.name, s);
+    const js = z.toJSONSchema(obj, { io: "input" }) as Record<string, unknown>;
+    v = { schema: obj, jsonSchema: js, allowedKeys: Object.keys(t.schema) };
+    VALIDATORS.set(t.name, v);
   }
-  return s;
+  return v;
+}
+
+function jsonSchema(t: ToolDef): Record<string, unknown> {
+  return toolValidator(t).jsonSchema;
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+function formatIssues(t: ToolDef, issues: z.ZodIssue[]): string {
+  const { allowedKeys } = toolValidator(t);
+  return issues.map((i) => {
+    if (i.code === "unrecognized_keys") {
+      const keys = (i as { keys?: string[] }).keys ?? [];
+      const hints = keys.map((k) => {
+        let best: { name: string; d: number } | null = null;
+        for (const name of allowedKeys) {
+          const d = levenshtein(k, name);
+          if (!best || d < best.d) best = { name, d };
+        }
+        return best && best.d <= Math.max(1, Math.floor(k.length / 4))
+          ? `${JSON.stringify(k)} (did you mean ${JSON.stringify(best.name)}?)`
+          : JSON.stringify(k);
+      });
+      return `unknown parameter(s) ${hints.join(", ")}; accepted parameters: ${allowedKeys.join(", ")}`;
+    }
+    return `${i.path.join(".")}: ${i.message}`;
+  }).join("; ");
 }
 
 const asContent = (r: ToolResult) => ({ content: r.content, ...(r.isError ? { isError: true } : {}) });
@@ -124,12 +173,12 @@ export function buildServer(backend: Backend): Server {
         ["Launch Aseprite, open File > MCP Unified Bridge, paste the token from `aseprite-mcp-unified token` and Connect"],
       ));
     }
-    const parsed = z.object(def.schema).safeParse(req.params.arguments ?? {});
+    const parsed = toolValidator(def).schema.safeParse(req.params.arguments ?? {});
     if (!parsed.success) {
-      return asContent(fail(`Invalid arguments for '${name}': ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`));
+      return asContent(fail(`Invalid arguments for '${name}': ${formatIssues(def, parsed.error.issues)}`));
     }
     try {
-      return asContent(await def.handler(parsed.data, { backend }));
+      return asContent(await def.handler(parsed.data as Record<string, any>, { backend }));
     } catch (err) {
       return asContent(fail(`Tool '${name}' crashed: ${err instanceof Error ? err.message : String(err)}`));
     }

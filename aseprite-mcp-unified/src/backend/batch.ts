@@ -10,7 +10,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { RESULT_MARKER, RESULT_DONE, parseResult, type ScriptResult } from "../core/result.js";
+import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
 import { innerScript, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
 import { CAP, type Backend, type ExecOpts } from "./types.js";
@@ -24,8 +24,14 @@ export interface BatchOptions {
   profileDir?: string;
 }
 
+function newMarker(prefix: string): string {
+  return `${prefix}${randomUUID().replace(/-/g, "")}__`;
+}
+
 interface Job {
   script: string;
+  marker: string;
+  done: string;
   lines: string[];
   resolve: (r: ScriptResult) => void;
   timer: NodeJS.Timeout;
@@ -73,7 +79,7 @@ export class BatchBackend implements Backend {
     if (this.closed) return { ok: false, error: "backend closed" };
     if (this.useWorker) {
       try {
-        return await this.execWorker(innerScript(body));
+        return await this.execWorker(body);
       } catch (err) {
         const e = err as Error & { preDispatch?: boolean };
         // Only jobs proven never dispatched to the worker may be replayed in a
@@ -88,18 +94,19 @@ export class BatchBackend implements Backend {
         logDebug(`worker pre-dispatch failure (${e.message}); falling back to process`);
       }
     }
-    return this.execProcess(wrapScript(body));
+    const marker = newMarker("__MCP_R_");
+    return this.execProcess(wrapScript(body, marker), marker);
   }
 
   // ---- per-call process mode ----------------------------------------------
 
-  private async execProcess(script: string): Promise<ScriptResult> {
+  private async execProcess(script: string, marker: string): Promise<ScriptResult> {
     if (this.closed) return { ok: false, error: "backend closed" };
     const tmp = join(tmpdir(), `aseprite-mcp-${randomUUID()}.lua`);
     try {
       await writeFile(tmp, script, "utf-8");
-      const { stdout } = await this.run(["-b", "--script", tmp]);
-      return parseResult(stdout);
+      const { stdout } = await this.run(["-b", "--script", tmp], marker);
+      return parseResult(stdout, marker);
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     } finally {
@@ -107,11 +114,11 @@ export class BatchBackend implements Backend {
     }
   }
 
-  private run(args: string[]): Promise<{ stdout: string; stderr: string }> {
+  private run(args: string[], marker: string = RESULT_MARKER): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       const child = execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024, env: this.childEnv() }, (err, stdout, stderr) => {
         this.inFlight.delete(child);
-        if (err && !(stdout ?? "").includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
+        if (err && !(stdout ?? "").includes(marker)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
         resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
       });
       // Tracked so close() can terminate long exports (multiple concurrent
@@ -179,27 +186,29 @@ export class BatchBackend implements Backend {
     while ((nl = this.buf.indexOf("\n")) !== -1) {
       const line = this.buf.slice(0, nl).trim();
       this.buf = this.buf.slice(nl + 1);
-      if (!this.current) continue;
-      // Marker lines are buffered; the job resolves only on the DONE sentinel
-      // the worker prints after the op fully finishes. Resolving on the first
-      // marker raced with post-result side effects (save=true tail) and let
-      // the next queued op run concurrently with a still-executing op.
-      if (line === RESULT_DONE) {
-        const job = this.current;
+      const cur = this.current;
+      if (!cur) continue;
+      // Only this job's random nonce marker/done lines are accepted: fixed strings
+      // printed by user Lua (or left in stdout) cannot forge a result or end a job.
+      if (line === cur.done) {
         this.current = null;
-        clearTimeout(job.timer);
-        job.resolve(parseResult(job.lines.join("\n")));
+        clearTimeout(cur.timer);
+        cur.resolve(parseResult(cur.lines.join("\n"), cur.marker));
         this.pump();
-      } else if (line.startsWith(RESULT_MARKER)) {
-        this.current.lines.push(line);
+      } else if (line.startsWith(cur.marker)) {
+        cur.lines.push(line);
       }
     }
   }
 
-  private execWorker(script: string): Promise<ScriptResult> {
+  private execWorker(body: string): Promise<ScriptResult> {
     return new Promise<ScriptResult>((resolve, reject) => {
+      const nonce = randomUUID().replace(/-/g, "");
+      const marker = `__MCP_R_${nonce}__`;
+      const done = `__MCP_D_${nonce}__`;
+      const script = innerScript(body, marker);
       // job is declared before the timer so the callback never touches a TDZ binding.
-      const job: Job = { script, lines: [], resolve, timer: undefined as unknown as NodeJS.Timeout };
+      const job: Job = { script, marker, done, lines: [], resolve, timer: undefined as unknown as NodeJS.Timeout };
       job.timer = setTimeout(() => {
         clearTimeout(job.timer);
         // A queued (not yet started) job timing out only means the caller gave
@@ -237,7 +246,7 @@ export class BatchBackend implements Backend {
     const job = this.queue.shift()!;
     this.current = job;
     job.dispatched = true;
-    this.worker.stdin.write(JSON.stringify({ script: job.script }) + "\n");
+    this.worker.stdin.write(JSON.stringify({ script: job.script, marker: job.marker, done: job.done }) + "\n");
   }
 
   private failCurrent(reason: string): void {

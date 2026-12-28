@@ -87,7 +87,8 @@ export function composePixelMap(input: PixelMapInput): Pixel[] {
   return [...byPos.values()];
 }
 
-// Readback: a grid of #rrggbbaa rows -> compact palette + char rows (inverse of draw).
+// Readback: a grid of bare rrggbbaa hex strings (no '#' prefix, as hex_rows emits)
+// -> compact palette + char rows (inverse of draw).
 // Reuses frequent colors as single-char keys; '.' for fully transparent.
 // `omittedColors` reports distinct opaque colors beyond the 62 single-char keys:
 // callers MUST surface a lossy warning when it is > 0 ('.' means keep-in-place

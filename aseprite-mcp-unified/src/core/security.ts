@@ -7,13 +7,15 @@ import { isAbsolute, normalize, resolve, sep } from "node:path";
 import { hexToRgba } from "./color.js";
 
 // Escape a string for safe embedding inside a Lua double-quoted literal.
+// NUL must be \000 (three digits): Lua's \ddd escape is greedy decimal, so "\0"
+// followed by '1'..'9' (or a second digit of the next char) would swallow digits.
 export function luaEscape(s: string): string {
   return s
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')
     .replace(/\n/g, "\\n")
     .replace(/\r/g, "\\r")
-    .replace(/\0/g, "\\0");
+    .replace(/\0/g, "\\000");
 }
 
 // Normalize a filesystem path for Lua (forward slashes, escaped).

@@ -63,18 +63,42 @@ function writeStr(buf: Buffer, pos: number, s: string): number {
   return pos + 1 + bytes;
 }
 
+// Strict length-prefixed string reader: Buffer.toString clamps out-of-range
+// indices instead of throwing, so an unchecked reader can walk past the end of
+// a section forever on a large u32 count (B53 OOM). Always bound-check first.
 function readStr(buf: Buffer, pos: number): [string, number] {
+  if (pos < 0 || pos >= buf.length) throw new Error(`BTA truncated string length at offset ${pos}`);
   const len = buf[pos];
+  if (pos + 1 + len > buf.length) throw new Error(`BTA string length ${len} exceeds section bounds at offset ${pos}`);
   return [buf.toString("utf-8", pos + 1, pos + 1 + len), pos + 1 + len];
 }
+
+const BTA_HEADER_SIZE = 32;
+const BTA_TABLE_SLOTS = 8;
+const BTA_TABLE_SIZE = BTA_TABLE_SLOTS * 12;
+const BTA_MIN_BYTES = BTA_HEADER_SIZE + BTA_TABLE_SIZE + 4; // + CRC32 trailer
+const MAX_IMAGE_BYTES = 0x7fffffff; // 2 GiB single image cap (Node Buffer limit safety)
 
 export function packBta(s: BtaSprite): Buffer {
   if (s.images.length > 0xffff) throw new Error("BTA v2 supports up to 65535 unique images");
   if (s.layers.length > 0xff) throw new Error("BTA v2 supports up to 255 layers");
   if (s.frames.length > 0xffff) throw new Error("BTA v2 supports up to 65535 frames");
+  for (const img of s.images) {
+    if (!Number.isInteger(img.width) || !Number.isInteger(img.height) || img.width < 0 || img.height < 0 || img.width > 0xffff || img.height > 0xffff) {
+      throw new Error(`Invalid BTA image dimensions ${img.width}x${img.height}`);
+    }
+    if (img.rgba.length !== img.width * img.height * 4) {
+      throw new Error(`BTA image rgba length ${img.rgba.length} != width*height*4 (${img.width * img.height * 4})`);
+    }
+  }
   for (const f of s.frames) {
     if (f.imageIndex.length !== s.layers.length) {
       throw new Error(`Frame imageIndex length ${f.imageIndex.length} != layer count ${s.layers.length}`);
+    }
+    for (const idx of f.imageIndex) {
+      if (idx !== NO_IMAGE && (!Number.isInteger(idx) || idx < 0 || idx >= s.images.length)) {
+        throw new Error(`Frame imageIndex ${idx} out of range (images: ${s.images.length})`);
+      }
     }
   }
 
@@ -185,8 +209,8 @@ export function packBta(s: BtaSprite): Buffer {
 }
 
 export function parseBta(buf: Buffer): BtaSprite {
-  if (buf.length < 36 || buf.toString("ascii", 0, 4) !== BTA_MAGIC) {
-    throw new Error("Not a BTA v2 file (bad magic)");
+  if (!Buffer.isBuffer(buf) || buf.length < BTA_MIN_BYTES || buf.toString("ascii", 0, 4) !== BTA_MAGIC) {
+    throw new Error("Not a BTA v2 file (bad magic or truncated header)");
   }
   const storedCrc = buf.readUInt32LE(buf.length - 4);
   if (crc32(buf.subarray(0, buf.length - 4)) !== storedCrc) {
@@ -201,35 +225,70 @@ export function parseBta(buf: Buffer): BtaSprite {
   const tagCount = buf.readUInt32LE(24);
   const imageCount = buf.readUInt32LE(28);
 
+  const payloadStart = BTA_HEADER_SIZE + BTA_TABLE_SIZE;
+  const payloadEnd = buf.length - 4;
   const sections = new Map<number, Buffer>();
+  const sectionOffsets = new Map<number, number>();
   // 8 table slots (96 bytes) precede the payload; a zero id marks the first
-  // reserved slot, so scanning stops before touching payload bytes.
-  for (let i = 0; i < 8; i++) {
-    const tp = 32 + i * 12;
+  // reserved slot. Every listed range must lie strictly inside the payload area
+  // and must not overlap another section (unknown ids are skipped, per spec).
+  for (let i = 0; i < BTA_TABLE_SLOTS; i++) {
+    const tp = BTA_HEADER_SIZE + i * 12;
     const id = buf.readUInt32LE(tp);
     if (id === 0) break;
     const off = buf.readUInt32LE(tp + 4);
     const size = buf.readUInt32LE(tp + 8);
+    if (off < payloadStart || off > payloadEnd || size > payloadEnd - off) {
+      throw new Error(`BTA section ${id} range out of bounds (off=${off}, size=${size})`);
+    }
+    if (sections.has(id)) throw new Error(`BTA duplicate section id ${id}`);
     sections.set(id, buf.subarray(off, off + size));
+    sectionOffsets.set(id, off);
+  }
+  const ranges = [...sections.entries()].map(([id, b]) => {
+    const off = sectionOffsets.get(id)!;
+    return { id, off, end: off + b.length };
+  }).sort((a, b) => a.off - b.off);
+  for (let i = 1; i < ranges.length; i++) {
+    if (ranges[i].off < ranges[i - 1].end) throw new Error(`BTA overlapping sections ${ranges[i - 1].id} and ${ranges[i].id}`);
+  }
+  for (const id of Object.values(SECTION_IDS)) {
+    if (!sections.has(id)) throw new Error(`BTA missing required section ${id}`);
   }
 
-  // IMAGES
+  // IMAGES — each entry is >= 8 bytes; verify counts before iterating and bound
+  // decompressed size to the exact pixel byte length (anti decompression bomb).
   const sec = sections.get(SECTION_IDS.images)!;
+  if (imageCount > Math.floor(sec.length / 8)) throw new Error(`BTA imageCount ${imageCount} exceeds section data`);
   const images: BtaImage[] = [];
   let p = 0;
   for (let i = 0; i < imageCount; i++) {
+    if (p + 8 > sec.length) throw new Error("BTA truncated image header");
     const w = sec.readUInt16LE(p);
     const h = sec.readUInt16LE(p + 2);
     const compLen = sec.readUInt32LE(p + 4);
-    images.push({ width: w, height: h, rgba: inflateSync(sec.subarray(p + 8, p + 8 + compLen)) });
+    if (p + 8 + compLen > sec.length) throw new Error("BTA compressed image length exceeds section bounds");
+    const expected = w * h * 4;
+    if (expected > MAX_IMAGE_BYTES) throw new Error(`BTA image dimensions too large: ${w}x${h}`);
+    let rgba: Buffer;
+    try {
+      rgba = inflateSync(sec.subarray(p + 8, p + 8 + compLen), { maxOutputLength: expected + 1 });
+    } catch (err) {
+      throw new Error(`BTA image inflate failed: ${(err as Error).message}`);
+    }
+    if (rgba.length !== expected) throw new Error(`BTA inflated image size ${rgba.length} != expected ${expected}`);
+    images.push({ width: w, height: h, rgba });
     p += 8 + compLen;
   }
+  if (p !== sec.length) throw new Error("BTA images section has trailing bytes");
 
-  // LAYERS
+  // LAYERS — min 5 bytes per entry (4 fixed + 1 u8 length)
   const ls = sections.get(SECTION_IDS.layers)!;
+  if (layerCount > Math.floor(ls.length / 5)) throw new Error(`BTA layerCount ${layerCount} exceeds section data`);
   const layers: BtaLayer[] = [];
   p = 0;
   for (let i = 0; i < layerCount; i++) {
+    if (p + 5 > ls.length) throw new Error("BTA truncated layer header");
     const visible = ls[p] === 1;
     const blendMode = ls[p + 1];
     const opacity = ls[p + 2];
@@ -237,9 +296,12 @@ export function parseBta(buf: Buffer): BtaSprite {
     layers.push({ name, visible, blendMode, opacity });
     p = np;
   }
+  if (p !== ls.length) throw new Error("BTA layers section has trailing bytes");
 
-  // FRAMES
+  // FRAMES — exact byte size = 4*frameCount (durations) + 4*frameCount*layerCount (indices)
   const fs = sections.get(SECTION_IDS.frames)!;
+  const expectedFramesBytes = 4 * frameCount + 4 * frameCount * layerCount;
+  if (fs.length !== expectedFramesBytes) throw new Error(`BTA frames section size ${fs.length} != expected ${expectedFramesBytes}`);
   const frames: BtaFrame[] = [];
   p = 0;
   for (let i = 0; i < frameCount; i++) {
@@ -248,16 +310,20 @@ export function parseBta(buf: Buffer): BtaSprite {
   }
   for (const f of frames) {
     for (let l = 0; l < layerCount; l++) {
-      f.imageIndex.push(fs.readUInt32LE(p) >>> 0);
+      const idx = fs.readUInt32LE(p) >>> 0;
+      if (idx !== NO_IMAGE && idx >= imageCount) throw new Error(`BTA frame imageIndex ${idx} out of range (${imageCount} images)`);
+      f.imageIndex.push(idx);
       p += 4;
     }
   }
 
-  // TAGS
+  // TAGS — min 6 bytes per entry (5 fixed + 1 u8 length)
   const ts = sections.get(SECTION_IDS.tags)!;
+  if (tagCount > Math.floor(ts.length / 6)) throw new Error(`BTA tagCount ${tagCount} exceeds section data`);
   const tags: BtaTag[] = [];
   p = 0;
   for (let i = 0; i < tagCount; i++) {
+    if (p + 6 > ts.length) throw new Error("BTA truncated tag header");
     const from = ts.readUInt16LE(p);
     const to = ts.readUInt16LE(p + 2);
     const direction = ts[p + 4];
@@ -265,6 +331,7 @@ export function parseBta(buf: Buffer): BtaSprite {
     tags.push({ name, from, to, direction });
     p = np;
   }
+  if (p !== ts.length) throw new Error("BTA tags section has trailing bytes");
 
   return { width, height, images, layers, frames, tags };
 }

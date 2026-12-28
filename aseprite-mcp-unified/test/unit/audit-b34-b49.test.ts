@@ -169,8 +169,9 @@ describe("B35 batch worker single-flight init and queued failure settlement", ()
       // Drain sequentially like worker.lua does (one command at a time).
       for (let i = 0; i < 8; i++) {
         await waitFor(() => worker.writes.length > i, 2000, `write ${i}`);
-        worker.reply(`${RESULT_MARKER}{"ok":true,"n":${i}}`);
-        worker.reply("__MCP_JOB_DONE__");
+        const cmd = JSON.parse(worker.writes[i]) as { marker: string; done: string };
+        worker.reply(`${cmd.marker}{"ok":true,"n":${i}}`);
+        worker.reply(cmd.done);
       }
       const results = await Promise.all(pending);
       expect(results.every((r) => r.ok)).toBe(true);

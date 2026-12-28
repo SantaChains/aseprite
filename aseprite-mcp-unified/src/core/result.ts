@@ -20,13 +20,16 @@ export interface ScriptResult {
 // step like save=true failing inside the same wrapper). An error marker
 // always wins: success-looking output must never mask a real failure —
 // silent-loss bugs like I1/I4 are exactly what this guards against.
-export function parseResult(stdout: string): ScriptResult {
+// `marker` defaults to RESULT_MARKER (used by the live bridge's captured lines);
+// batch process/worker executions pass a per-job random marker so a script's own
+// print("__MCP_RESULT__...") cannot forge or preempt a result (B52).
+export function parseResult(stdout: string, marker: string = RESULT_MARKER): ScriptResult {
   const parsed: { ok?: boolean; error?: unknown; data?: unknown }[] = [];
   let parseError: string | undefined;
   for (const line of stdout.split("\n")) {
     const trimmed = line.trimStart();
-    if (!trimmed.startsWith(RESULT_MARKER)) continue;
-    const payload = trimmed.slice(RESULT_MARKER.length).trim();
+    if (!trimmed.startsWith(marker)) continue;
+    const payload = trimmed.slice(marker.length).trim();
     try {
       parsed.push(JSON.parse(payload));
     } catch {
