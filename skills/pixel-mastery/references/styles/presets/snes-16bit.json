@@ -1,0 +1,36 @@
+{
+  "id": "snes-16bit",
+  "name": "SNES 16-bit Console",
+  "mode": "STRICT",
+  "palette": "resurrect-64",
+  "paletteLock": true,
+  "maxColors": 16,
+  "hardColorBudget": true,
+  "outline": "selout",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.12,
+  "dither": "none",
+  "ditherPatchMax": 0.12,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.1,
+  "light": "top-left",
+  "minDynamicRange": 0.32,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "柔和彩度色带 + 暖色高光/紫蓝阴影（色相偏移），选择性内描边（selout），少抖动的色块雕塑。",
+  "strictNotes": "硬件单精灵 16 色（15 实色+透明），paletteLock 默认锁 resurrect-64 模拟 SNES 温暖色域；做复古 SNES 时建议改用 extract 自参考游戏色板并锁定。",
+  "commonPitfalls": [
+    "滥用 AA 把外轮廓糊掉（SNES 分辨率仅 256×224，像素颗粒感是特征）",
+    "每个材质都做彩虹渐变",
+    "平铺云/草地无簇结构"
+  ],
+  "referenceArtists": [
+    "A Link to the Past",
+    "Chrono Trigger",
+    "Secret of Mana",
+    "Final Fantasy VI"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

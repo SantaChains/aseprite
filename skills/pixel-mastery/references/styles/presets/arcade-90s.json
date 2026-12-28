@@ -1,0 +1,36 @@
+{
+  "id": "arcade-90s",
+  "name": "90s Arcade (CPS-2 / Neo-Geo)",
+  "mode": "INSPIRED",
+  "palette": "#101018,#28243c,#544860,#8c7c8c,#c4b8c0,#fff4f0,#3c1018,#781824,#b82828,#ec4424,#fc7c34,#fcb84c,#ffe888,#1c3c1c,#346c2c,#58a43c,#94d850,#d4f890,#14243c,#244c7c,#3c84c4,#68bce8,#b0ecff,#481c5c,#7c2c94,#bc4cc4,#f084e0,#342e40,#5e5868,#e4d4c8,#40948c,#8c3c70",
+  "paletteLock": true,
+  "maxColors": 32,
+  "hardColorBudget": true,
+  "outline": "full-dark",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.25,
+  "dither": "selective",
+  "ditherPatchMax": 0.28,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.11,
+  "light": "top-left",
+  "minDynamicRange": 0.42,
+  "lockAnimationPalette": true,
+  "churnMax": 0.55,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "拳皇/街霸/CPS-2 角色与大型 Boss 级细节：饱满肉感与金属高光、深色实线外轮廓、内部排线过渡（hatching）。",
+  "strictNotes": "forbidUniformDurations=true：街机动画灵魂是非均匀帧时（预备 80ms / 出招 40ms / 收招 120ms）。大角色建议 64×64 起步。",
+  "commonPitfalls": [
+    "肌肉/衣褶画成平行等距排线（banding）",
+    "高光过碎像撒盐而不是沿结构切面",
+    "全动作一个帧速像幻灯片"
+  ],
+  "referenceArtists": [
+    "Metal Slug (SNK)",
+    "Street Fighter Alpha 3",
+    "King of Fighters '98",
+    "Garou: Mark of the Wolves"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

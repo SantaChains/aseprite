@@ -1,0 +1,35 @@
+{
+  "id": "hd2d-sprite",
+  "name": "HD-2D Sprite Layer (Octopath-like)",
+  "mode": "INSPIRED",
+  "palette": "#10121e,#22283e,#3a4462,#5a6488,#8a96b8,#c8d0e8,#f8f4e8,#3c2020,#6c3830,#a8583c,#d88854,#f4bc7c,#fff0c0,#1e3c2c,#345e40,#528c54,#82bc6c,#c4e8a0,#1e3054,#2e5288,#4c84c4,#80b8ec,#4c2c5c,#7c4c8c,#b884c4,#e4c0f0,#d4b46c,#6c4c3c,#a43c3c,#3c7868,#704878,#ece4d4",
+  "paletteLock": true,
+  "maxColors": 32,
+  "hardColorBudget": false,
+  "outline": "none",
+  "aa": "none",
+  "aaRatioMax": 0.03,
+  "dither": "none",
+  "ditherPatchMax": 0.08,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.1,
+  "light": "top-left",
+  "minDynamicRange": 0.34,
+  "lockAnimationPalette": true,
+  "churnMax": 0.35,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "精致 2D 像素精灵叠加在现代光影/景深场景上（精灵本体保持硬边纯像素，光影交给引擎而非烘进像素）。",
+  "strictNotes": "HD-2D 的像素精灵本体要干净硬边（outline=none 靠色块明暗分离，aa=none），景深/泛光/体积光应放在 Godot/Unity 后处理层，不要烘进像素贴图。",
+  "commonPitfalls": [
+    "把引擎泛光和软阴影画进 sprite 导致移动时边缘糊边",
+    "角色像素尺度和场景地砖不一致（mixels）",
+    "贴图导入引擎未关 Filter（线性过滤糊成一片）"
+  ],
+  "referenceArtists": [
+    "Octopath Traveler",
+    "Triangle Strategy",
+    "Sea of Stars (纯像素非 HD2D，注意区分)"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

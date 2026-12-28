@@ -1,0 +1,33 @@
+{
+  "id": "monochrome-ramp",
+  "name": "Monochrome Single-Hue Ramp",
+  "mode": "INSPIRED",
+  "palette": "#121018,#342e40,#5e566e,#938aa4,#c6bfd4,#f6f2ff",
+  "paletteLock": true,
+  "maxColors": 6,
+  "hardColorBudget": true,
+  "outline": "any",
+  "aa": "none",
+  "aaRatioMax": 0.02,
+  "dither": "selective",
+  "ditherPatchMax": 0.3,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.1,
+  "light": "top-left",
+  "minDynamicRange": 0.6,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "单一色相 5-6 阶色带（如冰蓝、琥珀、暗紫），靠明度节奏与簇结构完成全部造型。",
+  "strictNotes": "极适合做单色主题皮肤或 UI 图标。换色相时用 pixel_palette.py ramp <baseHex> --steps 6 生成再替换 palette。",
+  "commonPitfalls": [
+    "色带相邻明度太近（OKL ΔL < 0.10）导致层级分不清",
+    "明度最高色面积过大显刺眼"
+  ],
+  "referenceArtists": [
+    "单色 roguelike 系列",
+    "Lospec 单色 Weekly Challenge"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

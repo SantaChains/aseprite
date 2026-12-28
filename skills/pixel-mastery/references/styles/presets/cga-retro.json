@@ -1,0 +1,34 @@
+{
+  "id": "cga-retro",
+  "name": "CGA Mode 4 (4-color)",
+  "mode": "STRICT",
+  "palette": "cga-mode-4-palette-1",
+  "paletteLock": true,
+  "maxColors": 4,
+  "hardColorBudget": true,
+  "outline": "none",
+  "aa": "none",
+  "aaRatioMax": 0.015,
+  "dither": "heavy",
+  "ditherPatchMax": 0.7,
+  "orphan8Warn": 0.08,
+  "orphan8Fail": 0.15,
+  "light": "top-left",
+  "minDynamicRange": 0.6,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "黑/青/品红/白（Palette 1 高亮）或黑/绿/红/黄（Palette 0），粗粝网点与强符号剪影。",
+  "strictNotes": "必须全套 4 色严格锁死；换调色板变体用 --palette cga-mode-4-palette-0 并同步 spec.palette。",
+  "commonPitfalls": [
+    " Palette 0 与 Palette 1 混在一幅画",
+    "灰度过渡",
+    "细线条在 4 色下断裂"
+  ],
+  "referenceArtists": [
+    "8088 MPH / CGA demoscene",
+    "CGA 像素插画圈 (pixeljoint CGA weekly)"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

@@ -1,0 +1,35 @@
+{
+  "id": "pixel-noir",
+  "name": "Pixel Noir (high-contrast ink)",
+  "mode": "INSPIRED",
+  "palette": "#0a0a0c,#1a1a20,#363640,#4c4c58,#686870,#b8b8c0,#f2f2f5,#8c1424,#d42038,#ff6a70",
+  "paletteLock": true,
+  "maxColors": 10,
+  "hardColorBudget": true,
+  "outline": "full-dark",
+  "aa": "none",
+  "aaRatioMax": 0.02,
+  "dither": "selective",
+  "ditherPatchMax": 0.25,
+  "orphan8Warn": 0.04,
+  "orphan8Fail": 0.08,
+  "light": "top-left",
+  "minDynamicRange": 0.65,
+  "lockAnimationPalette": true,
+  "churnMax": 0.35,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "极黑墨块与刺目留白（Sin City / 木刻版画感），可选单一猩红强调色点缀视线焦点。",
+  "strictNotes": "minDynamicRange=0.65 强制高反差；灰阶只作中间过渡窄带，画面面积应被纯黑与纯白主导。红色强调面积 <5%。",
+  "commonPitfalls": [
+    "灰色调平均分布变成普通黑白插画",
+    "给所有边缘都加黑边导致剪影糊成一团",
+    "红色强调到处乱用失去焦点"
+  ],
+  "referenceArtists": [
+    "Frank Miller (Sin City)",
+    "Mike Mignola (Hellboy)",
+    "Downwell 高反差配色"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

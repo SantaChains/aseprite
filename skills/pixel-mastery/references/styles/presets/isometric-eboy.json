@@ -1,0 +1,35 @@
+{
+  "id": "isometric-eboy",
+  "name": "Isometric 2:1 (eBoy-style)",
+  "mode": "INSPIRED",
+  "palette": "#121820,#222c38,#34404e,#4c5a68,#6c7a86,#98a4ac,#d0d8dc,#f4f4f0,#3c1814,#682c20,#984834,#c4744c,#e8a478,#f8d0a8,#4a3420,#785838,#a88458,#d0b888,#1c4438,#2c6c50,#4c9c6c,#8cd494,#1c3c68,#2c64a4,#4894d4,#88c8f0,#68243c,#a84458,#dc7868,#e8b428,#e8d44c,#d45c3c",
+  "paletteLock": true,
+  "maxColors": 32,
+  "hardColorBudget": true,
+  "outline": "none",
+  "aa": "none",
+  "aaRatioMax": 0.02,
+  "dither": "none",
+  "ditherPatchMax": 0.08,
+  "orphan8Warn": 0.03,
+  "orphan8Fail": 0.07,
+  "light": "top-left",
+  "minDynamicRange": 0.38,
+  "lockAnimationPalette": true,
+  "churnMax": 0.3,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "严格 2:1 斜线（每 2 像素水平推进 1 像素垂直），三面明度三分法（顶亮/左中/右暗），无缝街区城市感，干净硬边无 AA。",
+  "strictNotes": "等距 2:1 像素线最忌阶梯断线：同一条斜线必须严格 (2,1) 周期。默认 0 AA，因为 2:1 线本身平滑。推荐用本卡自带的 32 色城市色板或自定义 .hex。",
+  "commonPitfalls": [
+    "斜线出现 1:1 与 2:1 混杂的 jaggie",
+    "顶/左/右三面明度差不一致（尤其转角块）",
+    "不同高度层边缘没对齐网格"
+  ],
+  "referenceArtists": [
+    "eBoy",
+    "James Marsh (iso50)",
+    "PixelJoint 等距周赛"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

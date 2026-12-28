@@ -1,0 +1,36 @@
+{
+  "id": "genesis-md",
+  "name": "Sega Genesis / Mega Drive",
+  "mode": "STRICT",
+  "palette": "#000000,#ffffff,#3c3c3c,#6c6c6c,#9c9c9c,#d4d4d4,#7c1400,#b42800,#e45818,#fc9458,#fca8b4,#a80058,#005800,#00a800,#58d8fc,#0000a8",
+  "paletteLock": true,
+  "maxColors": 16,
+  "hardColorBudget": true,
+  "outline": "full-dark",
+  "aa": "none",
+  "aaRatioMax": 0.02,
+  "dither": "ordered",
+  "ditherPatchMax": 0.35,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.1,
+  "light": "top-left",
+  "minDynamicRange": 0.4,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "冷峻对比、黑色硬朗外轮廓、蓝紫/青色环境反光，受控 2×2 抖动与强金属感。",
+  "strictNotes": "MD 每 16×16 块用 16 色线板之一（全屏 4 条 16 色线板）；本契约 paletteLock 锁推荐 16 色跨材质子集。若还原 Sonic 水面/草地，请换用对应游戏提取色板。",
+  "commonPitfalls": [
+    "用 SNES 的柔化 selout 画 MD（MD 更依赖硬黑边）",
+    "无规则长条噪点假抖动",
+    "高光色相不偏移只拉白"
+  ],
+  "referenceArtists": [
+    "Streets of Rage 2",
+    "Sonic 2/3",
+    "Phantasy Star IV",
+    "Gunstar Heroes"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

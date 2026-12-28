@@ -1,0 +1,35 @@
+{
+  "id": "pastel-dream",
+  "name": "Pastel Dream / Cozy Low-contrast",
+  "mode": "INSPIRED",
+  "palette": "#2d2440,#514168,#806699,#b397c9,#e0cce8,#8c4668,#c46c8c,#f29eb4,#ffd0dc,#a8643c,#d89458,#f8c888,#fff0c8,#3c6c68,#6aa89c,#a8dcc8,#5884b8,#8cbcf0,#c4e4ff,#b8e0a8",
+  "paletteLock": true,
+  "maxColors": 20,
+  "hardColorBudget": true,
+  "outline": "selout",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.15,
+  "dither": "none",
+  "ditherPatchMax": 0.12,
+  "orphan8Warn": 0.05,
+  "orphan8Fail": 0.1,
+  "light": "top-left",
+  "minDynamicRange": 0.22,
+  "lockAnimationPalette": true,
+  "churnMax": 0.35,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "低刺激奶油/粉紫/薄荷色域，无纯黑描边（selout 用深紫/深棕），圆润簇形与治愈氛围。",
+  "strictNotes": "minDynamicRange 降至 0.22，因为低对比是该风格本体——但主体与背景仍需靠色温（冷背景暖主体）拉开层级。",
+  "commonPitfalls": [
+    "为了‘柔和’把对比拉没导致主体糊在背景里",
+    "使用纯白 #ffffff 高光破坏奶油色温",
+    "曲线轮廓阶梯锯齿不齐"
+  ],
+  "referenceArtists": [
+    "A Short Hike (低像素部分)",
+    "Cozy Grove",
+    "Usagi/粉彩像素社团"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

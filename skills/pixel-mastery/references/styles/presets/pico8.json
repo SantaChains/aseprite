@@ -1,0 +1,35 @@
+{
+  "id": "pico8",
+  "name": "PICO-8 Fantasy Console",
+  "mode": "STRICT",
+  "palette": "pico-8",
+  "paletteLock": true,
+  "maxColors": 16,
+  "hardColorBudget": true,
+  "outline": "any",
+  "aa": "none",
+  "aaRatioMax": 0.015,
+  "dither": "selective",
+  "ditherPatchMax": 0.35,
+  "orphan8Warn": 0.06,
+  "orphan8Fail": 0.12,
+  "light": "top-left",
+  "minDynamicRange": 0.35,
+  "lockAnimationPalette": true,
+  "churnMax": 0.45,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "复古玩具感 16 色（含暗酒红 #7e2553、靛蓝 #1d2b53），高辨识轮廓，色板交错制造次级色。",
+  "strictNotes": "全屏严格 16 色（非单精灵 16 色）！PICO-8 分辨率 128×128。需要柔和过渡时优先用 #83769c 或 #ab5236 等过渡色卡，而非新增颜色。",
+  "commonPitfalls": [
+    "把 PICO-8 色板当普通 16 色板用而丢掉其低饱和灰紫过渡（#5f574f）",
+    "128×128 画布上塞超精细噪点",
+    "全黑 #000000 描边配 #ff004d 纯红无暗红过渡"
+  ],
+  "referenceArtists": [
+    "Celeste Classic",
+    "Dusk Child",
+    "PICO-8 demoscene"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

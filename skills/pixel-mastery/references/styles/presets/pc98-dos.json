@@ -1,0 +1,35 @@
+{
+  "id": "pc98-dos",
+  "name": "PC-98 / DOS VGA 16-color",
+  "mode": "STRICT",
+  "palette": "#000000,#000084,#840000,#840084,#008400,#008484,#848400,#c6c6c6,#424242,#4242ff,#ff4242,#ff42ff,#42ff42,#42ffff,#ffff42,#ffffff",
+  "paletteLock": true,
+  "maxColors": 16,
+  "hardColorBudget": true,
+  "outline": "full-dark",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.12,
+  "dither": "heavy",
+  "ditherPatchMax": 0.6,
+  "orphan8Warn": 0.08,
+  "orphan8Fail": 0.15,
+  "light": "top-left",
+  "minDynamicRange": 0.42,
+  "lockAnimationPalette": true,
+  "churnMax": 0.45,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "纯原色高纯度 16 色、CRT 扫描线感、棋盘抖动造色（紫+蓝=冷紫，黄+红=橙），肖像与静态场景强。",
+  "strictNotes": "硬件 16 色锁死（注意 PC-98 青是 #008484、黄偏橄榄 #848400 的经典模拟器映射）。抖动是该风格的表达主体，因此允许 heavy。",
+  "commonPitfalls": [
+    "把 ANSI 16 色直接调亮成荧光糖果色",
+    "用非棋盘式随机噪点抖动",
+    "高纯度青/品红直接大面积铺底刺眼"
+  ],
+  "referenceArtists": [
+    "東方 Project 旧作 (Th01-05)",
+    "Yu-No",
+    "Randar/DOS demoscene"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

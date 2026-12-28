@@ -1,0 +1,35 @@
+{
+  "id": "dither-heavy",
+  "name": "Dither-Heavy Painterly",
+  "mode": "INSPIRED",
+  "palette": "dawnbringer-32",
+  "paletteLock": true,
+  "maxColors": 32,
+  "hardColorBudget": true,
+  "outline": "selout",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.18,
+  "dither": "heavy",
+  "ditherPatchMax": 1.0,
+  "orphan8Warn": 0.08,
+  "orphan8Fail": 0.16,
+  "light": "top-left",
+  "minDynamicRange": 0.4,
+  "lockAnimationPalette": true,
+  "churnMax": 0.35,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "大面积受控 2×2 / 非线性手工抖动塑造肌理与体积过渡（类似 Sukabu、Monolith 场景）。",
+  "strictNotes": "抖动阈值放宽到 1.0，但注意：允许风格性抖动不等于允许随机噪点。抖动矩阵必须均匀（2×2 棋盘比例高）而非碎点乱撒。",
+  "commonPitfalls": [
+    "把 Bayer 矩阵无脑套全图导致机械感",
+    "亮部也做抖动导致高光发灰",
+    "颜色簇与抖动格混成彩纸屑"
+  ],
+  "referenceArtists": [
+    "Pixel art 圈 Sukabu",
+    "DawnBringer",
+    "Mørket"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

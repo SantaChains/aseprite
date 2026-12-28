@@ -1,0 +1,35 @@
+{
+  "id": "roguelike-tiles",
+  "name": "Roguelike / Dungeon Tiles",
+  "mode": "INSPIRED",
+  "palette": "#101014,#1e1e28,#363640,#54545e,#787880,#a8a8b0,#dcdce0,#4a2820,#7a4230,#ad6c48,#d4a06a,#3c5438,#5c8450,#8cb870,#385068,#68a0b8",
+  "paletteLock": true,
+  "maxColors": 16,
+  "hardColorBudget": true,
+  "outline": "selout",
+  "aa": "none",
+  "aaRatioMax": 0.02,
+  "dither": "none",
+  "ditherPatchMax": 0.1,
+  "orphan8Warn": 0.06,
+  "orphan8Fail": 0.12,
+  "light": "top-left",
+  "minDynamicRange": 0.3,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "16×16 / 32×32 小格瓦片与桌面小图标，高识别剪影、可读性第一，地面/墙体需无缝平铺。",
+  "strictNotes": "默认 16 色约束，若为 16×16 小瓦片建议 --max-colors 8 进一步压缩。交付瓦片必须跑 pixel_pipeline.py seam-check 与 autotile 校验。",
+  "commonPitfalls": [
+    "地砖边缘有 1px 高对比花纹导致平铺网格显形",
+    "单个瓦片画成孤岛导致拼接不连续",
+    "道具图标缩小后特征丢失"
+  ],
+  "referenceArtists": [
+    "Brogue (Brian Walker)",
+    "Dwarf Fortress tilesets",
+    "Tiled / 0x72 DungeonTileset"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

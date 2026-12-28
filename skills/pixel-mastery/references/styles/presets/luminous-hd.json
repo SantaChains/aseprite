@@ -1,0 +1,35 @@
+{
+  "id": "luminous-hd",
+  "name": "Luminous Detailed Pixel (glow)",
+  "mode": "INSPIRED",
+  "palette": "aap-64",
+  "paletteLock": true,
+  "maxColors": 40,
+  "hardColorBudget": false,
+  "outline": "selout",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.22,
+  "dither": "selective",
+  "ditherPatchMax": 0.2,
+  "orphan8Warn": 0.06,
+  "orphan8Fail": 0.12,
+  "light": "top-left",
+  "minDynamicRange": 0.5,
+  "lockAnimationPalette": false,
+  "churnMax": 0.45,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "深邃暗部衬托高亮发光体（霓虹/魔法/烛火），多阶色带与受控辉光色阶（非透明模糊）。",
+  "strictNotes": "发光严禁用半透明 alpha 叠加！用离散色阶环（外暗内亮、环宽递减）表达辉光。semiAlphaAllowed 仍为 false。",
+  "commonPitfalls": [
+    "用软笔刷画发光后缩小，产生大量半透明像素与离板色",
+    "暗部也铺满高饱和颜色，衬不出光源",
+    "高光只有白没有色温倾向"
+  ],
+  "referenceArtists": [
+    "Jubilee (PixelJoint)",
+    "Cyangmou",
+    "Luminescent / Dead Cells 发光资产"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

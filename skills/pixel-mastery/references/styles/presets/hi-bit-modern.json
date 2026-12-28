@@ -1,0 +1,36 @@
+{
+  "id": "hi-bit-modern",
+  "name": "Hi-Bit Modern (Dead Cells lineage)",
+  "mode": "INSPIRED",
+  "palette": "#0d0e17,#1d1f2e,#31344c,#4d5173,#767ca3,#adb4d6,#eef2ff,#2b1524,#591c33,#94293c,#cc3f3f,#ef6440,#f7944d,#ffc36b,#ffe8a3,#1b2f2a,#2e5241,#4b7f58,#77b86e,#bce39a,#1a2c4e,#274a80,#3d75b8,#6caae8,#a8dcf8,#3a1f54,#64388c,#9b59c6,#d48ae0,#f4b8d8,#191420,#c85078",
+  "paletteLock": true,
+  "maxColors": 32,
+  "hardColorBudget": false,
+  "outline": "selout",
+  "aa": "internal-selective",
+  "aaRatioMax": 0.25,
+  "dither": "none",
+  "ditherPatchMax": 0.12,
+  "orphan8Warn": 0.06,
+  "orphan8Fail": 0.12,
+  "light": "top-left",
+  "minDynamicRange": 0.42,
+  "lockAnimationPalette": true,
+  "churnMax": 0.5,
+  "forbidUniformDurations": true,
+  "visualFingerprint": "现代动作独立游戏主流：丰富色带 + 有色 selout + 局部内 AA，帧动画夸张 squash/stretch 与强拖影。",
+  "strictNotes": "允许少量内 AA（aaRatioMax=0.25），但外轮廓仍硬。maxColors=32 为软参考（hardColorBudget=false），paletteLock 为 true 时离板色仍 FAIL——若需扩色请先 snap 或更新色板。",
+  "commonPitfalls": [
+    "把‘高清像素’画成半写实平滑渐变（缩略图像素边界全消失）",
+    "所有材质共用同一明度曲线",
+    "攻击动作无预备帧只有命中帧"
+  ],
+  "referenceArtists": [
+    "Dead Cells (Motion Twin)",
+    "Noita",
+    "Eastward",
+    "Sea of Stars"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

@@ -1,0 +1,34 @@
+{
+  "id": "bit-1",
+  "name": "1-Bit Monochrome",
+  "mode": "STRICT",
+  "palette": "bit-1",
+  "paletteLock": true,
+  "maxColors": 2,
+  "hardColorBudget": true,
+  "outline": "none",
+  "aa": "none",
+  "aaRatioMax": 0.015,
+  "dither": "selective",
+  "ditherPatchMax": 0.35,
+  "orphan8Warn": 0.04,
+  "orphan8Fail": 0.09,
+  "light": "top-left",
+  "minDynamicRange": 0.9,
+  "lockAnimationPalette": true,
+  "churnMax": 0.45,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "纯黑白两色，负形即轮廓，黑白交界用手工簇纹理而非平滑灰度过渡。",
+  "strictNotes": "全画仅 1 种墨色 + 背景色（2 色）。小尺寸主体用实心黑剪影；细节只靠留白与簇纹理。",
+  "commonPitfalls": [
+    "任何灰色抗锯齿都会破功（aaRatioMax=0.015）",
+    "抖动网纹铺满整片阴影导致脏",
+    "轮廓与内部细节同色时失去层级"
+  ],
+  "referenceArtists": [
+    "Hunted Cow / 1-bit roguelikes",
+    "Minit (Jan Willem Nijman, Kitty Calis)"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

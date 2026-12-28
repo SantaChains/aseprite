@@ -1,0 +1,34 @@
+{
+  "id": "gameboy-dmg",
+  "name": "Game Boy DMG (4-shade olive)",
+  "mode": "STRICT",
+  "palette": "game-boy-dmg",
+  "paletteLock": true,
+  "maxColors": 4,
+  "hardColorBudget": true,
+  "outline": "full-dark",
+  "aa": "none",
+  "aaRatioMax": 0.015,
+  "dither": "selective",
+  "ditherPatchMax": 0.3,
+  "orphan8Warn": 0.06,
+  "orphan8Fail": 0.12,
+  "light": "top-left",
+  "minDynamicRange": 0.45,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "黄绿 4 阶橄榄绿（#0f380f/#306230/#8bac0f/#9bbc0f），深绿实描边，高光用留白。",
+  "strictNotes": "硬件 4 色；单精灵建议只用 3 个可见色（最深描边 + 中间调 + 最亮底/高光）以免 muddy。硬件原色与经典偏色版（gameboy-dmg-classic）可互换，但同一项目内统一。",
+  "commonPitfalls": [
+    "背景也铺满 4 色导致主体跳不出",
+    "全精灵用满 4 色且彼此等面积",
+    "滥用 50% 抖动当阴影"
+  ],
+  "referenceArtists": [
+    "Link's Awakening DX 原版美术",
+    "Pokemon Red/Green 精灵"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}

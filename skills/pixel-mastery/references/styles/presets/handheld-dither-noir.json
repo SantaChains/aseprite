@@ -1,0 +1,34 @@
+{
+  "id": "handheld-dither-noir",
+  "name": "Handheld 1-Bit Dither Noir",
+  "mode": "INSPIRED",
+  "palette": "grayscale-4",
+  "paletteLock": true,
+  "maxColors": 4,
+  "hardColorBudget": true,
+  "outline": "none",
+  "aa": "none",
+  "aaRatioMax": 0.015,
+  "dither": "heavy",
+  "ditherPatchMax": 1.0,
+  "orphan8Warn": 0.1,
+  "orphan8Fail": 0.2,
+  "light": "top",
+  "minDynamicRange": 0.75,
+  "lockAnimationPalette": true,
+  "churnMax": 0.4,
+  "forbidUniformDurations": false,
+  "visualFingerprint": "4 阶灰（纯黑/深灰/浅灰/白）或黑白两色加大面积规则网点，压抑氛围与强空气透视。",
+  "strictNotes": "用 grayscale-4 可画网点灰度；若想极致纯黑白把 --palette bit-1 覆盖并在 spec 中改 maxColors=2。",
+  "commonPitfalls": [
+    "前景背景都用 50% 抖动导致前后粘连",
+    "抖动方向杂乱形成摩尔纹以外的脏斑"
+  ],
+  "referenceArtists": [
+    "Downwell",
+    "Minit",
+    "Return of the Obra Dinn (非纯像素但网点逻辑相通)"
+  ],
+  "semiAlphaAllowed": false,
+  "hardAlpha": true
+}
