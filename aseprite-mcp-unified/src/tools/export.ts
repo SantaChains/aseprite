@@ -60,13 +60,15 @@ end
         }
       }
       const cliArgs = ["-b", file];
+      // Aseprite CLI options apply in order: "--scale" resizes sprites opened
+      // BEFORE it. Placing it after --save-as silently writes a 1x image.
+      if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       // Static formats export one image. --frame-range must precede
       // --save-as, otherwise multi-frame sprites write frame-numbered files.
       // This build's frame indexing is 0-based: "1,1" points past the last
       // frame and silently exports a blank image.
       if (ext !== "gif" || args.frame !== undefined) cliArgs.push("--frame-range", `${frame - 1},${frame - 1}`);
       cliArgs.push("--save-as", output);
-      if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       const prevMtime = existsSync(output) ? statSync(output).mtimeMs : 0;
       try {
         await ctx.backend.cli(cliArgs);

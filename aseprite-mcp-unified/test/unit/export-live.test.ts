@@ -80,3 +80,31 @@ describe("export_image live memory export", () => {
     }
   });
 });
+
+describe("export_image CLI option order (B54)", () => {
+  it("places --scale BEFORE --save-as so CLI actually resizes the opened sprite", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "exp-order-"));
+    const out = join(dir, "out.png");
+    let seen: string[] = [];
+    const ctx = {
+      backend: {
+        kind: "batch",
+        capabilities: new Set<string>(),
+        exec: async () => { throw new Error("unexpected exec"); },
+        cli: async (args: string[]) => { seen = args; writeFileSync(out, "png"); return { stdout: "", stderr: "" }; },
+        close: async () => {},
+      },
+    };
+    try {
+      await exportImage.handler({ file: join(dir, "s.aseprite"), output: out, scale: 4 }, ctx as never);
+      const sIdx = seen.indexOf("--scale");
+      const saveIdx = seen.indexOf("--save-as");
+      expect(sIdx).toBeGreaterThan(-1);
+      expect(saveIdx).toBeGreaterThan(-1);
+      expect(sIdx).toBeLessThan(saveIdx);
+      expect(seen[sIdx + 1]).toBe("4");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

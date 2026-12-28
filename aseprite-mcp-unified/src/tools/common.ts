@@ -28,7 +28,10 @@ end
 if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end
 -- Ops like ChangePixelFormat target the active sprite; the reused copy may not
 -- be active when several tabs are open in the live editor.
-app.activeSprite = spr`;
+app.activeSprite = spr
+-- Expose target sprite to pset() (declared in PRELUDE before local spr exists)
+-- so putPixel receives native pixel values for INDEXED/GRAY images.
+_G.__mcp_spr = spr`;
 }
 
 export const MODE_MAP: Record<string, string> = {

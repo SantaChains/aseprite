@@ -75,8 +75,18 @@ end
 
 // Bounds-guarded putPixel.
 export const PSET = `
+local __pset_cache = {}
 local function pset(img, x, y, color)
   if x >= 0 and y >= 0 and x < img.width and y < img.height then
+    local s = _G.__mcp_spr
+    if s and _G.pixel_value and type(color) ~= "number" then
+      -- In INDEXED/GRAY modes putPixel(x,y,Color) routes through Color::getIndex()
+      -- which queries the GLOBAL current palette, not spr.palettes[1] (color.cpp:666).
+      -- Convert via pixel_value against the sprite's own palette instead.
+      local v = pixel_value(s, color, __pset_cache)
+      img:putPixel(x, y, v)
+      return
+    end
     img:putPixel(x, y, color)
   end
 end
@@ -203,10 +213,11 @@ local function pixel_value(spr, c, cache)
   local mode = spr.colorMode
   if mode == ColorMode.INDEXED then
     if c.alpha == 0 then return spr.transparentColor end
-    local v = cache and cache[c]
+    local key = pc.rgba(c.red, c.green, c.blue, c.alpha)
+    local v = cache and cache[key]
     if not v then
       v = palette_index(spr, c)
-      if cache then cache[c] = v end
+      if cache then cache[key] = v end
     end
     return v
   elseif mode == ColorMode.GRAY then
