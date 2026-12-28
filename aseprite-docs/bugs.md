@@ -1196,3 +1196,77 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
   BTA golden sha256 `d7eed14a542fda2d42e66d4f848886e962823a70f50d907b5c349840579e6346` 未变；`aseprite-mcp.exe` 已重编，
   `setup`+便携 `ASEPRITE_PATH` 下 `doctor --json` 为 `ok:true`（`bridgeFilesInSync:true`、`prefTokenMatches:true`），
   正式 exe stdio 冒烟确认 26 个 core 工具、`additionalProperties:false`、未知参数按预期拒绝。
+
+### 实战绘图审计：8-bit 小熊猫侦探奔跑序列帧暴露的问题（2026-12-28）
+
+来源：用户要求用主力 MCP 实际绘制参考图（红熊猫侦探）的 8-bit 哥特硬汉奔跑序列帧并登记使用缺陷。
+产物全部在 `try/detective-run/`（`gothic-detective-run-8bit.aseprite` 64×64 索引色 16 色 8 帧 `run` tag 83ms/帧、
+`run-spritesheet-4x.png` 2048×256、`run-anim-4x.gif` 256×256、深灰底展示图 `run-contact-sheet.png` 等）。
+
+- B54 | 中 | 已修复（源码 + `dist`） | `export_image` 的 CLI 路径把 `--scale` 放在 `--save-as` 之后导致缩放被静默忽略
+  复现: batch 模式下 `export_image({file, output:"out.png", scale:4})`（GIF 同理）。工具返回 `{scale:4}` 成功，实测落盘
+        PNG 仍为 16×16（GIF logical screen 64×64），放大倍率完全没生效。
+  根因: `src/tools/export.ts` 构造参数为 `["-b", file, ..., "--save-as", output, "--scale", "4"]`。Aseprite CLI 参数按顺序生效，
+        `--help` 明示 `--scale <factor>  Resize all previously opened sprites`——放在 `--save-as` 后只作用于后续打开的 sprite。
+        本机对照实测：`--scale 8` 在 `--save-as` 前输出 128×128，在之后输出 16×16。既有 e2e `batch.e2e.test.ts` 的
+        "exports a PNG" 只断言 `!isError && existsSync(out)`，所以一直没抓到。
+        对照排除：`export_spritesheet` 同样把 `--scale` 放末尾，但实测 `--sheet` 在统一导出阶段读取 scale，`scale:4` 输出
+        2048×256 正常，**不受此 bug 影响**。`--frame-range frame-1` 也已核实本 fork CLI 为 0-based（`cli_processor.cpp:691`），无误。
+  修复: `export.ts` 把 `--scale` 移到 `-b file` 之后、`--save-as` 之前。
+  验证: `export-live.test.ts` 新增参数顺序断言；新 e2e `test/e2e/indexed-pixel-export.e2e.test.ts` 断言 PNG IHDR 与 GIF 逻辑屏均为 64×64。
+- B55 | 严重 | 已修复（源码 + `dist`） | `pixel_map`/`draw_pixels` 在 INDEXED 模式下写入 `Color` 对象导致颜色按全局色板错配索引、画面崩坏丢色
+  复现: `create_sprite(colorMode:"indexed")` → `set_palette` 16 色（橘色 `#d05922` 在 8 号槽位）→ `pixel_map` 画整幅像素。
+        工具返回 `{ok:true, drawn:...}`，但导出 PNG / 新进程重开 `.aseprite` 后橘色和奶油色大面积丢失或变成深红，
+        读回像素索引集合含 `{20,21,24,25,27,28}`——在只有 16 色的 sprite 里出现 28 号索引。
+  根因: 双叠加。
+        ① `pset`（`src/lua/snippets.ts`）直接 `img:putPixel(x, y, color)` 传 `Color` userdata。C++ `Image_drawPixel`
+           （`image_class.cpp:273`）走 `color_for_image`，对 `IMAGE_INDEXED` 返回 `color.getIndex()`（`color_utils.cpp:87`），
+           而 `Color::getIndex()`（`color.cpp:666-671`）查的是**应用全局 `get_current_palette()`**（`findExactMatch` 失败则
+           `findBestfit`），**不是目标 sprite 自己的 `spr.palettes[1]`**。当全局色板与 sprite 色板不一致（尤其 `set_palette`
+           缩成 16 色后）时，写入的是全局色板里的匹配索引。若落在 sprite 色板范围外（如 28 >= 16），`pixel_rgba`/`hex_rows`
+           和渲染器按越界处理为透明，于是橘色/奶油色整块消失；落在错误槽位则变成另一种颜色。
+        ② `palette_index` 正确实现早已存在于 `COLOR_HELPERS`（按 `get_palette(spr)` 找最近非透明色、跳过 `transparentColor`），
+           `pixel_value` 也已处理 alpha=0 → `spr.transparentColor`，只是 `pset` 从未调用它。另外实测索引色下传
+           `app.pixelColor.rgba(r,g,b,255)` 整数给 `putPixel` 会把 packed RGBA 整数直接当色板索引写入（橘色变成索引 208），同样不可用。
+           旧 e2e 的 indexed 测试只 `set_color_mode` 后立即切回 rgb，没有在 indexed 模式下画像素，故漏检。
+  修复: `luaOpen`（`src/tools/common.ts`）末尾设置 `_G.__mcp_spr = spr`；`pset` 在目标非 RGB 色板转换需求下（统一在 `s` 与
+        `pixel_value` 存在且 `type(color) ~= "number"` 时）调用 `pixel_value(s, color, __pset_cache)` 转成**原生整数像素值**再
+        `putPixel`；`pixel_value` 的缓存键改为打包 RGBA 整数（原先以 Color 表引用为键，每次都 miss）。
+        连带覆盖所有 `pset` 调用方（`pixel_map`、`draw_pixels`、`fill_gradient`、`draw_text` 字符像素等）。
+  验证: 新 e2e `indexed-pixel-export.e2e.test.ts` 在 16 色 indexed sprite 上验证精确 hex 颜色落点与 `#00000000` 擦除；
+        修复后通过 MCP stdio 工具重画成品 8 帧，逐像素读回比对 **11,482 个不透明像素 100% 匹配、0 误差**；GIF/PNG `scale:4` 输出 256×256。
+  注意: 本轮重编了 `dist/`，未重编根目录 `aseprite-mcp.exe`（WorkBuddy 当前 MCP 进程 PID 28408 正在占用锁文件，强杀会断本会话连接）。
+        存量 `aseprite-mcp.exe` 要吃到 B54/B55 修复，需在释放连接器后跑 `npm run compile` 并重连。
+- B56 | 高 | 未修复（登记） | batch 常驻 worker 的 `luaOpen` 跨进程复用旧内存 Sprite，读不到磁盘新内容且可能回写覆盖他人修改
+  复现: 进程 A（本会话 WorkBuddy 常驻 MCP worker）打开并绘制 `X.aseprite` 后保持 `app.sprites` 打开状态；另一个 MCP 客户端进程 B
+        修改 `X.aseprite`（画 8 帧、`remove_frame`）并 `save` 落盘。回到进程 A 调 `read_pixels(frame:1)` / `view_sprite(frame:1)`
+        返回**旧内存里的空白第 1 帧**（全透明），而磁盘文件第 1 帧实际有内容（新进程 `app.open` 验证有内容）。
+  根因: `src/tools/common.ts:20-31` 的 `luaOpen` 只要 `app.sprites` 中存在同 `filename` 的 `Sprite` 就直接复用，不检查磁盘
+        mtime 或外部修改。随后若对这份过期 `spr` 执行任何会 `save(spr)` 的写工具，会用旧内存**整文件覆盖掉别的客户端刚画的成果**。
+        这与多客户端共存目标直接冲突；且 `read_pixels` 描述只写 "Read-only"、`view_sprite` 描述只强调 live 内存，均未说明
+        batch worker 也会缓存内存副本导致与磁盘不一致。
+  建议修复方向: worker 内记录每路径上次读/写时的文件 mtime（Node 侧 `statSync` 或桥接侧记录），`luaOpen` 发现磁盘 mtime 比
+        缓存新且本副本无未保存改动时 `spr:close()` 后重新 `app.open`；或 batch 写工具操作完成后主动关闭非缓存 sprite 并文档化。
+- U21 | 易用性 | 登记 | 帧时长单位在相邻工具间不一致：`add_frame` 用秒（0.083），`set_frame_duration` 用毫秒（83）
+  详情: 两者都在 core 域。`add_frame` 描述 `Seconds`（0.083 秒），`set_frame_duration` 描述 `Milliseconds`（`layers.ts:143`，
+        内部除以 1000）；`list_frames`（quality 域）又返回秒。模型极易把 83 传给 `add_frame`（每帧 83 秒）或把 0.083 传给
+        `set_frame_duration`（0.083 毫秒）。建议统一为毫秒或在参数名/描述首行显著标注单位，并互相在描述里点名对方单位。
+- U22 | 易用性 | 登记 | `pixel_map` 与 `read_pixels` 键名语义不通用、`drawn` 计数包含擦除像素
+  详情: ① `pixel_map` 输入键（如 `k`）画完再 `read_pixels` 读回时，后者按自己出现顺序重排紧凑键（`a/b/c`），模型若按原键名
+        理解读回结果会误判颜色——按 hex 值理解才对。② 传 `palette:{"x":"#00000000"}` 整帧 64×64（含透明格）覆盖时，透明擦除格
+        也计入返回值 `drawn`（64×64 全量返回 `drawn:4096`）。工具描述未说明 `drawn` 是"非 `.`/空格条目数（含擦除）"。
+  建议: `pixel_map` 描述补一句 `drawn` 口径；`read_pixels` 返回中可附 `keyNote` 提示键名局部有效。
+- U23 | 易用性 | 登记 | 大像素矩阵 `rows` 由模型逐行手抄极易掉行；`pixel_map` 无整批多帧入口
+  详情: 8 帧动画每帧 64×64=4096 字符矩阵，模型直接抄进工具参数两次出现漏 1 行（`drawn:4032 = 63×64`）导致整帧错行与旧像素残留。
+        同时 `pixel_map` 的 `frame` 只收单个整数（无 `frames` 数组），`add_frame` 一次只能加 1 帧，画 N 帧要 N+ 次往返，
+        每次 `pixel_map` 都整文件 `save(spr)`（batch 常驻 worker 下单次 20ms 左右尚可接受）。本次最终改用本地脚本直接通过 MCP
+        stdio JSON-RPC `tools/call` 传精确数组解决（零转写误差）。建议后续给 `pixel_map` 增 `rowsFile`/`jsonFile` 输入（从本地文件
+        读 palette+rows，像 Claude Code 读文件一样避免 token 膨胀与手抄错），并支持 `add_frames({count, empty, duration})`。
+- U24 | 易用性 | 登记 | 其他小摩擦汇总（枚举数字字符串、indexed 色板外颜色静默吸附、critique 小画布留白过大）
+  详情: ① `get_sprite_info` 的 `colorMode:"2"`、`blendMode:"3"`、`aniDir:"0"` 是字符串化枚举值，首次使用要背映射。
+        ② INDEXED 模式下画色板外的 hex 会静默取最近色吸附（实测 `#ff00ff` 画成品红邻近色仍返回 ok，无 warning）；色板第 0 槽为
+        默认 `transparentColor` 透明槽，`set_palette` 直接覆写第 0 槽颜色但不改 `transparentColor`，用户若把主色放第 0 槽虽经
+        B55 修复后由 `palette_index` 跳过透明槽改为近似色，但色板设计本身仍是坑——建议 `set_palette` 对 indexed sprite 提示
+        `transparentColor` 槽位或在描述中说明。③ `view_sprite({critique:true})` 在 16×16 小图上输出约 1512×368 大面板，sprite
+        只占每格左上角一小块，大量空白棋盘格浪费视觉面积（64×64 正常）。
+
