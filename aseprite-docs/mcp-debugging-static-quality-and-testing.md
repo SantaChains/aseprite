@@ -455,7 +455,7 @@ B54 的教训是 `existsSync(out)` 在旧文件残留、尺寸错、空白图时
 - 默认 core `tools/list`：batch **27** 个工具、**25,908B** JSON（预算 35,000B）。
 - 反向补丁抽查：禁用 B56 指纹重开后跨进程测试必失败于“读到旧红色”；禁用 B57 `mapLuaError` 后映射测试 3 条断言全红；恢复后全绿。
 - 正在运行的编辑器桥：已通过热重载无重启升级到 `0.2.1`，`doctor` 便携目录校验 `bridgeFilesInSync:true`、`prefTokenMatches:true`、`iniScriptAccessGranted:true`。
-- 唯一遗留环境动作：`aseprite-mcp.exe` 正被当前会话的 WorkBuddy MCP 进程锁定（编译报 `EPERM`），未强杀；`dist/` 已重编。需在释放该连接器/进程后执行 `npm run compile` 让正式 exe 吃到本轮 TS 侧修复。
+- ~~唯一遗留环境动作：`aseprite-mcp.exe` 被锁定待重编~~ **已于 2026-12-29 00:08 由用户执行 `npm run compile` 完成**（00:10:02 新进程 PID 4944 已从新 exe 启动，带便携 `ASEPRITE_PATH` 跑 `doctor --json` 返回 `ok:true`、`bridgeFilesInSync:true`、`prefTokenMatches:true`、`iniScriptAccessGranted:true`）。
 
 ---
 
@@ -484,10 +484,12 @@ B54 的教训是 `existsSync(out)` 在旧文件残留、尺寸错、空白图时
 ### 11.3 Luacheck 接入（`npm run check:lua`，已并入 `npm run check`）
 
 - **零环境依赖引导**：`scripts/run-luacheck.mjs` 自动下载官方独立 `luacheck.exe` v1.2.0（内嵌 Lua 5.4）到 `.tools/`（gitignored），强校验 Scoop 官方固定 SHA256 `0f1c69c4...3197b`；也支持 `LUACHECK_BIN` 环境变量或 PATH。
-- **测真实 TS 源码而非过期 dist**：`scripts/dump-lua-snippets.mjs` 用 `tsx` 直接 import `src/server.ts` 与 `src/lua/snippets.ts`，用 mock backend 调各工具 handler 收集生成的 Lua body，经 `innerScript` 原样包裹后落 `.cache/lua-lint/`。共覆盖 `extension/main.lua`、`sha256.lua`、63/88 工具的 66 个去重 body + PRELUDE 探针 + worker 脚本 = **70 个 Lua 文件**。
+- **测真实 TS 源码而非过期 dist，且用共享变体矩阵扩分支（2026-12-29 升级）**：`scripts/dump-lua-snippets.mjs` 用 `tsx` 直接 import `src/server.ts` 与 `src/lua/snippets.ts`，用 mock backend 调各工具 handler 收集生成的 Lua body，经 `innerScript` 原样包裹后落 `.cache/lua-lint/`。初版单变体（只填 required、enum 取首项）只覆盖 63/88 工具、**70 个 Lua 文件**；审查发现 `z.record`（如 `pixel_map.palette`）被采样成 `{}`、可选 `file`/`layer` 缺失、非 enum 白名单参数（如 `matrix="test"`）被提前 `fail` 拦截等盲区后，抽出了共享探针 `test/helpers/lua-probe.ts`（必填基线 + 含可选字段 + record 双键样例 + 领域合法样例 + 每个顶层 enum 最多前 12 值展开，去重上限 36 变体/工具）。升级后 Luacheck 覆盖 **185 个 Lua 文件（181 段去重 body，来自 74/88 工具）**，`lua-syntax.test.ts` 同步引入该矩阵并在真机 `aseprite -b` `load()` 下全部编译通过。
 - **精确分层忽略**：全局/字段（1xx）与变量重定义（4xx）在所有文件全开；只对 `.cache/lua-lint/*.lua` 关闭未用局部/参数/循环变量（211/212/213）、`if nil then` 生成死分支（511）与空白行（611）；对 `extension/main.lua` 仅放行入口全局 `init/exit` 与桥有意重定向的 `print`。
 - **防假绿负向自测**：每次跑完把 5 个典型 AI 幻觉错误（`app.os.getenv`、`app.openn`、`ColorMode.RGBA`、`fxd.unknownOp`、未声明全局）写入临时文件，要求 Luacheck 非 0 退出且 5 个目标告警码全部命中。
-- **首次接入即抓到 3 处真问题并修清**：`PSET` 守卫后仍裸调 `pixel_value`（改 `_G.pixel_value`）、`export.ts` BTA dump 重复 `local pc`、桥 `main.lua` 未用参数与 `err` 遮蔽。现 **0 warnings / 0 errors**。
+- **首次接入即抓到 3 处真问题并修清**：`PSET` 守卫后仍裸调 `pixel_value`（改 `_G.pixel_value`）、`export.ts` BTA dump 重复 `local pc`、桥 `main.lua` 未用参数与 `err` 遮蔽。变体扩面后又抓到 `layers.ts` `add_layer` 的 `local parent = nil` 死赋值（W311，改为裸 `local parent`）。现 **185 文件 0 warnings / 0 errors**，负向自测 **5/5**。
+- **剩余 14 个探针 0 body 工具的精确口径**：`aseprite_version`、`export_image`、`export_spritesheet`、`export_godot`、`export_ldtk` 走 `backend.cli`（纯 CLI 参数生成，无 Lua body）；`list_convolution_matrices`、`list_palette_presets`、`list_text_fonts`、`measure_text` 是纯 TS/常量计算；`changes`、`backups`、`live_status`、`reload_bridge` 走 live RPC/状态；唯一含 `backend.exec` 分支的是 `lospec_import`，但必须先经真实外网请求 `fetchLospec` 成功才执行，且其 Lua 由 `applyPaletteLua` 生成——同一模板生成器已被 `set_palette`/`color_ramp` 等覆盖进 Luacheck。因此 **Lua 模板生成器口径已基本全覆盖**，残余边界只是极冷门参数值组合的动态分支变化。
+- **oxlint 锁死 warning 零容忍**：`lint:fast` 已加 `--deny-warnings`（当前 `src`+`test` 实测 0 warning），基线 `@ts-ignore`/`@ts-expect-error` 数量为 **0**。
 
 ### 11.4 `fast-check` 4 条核心不变量与渐进 `noUncheckedIndexedAccess`
 
@@ -503,14 +505,30 @@ B54 的教训是 `existsSync(out)` 在旧文件残留、尺寸错、空白图时
 - 首批试点文件：`src/core/pixelmap.ts`、`src/core/result.ts` 及被其引入的 `src/core/color.ts`。**未使用任何 `!` 非空断言**消错，同时修出 B60（`parseResult` 非对象 JSON 强转缺陷）。
 - 后续扩面只需在 `tsconfig.strict-core.json` 的 `include` 数组中逐个加入 `src/core/*.ts` 文件并修清类型。
 
-### 11.5 明确未做（P2 剩余项，不吹成已完成）
+### 11.5 明确未做与边界全量清单（截至 2026-12-29 复核，不吹成已完成）
 
-1. **ESLint 类型感知规则**（`no-floating-promises`、`no-misused-promises` 等）未引入，当前快速 lint 仍为 oxlint。
-2. **CodeQL 自定义 Lua-sink pack** 未编写；TS 模板 Lua 安全检查仍由仓库自带 `static-check.mjs` 规则 5/6 承担。
-3. **Stryker 变异测试**未接入（§6.2 的反向补丁人工抽查已有使用，自动化变异未落地）。
-4. **`outputSchema` / `structuredContent`** 输出契约化未实施，工具仍返回 text JSON。
-5. **`noUncheckedIndexedAccess` 未全量推广**：目前仅 `core/` 3 个文件，其余 `core/` 文件与 `src/backend`、`src/tools` 尚未纳入。
-6. **根目录 `aseprite-mcp.exe` 待重编**：仍被本会话运行中的 MCP 进程锁定（遵守不强杀纪律），`dist/` 已更新；需重连 `aseprite` 连接器释放占用后执行 `npm run compile`。
+#### A. 用户点名的 5 项（均未实施）
+
+1. **ESLint 类型感知规则**（`no-floating-promises`、`no-misused-promises`、`switch-exhaustiveness-check` 等）未引入。当前快速 lint 为 `oxlint --deny-warnings`（已锁 0 warning）。`eslint`/`typescript-eslint` 未装进 `devDependencies`。
+2. **CodeQL 自定义 pack 未编写** —— 且原叫法“CodeQL Lua-sink pack”**技术上必须修正**：CodeQL 官方**不支持 Lua**（无 Lua 提取器；支持 `c-cpp/csharp/go/java-kotlin/javascript-typescript/python/ruby/rust/swift/actions`）。可行形态是 **CodeQL JavaScript/TypeScript 查询包**（依赖 `codeql/javascript-queries`），把污点源定在工具 handler `args`、汇定在生成 Lua 并送入 `backend.exec` 的字符串，建模 `luaEscape`/`luaPath`/`luaColor` 为 sanitizer；`.lua` 文件本身继续由 Luacheck/LuaLS 覆盖。本机 `codeql` CLI 未安装。TS→Lua 插值检查目前由 `static-check.mjs` 规则 5/6 承担。
+3. **Stryker 变异测试**未接入（`@stryker-mutator/core`、`@stryker-mutator/vitest-runner` 均未安装）。目前只有 §6.2 人工反向补丁抽查。Vitest `4.1.12` 与 Stryker runner 的兼容性**尚未在本仓库实测**。
+4. **`outputSchema` / `structuredContent`** 输出契约化未实施：工具只返回 `{ content: [...], isError? }`（`ToolDef` 无 `outputSchema` 字段，`server.ts` 用低层 `new Server` + `setRequestHandler`）。
+5. **`noUncheckedIndexedAccess` 未全量推广**：目前仅 `core/pixelmap.ts`、`core/result.ts`、`core/color.ts` 3 个文件。2026-12-29 实测对 `src/**/*.ts` 全开 `noUncheckedIndexedAccess: true` 共 **207 个 TS 错误，集中在 11 个文件**：
+   - `src/core/raster.ts` **99**、`src/core/font.ts` **49**（像素缓冲/字形点阵索引算术，占总量 71%）
+   - `src/cli-setup.ts` **17**、`src/core/bta.ts` **13**、`src/core/analysis.ts` **11**
+   - `src/core/godot.ts` **5**、`src/core/palettes.ts` **4**、`src/server.ts` **4**
+   - `src/tools/drawing.ts` **2**、`src/tools/export.ts` **2**、`src/backend/live.ts` **1**
+
+#### B. 台账/方案文档中其余已登记但未落地的项（补齐防漏项）
+
+6. **`exactOptionalPropertyTypes` 暂缓**（§5/L1，zod `.optional()` 默认允许显式 `undefined` 导致 `{ x: undefined }` 与 `{}` 冲突）；`isolatedModules` 仅在未来换 SWC/构建器时才需要，目前未开。
+7. **MCP 无 CI 工作流**：`.github/workflows/` 下没有任何跑 `aseprite-mcp-unified` 门禁的 GitHub Actions workflow；`npm run check` 目前靠开发者/AI 本机执行，PR/nightly 自动门禁（含原 Gate 5 CodeQL/C++ clang-tidy 定期跑）未配置。且 e2e 强依赖 Windows 真机 `aseprite.exe`，上 GitHub hosted runner 需自托管或仅跑 unit+static 分层。
+8. **fuzz 覆盖单一**：`npm run test:fuzz` / Jazzer 目前只 fuzz `src/core/bta.ts` 的 `parseBta`（`scripts/fuzz/bta-target.mjs`）。其它处理外部/磁盘输入的纯函数未建 fuzz target：`src/core/raster.ts` 的 `decodePng(buf)`（`font.ts` 加载位图字体 PNG 等路径使用）与 `parseHexGrid`、`src/core/palettes.ts` 的 `parseLospec`。
+9. **结构化持久日志 `ASEPRITE_MCP_LOG_FILE` 未落地**（§8 运维项）：`src/server.ts` 的 `CallToolRequestSchema` 外层尚无统一“工具名/耗时 ms/backend kind/ok/error 首行”计时封装，也无 JSONL 追加日志环境变量；目前只有 `logDebug`（`DEBUG` 环境变量开关）与工具内自报的 `durationMs` 字段。
+10. **A8 残余设计权衡项（非未修 bug，属已接受边界或低优先增强）**：
+    - 纯 live 内存的 `spritesheet`/`tag` 打包导出仍走磁盘 CLI（`export_spritesheet`/`export_tag`/`export_godot`），已在返回值与描述标 `source`；支持直接从 live 内存渲染打包是增强项而非缺陷。
+    - 多 server 进程共享一个 GUI 的单例 WS 网关转发架构**明确不做**（`bugs.md` A8 核对记录：用端点注册表 + 临时端口回退 + `live_status({claim:true})` + 工具返回 `backend` 字段替代，收益低于维护成本）。A8 子项 3（私有重复 `BatchBackend`）与子项 4（自动备份漏备/退出丢备份）已修（D2/D3）。
+11. **`aseprite-mcp.exe` 已重编（不再是遗留项）**：用户已于 2026-12-29 00:08:12 执行 `npm run compile`，PID 4944 于 00:10:02 从新 exe 启动并正常挂载 9123。注：本轮随后对 `src/tools/layers.ts` 做了一处非功能性 Lua 写法清理（`local parent = nil` -> `local parent`）并已更新 `dist/`；exe 内嵌的 Lua 模板仍是等价旧写法，下次方便重连连接器时可顺手 `npm run compile` 对齐，不强制立即重编。
 
 ### 11.6 最终组合门禁实测结果（2026-12-28）
 
@@ -518,6 +536,81 @@ B54 的教训是 `existsSync(out)` 在旧文件残留、尺寸错、空白图时
 
 - `typecheck` 与 `typecheck:strict`：0 错误（`noUncheckedIndexedAccess` 试点文件无任何 `!` 强断）。
 - `check:static`：449 参数 `.describe()` 0 缺失（硬门禁 100%）；core `tools/list` batch/live-ish 均 27 工具 **32,867B**（预算 35,000B）；87 默认 + 1 opt-in 工具 `annotations` 全显式合规。
-- `check:lua`：70 个 Lua 文件 **0 warnings / 0 errors**，负向自测 **5/5** 拦截。
-- `test:all`：**38/38 测试文件、280/280 用例通过**，Vitest 总耗时 **77.49s**（e2e 单 worker 串行，含新增 3 条真机属性用例）。
+- `check:lua`：初轮 70 个 Lua 文件通过；2026-12-29 探针变体扩面后为 **185 个 Lua 文件（74/88 工具，181 段去重 body）0 warnings / 0 errors**，负向自测 **5/5** 拦截。
+- `lint:fast`：oxlint 加 `--deny-warnings` 后 0 warning（2026-12-29 实测）。
+- `test:all`：**38/38 测试文件、280/280 用例通过**（2026-12-29 复跑 Vitest 耗时 82.70s，含扩面后的真机 `load()` 语法测试与 3 条真机属性用例）。
 - 另跑 LuaLS 验证：`node aseprite-docs/lua-api/scripts/check-luals.mjs` 输出 `PASS (0 problems in aseprite.d.lua + usage-spec.lua)`。
+
+---
+
+### 11.7 交接给其他 AI 的执行规格（2026-12-29 托付清单）
+
+把本节连同仓库路径直接交给接手的 AI 即可开工。所有验收都必须有真实命令输出，禁止“写了配置就算完成”。
+
+#### 0. 全员通用纪律（违反任何一条都视为交付失败）
+
+1. **目录与命令**：TS/MCP 改动都在 `aseprite-mcp-unified/`；Lua API 定义改动在 `aseprite-docs/lua-api/`（改 `scripts/api-curated.mjs` 后跑 `node scripts/build-lua-api.mjs`，再跑 `node scripts/check-luals.mjs`，禁止手改生成产物 `aseprite.d.lua`/`reference.md`/`luacheck-globals.lua`）。提交后直连推送：`git -c http.proxy= -c https.proxy= push origin game-fx`（本机代理 `127.0.0.1:6857` TLS 握手失败，GitHub 直连可用）。下载 CodeQL/依赖同理：不设代理或 `curl --noproxy '*'`。
+2. **文件与脚本纪律**：MCP 绘画产物与临时验证脚本只放根目录 `try/`（gitignored）；**绝不提交**个人未跟踪文件 `my-winter-home.html`、`src/fork/autotile_dbg.cpp`、`aseprite-docs/scripts/autotile-dbg.bat`；不提交 `.tools/`、`.cache/`。禁止 bash heredoc 写长中文/含复杂引号脚本，统一用 `Write`/`Edit` 工具或独立 `.mjs` 文件。Python 一律 `uv run`。
+3. **exe 锁定纪律**：运行中的 `aseprite-mcp.exe` 会被客户端进程占用（EPERM）。`dist/` 用 `npm run build` 随时可重编；**不要强杀**占用 exe 的 MCP 进程，也不要搞 `-v2.exe` 分叉——需要更新 exe 时明确请用户重连 `aseprite` 连接器后跑 `npm run compile`。
+4. **测试与门禁**：改任何 Lua 生成模板后必须跑 `npm run test:all`（不能只跑 `npm test`，后者只跑 unit）。提交前 `npm run check` 必须全绿；参数 `.describe()` 0 缺失、`annotations` 4 布尔显式、core `tools/list` ≤ 35KB、Luacheck 0 警告、oxlint 0 警告均为现行硬门禁，不得靠放宽阈值或加白名单过关。
+5. **发现新缺陷**：按 `bugs.md` 既有格式登记编号（接着最大 B 号递增）、严重度、状态、复现/根因/修复，并写清验证命令。
+
+#### 1. 任务 A：ESLint 类型感知规则（小工作量，建议最先做）
+
+- **目标**：补 oxlint 非类型感知做不到的 4 类检查，与 oxlint 并存（oxlint 管速度、ESLint 只管这 4 条）。
+- **步骤**：在 `aseprite-mcp-unified/` 安装 devDeps（版本先 `npm view typescript-eslint version` 查当前稳定版，要求与本仓库 TypeScript `^5.9.3` 兼容；ESLint 9 flat config `eslint.config.mjs`）。
+  - 用 `tseslint.configs.base`（**不要**直接套 `recommendedTypeChecked` 全集，噪音极大）+ `parserOptions.projectService: true`（或 `project: ["./tsconfig.typecheck.json"]`，因为 `tsconfig.json` 本身 `include` 不含 `test/`）。
+  - 只开：`@typescript-eslint/no-floating-promises`（可加 `allowForKnownSafePromises` 但先不加）、`@typescript-eslint/no-misused-promises`（`checksVoidReturn: { arguments: false }` 先评估 `EventEmitter.on("data", async ...)` 是否真实需要捕获——本项目要求宁可显式 `void` 或 `.catch` 包装）、`@typescript-eslint/switch-exhaustiveness-check`、`no-restricted-syntax` 禁 `TSTypeIgnore`（`@ts-ignore`；当前基线 0）。
+  - `package.json` 加 `"lint:types": "eslint src test"`，**并入 `npm run check`**（放在 `lint:fast` 后）。
+- **避坑**：本仓库工具 handler 普遍是 async；`src/tools/*.ts` 回调里若有火后即忘 Promise 报错，优先补 `await` 或 `void xxx.catch(...)`，**不得用批量 eslint-disable 糊过去**。
+- **验收**：植入 1 处未 await 的 Promise 和 1 处 `@ts-ignore` 负向测试能稳定报错；正常 `npm run check` 全绿且耗时增量可接受（预期 +5~20s）。
+
+#### 2. 任务 B：CodeQL JavaScript/TypeScript 污点包（原“Lua-sink pack”的正确定位）
+
+- **前提认知**：CodeQL **没有 Lua 提取器**，不要浪费时间去找 Lua QL 库或对 `.lua` 建数据库。要打的是 **TS 源码里从工具参数流向 Lua 代码拼接点、绕过 `luaEscape` 的数据流**。
+- **步骤**：
+  1. 下载固定版本 CodeQL CLI（GitHub `github/codeql-cli-binaries` releases，直连，解压到 gitignored `.tools/` 或仓库外 `try/tools/`，不入库）。拉取或 `codeql pack download codeql/javascript-queries`。
+  2. 建本地 pack（如 `aseprite-mcp-unified/codeql/` 或根 `tools/codeql-lua-sinks/`，放仓库内入库 QL 源码但忽略数据库 `.qls/db` 产物）：`qlpack.yml` 声明 `library: false`、`dependencies: { "codeql/javascript-queries": "<兼容版本>" }`。
+  3. 写 `.ql`（QL `javascript` 语言 + `semmle.javascript.security.dataflow.CodeInjectionCustomizations` 或自定义 `DataFlow::ConfigSig` / `TaintTracking::Configuration` 模块，按下载到的 `codeql/javascript-queries` 版本里的模块签名写，先用 `.qll` 源码 `rg` 核实 API，不要凭旧版印象）：
+     - **Source**：`ToolDef.handler` 第 1 个参数（`args`）及其属性读取，或 `parsed.data`（`toolValidator(def)` 返回值）。
+     - **Sink**：`backend.exec(body, ...)` / `runBody` / `bodyResult` 的第 1 个 Lua 代码字符串实参（以及 `innerScript(...)` 参数），精确到**字符串模板插值子节点**而非整段常量模板。
+     - **Sanitizer**：`luaEscape`、`luaPath`、`luaColor`、`JSON.stringify`（包在字符串字面量里）以及参数经 `encodeURIComponent` 等已转义的节点；白名单枚举值（zod `.enum()` 且 handler 直接用）可作为 sanitizer guard。
+  4. 用 `codeql database create <db> --language=javascript-typescript --source-root=aseprite-mcp-unified --build-mode=none` 建库（JS/TS 非编译扫描，不跑 `npm run build`），`codeql database analyze ... --format=sarif-latest` 出 SARIF。
+- **验收**：拿已知安全的 100% 通过基线确认 0 高置信误报（若少量误报逐条用 `barrier` 精确消，不许关整个查询）；植入一个把 `${args.layer}` 不经 `luaEscape` 直接拼进 ``runBody(ctx, `...`)`` 的负向样本，CodeQL 必须报出该告警；查询写进 npm script（如 `check:codeql`，默认不进秒级 `npm run check`，单独跑或配定期 CI）。
+
+#### 3. 任务 C：Stryker 变异测试（严格限定纯模块小范围）
+
+- **步骤**：
+  1. 装与 Vitest `4.1.12` 实测兼容的 `@stryker-mutator/core` 与 `@stryker-mutator/vitest-runner`（先看 `npm view @stryker-mutator/vitest-runner peerDependencies` 确认支持 Vitest 4，不支持就换版本或报告阻塞，不硬上）。
+  2. `stryker.config.mjs`：`testRunner: "vitest"`，`vitest: { configFile: "vitest.stryker.config.ts" }`（**新建专用配置只跑 `test/unit/**/*.test.ts` 且不带 projects 嵌套**，因为根 `vitest.config.ts` 是 projects 拆分且 e2e 会拉起真 Aseprite——绝不能对 e2e 跑变异，否则几千个变异体会拉起几千次 `aseprite.exe`）。关掉 dashboard（`dashboard: { enabled: false }` 或不配 dashboardApiKey）、`concurrency` 先用 4。
+  3. 首轮 `mutate` 只限定 3~5 个纯函数文件：`src/core/bta.ts`、`src/core/pixelmap.ts`、`src/core/result.ts`、`src/core/security.ts`（可选 `src/core/palettes.ts` 的 `parseLospec`）。excluded 无关 mutator 先用默认，跑完看报告。
+- **验收**：报告真实变异分数、存活 mutants 数、运行耗时；对高价值存活 mutant（例如 `bta.ts` 边界判断 `<` 改 `<=` 存活）补针对性单测把分数推高，设初始 `thresholds: { break: <实测下限-5>, high: ..., low: ... }` 防倒退，挂 `test:mutation` 脚本（不进每次 `npm run check`，避免拖慢日常开发，定位 nightly/手动门禁）。若实测出现“插桩后测试不失效的假存活”，如实记录 Vitest 兼容问题再决定降级 runner 或只做季度抽查。
+
+#### 4. 任务 D：`outputSchema` / `structuredContent` 契约化（中工作量，坑最多）
+
+- **源码事实**：`src/server.ts` 用的是**低层 `Server`**（`new Server(...)` + `server.setRequestHandler(CallToolRequestSchema, ...)`），SDK 已装版本 `1.32.3`。已读 `node_modules/@modelcontextprotocol/sdk/dist/esm/server/index.js` 与 `mcp.js` 核实：**低层 `Server` 不会自动透传/校验 `outputSchema` 或生成 `structuredContent`**——自动校验只在高阶 `McpServer`（`mcp.js` 第 240–255 行）里做。当前 `asContent(r)` 只产出 `{ content, ...(isError ? { isError: true } : {}) }`。
+- **设计硬约束**：
+  1. `ToolDef` 新增可选 `outputSchema?: z.ZodType<Record<string, unknown>>`（或 `z.ZodRawShape` 对象 shape），`ListToolsRequestSchema` 映射里补 `...(t.outputSchema ? { outputSchema: z.toJSONSchema(...) } : {})`，注意用 `io: "output"` 语义（若 zod 版本对 output transform 有差异按 `z.toJSONSchema(schema, { io: "output" })` 实测）。
+  2. `asContent` / `CallToolRequestSchema`：仅当 `!result.isError && def.outputSchema` 时产出 `structuredContent`，并**自己用 zod `safeParse` 校验**（不满足时返回 `isError: true` 的内部契约错误，绝不能带病返回）。`isError: true` 的错误路径**不要**带 `structuredContent`（除非 schema 专门定义了错误分支且已验证）。
+  3. **MCP 规范要求**：返回 `structuredContent` 时**仍要保留** `content: [{ type: "text", text: JSON.stringify(structuredContent) }]` 兼容不读 `structuredContent` 的旧客户端——但注意现有 `json(o)` 用 `JSON.stringify(o, null, 2)` 格式化，很多客户端或测试快照可能对紧凑 JSON 与缩进 JSON 不敏感，测试里断言解析后深比较即可，别只比字符串。
+  4. **`structuredContent` 必须是 JSON 对象（Record），不能是数组或原始值**：如 `list_palette_presets` 当前 `json([...])` 在 text 里是裸数组，`structuredContent` 必须包一层 `{ items: [...] }`（text content 仍保留原裸数组字符串以免破坏现有调用方）。返回 PNG 图像块 `image(png, note)` 的工具（`view` 类等）content 是 `image` block，不要硬塞无关 `structuredContent`，或单独定义含尺寸/元信息的对象 schema。
+  5. **首批范围（别一口气给 88 个工具全写）**：先做 10~15 个返回结构稳定的核心工具（`live_status`、`pixel_map`/`read_pixels`、`list_palette_presets` 包 `{items}` 等），对字段多但可选的参数用 `.optional()` 或 `.loose()` 对象避免把工具实际返回的额外统计字段判为非法；先在 `test/unit/tool-contracts.test.ts` 加测试断言：**每个声明了 `outputSchema` 的工具，在真实 mock 调用成功与失败两条路径下，成功结果都带合法 `structuredContent` 且 zod 校验通过，失败结果 `isError === true`**；再用 `InMemoryTransport` 跑 `client.callTool` 确认 SDK 客户端侧透传/校验通过（若客户端 SDK 对 `structuredContent` 有额外 schema 缓存校验，也一并测）。
+  6. 评估对 token 体积的影响：给 `tools/list` 加 `outputSchema` 会增大 JSON 体积！现有 `static-check.mjs` 的 core `tools/list` **35,000B 预算硬门禁**目前 batch/live 已 **32,867B**——直接加一批 schema 很可能顶破 35KB。必须同步优化 schema 紧凑度（精简字段描述或只标核心返回字段）或论证后合理调整预算，**绝不能静默放宽预算也不压 schema 尺寸**。
+- **验收**：`npm run check` 全绿，含上述新增契约测试；`core tools/list` 字节数与前后对比写进提交说明和 `bugs.md`。
+
+#### 5. 任务 E：`noUncheckedIndexedAccess` 渐进扩面（纯体力+细致活，明确数据已测好）
+
+- **基线**：`tsconfig.strict-core.json` 已覆盖 `pixelmap.ts`/`result.ts`/`color.ts`，且强制**禁用 `!` 非空断言**消错（也尽量不用 `as` 强转）。
+- **实测分布（对 `src/**/*.ts` 全开共 207 错 / 11 文件）**：见 §11.5 A.5 的逐文件清单。
+- **推荐顺序**：
+  - 第一批（低风险高收益，约 42 错）：`src/core/bta.ts`(13)、`src/core/analysis.ts`(11)、`src/core/godot.ts`(5)、`src/core/palettes.ts`(4)、`src/server.ts`(4)、`src/tools/drawing.ts`(2)、`src/tools/export.ts`(2)、`src/backend/live.ts`(1)。直接加进 `tsconfig.strict-core.json` 的 `include`（注意 `tsconfig.strict-core.json` 的 `rootDir`/imports 一致性）。
+  - 第二批：`src/cli-setup.ts`(17)。
+  - 第三批（大头 148 错）：`src/core/raster.ts`(99)、`src/core/font.ts`(49)。像素缓冲 `buf[y * w + x]` 访问用局部辅助函数或带默认兜底的写法消错（如 `buf[idx] ?? 0`），RGBA 四元组解构用显式默认值（参照已改的 `rgbaToHex` `[r, g, b, a = 255]` 模式）。若确有必要表达数学上已保证非空的循环不变量，优先重构循环（如 `for (const [x,y] of coords)`）而非写 `!`。
+- **验收**：每批加进 `tsconfig.strict-core.json` 后跑 `npm run typecheck`（内含 `typecheck:strict`）与 `npm run test:all`（`bta.ts`/`raster.ts` 改动必须跑 BTA golden 测试确保 hash `d7eed14a...` 不变、PNG 像素输出逐字节不变）。
+
+#### 6. 补充包（B 组未做项，按余力挑做）
+
+- **CI 工作流**：加 `.github/workflows/mcp-unified.yml`，PR 跑分层门禁（`npm ci` 后跑 `typecheck` + `check:static` + `check:lua` + `lint:fast` + `vitest run --project unit`；注意 `lua-syntax.test.ts` 在 unit 里但找不到本机 `ASEPRITE` 时会 `skipIf` 跳过，需在 CI 说明这一行为）；真机 e2e 留 Windows self-hosted runner 或手动触发 workflow_dispatch。
+- **fuzz 扩面**：仿 `scripts/fuzz/bta-target.mjs` 给 `decodePng`（`src/core/raster.ts`，可找现有 PNG 样本做种子并维护 seed corpus）和 `parseLospec` 写零依赖 inspector fuzz target；`decodePng` 若内部走 `zlib.inflateSync` 要加输入字节与解压后像素数预算，防解压炸弹卡死 fuzzer，发现崩溃按 `bugs.md` 登记。
+- **结构化耗时日志**：在 `src/server.ts` `CallToolRequestSchema` 外层统一包一层 `const t0 = performance.now()`，结束时把 `{ ts, tool, durationMs, backend: backend.kind, ok, errorFirstLine? }` 通过现有 `logDebug` 输出；仅当设置 `process.env.ASEPRITE_MCP_LOG_FILE` 时用 `fs.appendFileSync`（同步小追加防多异步交错，Windows 下单进程内安全）写单行 JSON，文件句柄异常绝不导致工具调用失败（`try/catch` 包裹）。补单测用临时目录验证 JSONL 行格式。
+- **A8 纯 live 内存导出增强**（可选）：仅在用户明确要求“导出当前未保存画布为 spritesheet/tag 且不落盘中间文件”时再做，复用现有 live 内存渲染 Lua 路径，先评估复杂度和撤销栈影响，不列为必做。

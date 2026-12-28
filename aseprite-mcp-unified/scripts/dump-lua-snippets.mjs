@@ -16,58 +16,11 @@ import { z } from "zod";
 import { allTools } from "./src/server.ts";
 import { runLuaTool } from "./src/tools/script.ts";
 import { innerScript, WORKER_SCRIPT } from "./src/lua/snippets.ts";
+import { luaProbeVariants } from "./test/helpers/lua-probe.ts";
 
 const outDir = path.join(process.cwd(), ".cache", "lua-lint");
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
-
-function sample(s, depth = 0, keyName = "") {
-  if (!s || depth > 9) return undefined;
-  if (s.default !== undefined) return s.default;
-  if (Array.isArray(s.enum) && s.enum.length) return s.enum[0];
-  const opts = s.anyOf || s.oneOf;
-  if (opts && opts.length) {
-    const nonNull = opts.find((o) => o.type !== "null") || opts[0];
-    return sample(nonNull, depth + 1, keyName);
-  }
-  const kn = keyName.toLowerCase();
-  if (s.type === "string" || s.type === undefined) {
-    if (kn === "color" || kn.endsWith("color") || kn === "fill") return "#ff8800";
-    if (kn.includes("file") || kn.includes("path")) return "try/lua-lint/dummy.aseprite";
-    if (kn === "layer" || kn.includes("layername")) return "Layer 1";
-    if (kn === "name" || kn === "tag") return "lint_sample";
-    if (kn === "script" || kn === "code" || kn === "lua") return "local __probe = 1";
-    if (kn.includes("hex") || kn === "map" || kn === "pixelmap") return "FF8800FF";
-    if (s.pattern) {
-      if (s.pattern.includes("0-9a-f")) return "#ff8800ff";
-    }
-    return s.minLength && s.minLength > 4 ? "sample".padEnd(s.minLength, "x") : "test";
-  }
-  switch (s.type) {
-    case "integer":
-    case "number": {
-      const min = s.minimum !== undefined ? s.minimum : (s.exclusiveMinimum !== undefined ? s.exclusiveMinimum + 1 : 1);
-      const max = s.maximum !== undefined ? s.maximum : min;
-      const v = Math.min(Math.max(1, Math.ceil(min)), max);
-      return s.type === "integer" ? Math.trunc(v) : v;
-    }
-    case "boolean": return true;
-    case "array": {
-      const n = Math.max(1, s.minItems || 1);
-      const item = sample(s.items, depth + 1, keyName);
-      return Array.from({ length: Math.min(n, 4) }, () => item).filter((x) => x !== undefined);
-    }
-    case "object": {
-      const out = {};
-      for (const r of s.required || []) {
-        const v = sample(s.properties?.[r], depth + 1, r);
-        if (v !== undefined) out[r] = v;
-      }
-      return out;
-    }
-    default: return undefined;
-  }
-}
 
 const fakeData = {
   ok: true, rows: [["ff8800ff"]], x: 0, y: 0, w: 1, h: 1, width: 1, height: 1,
@@ -102,17 +55,20 @@ const tools = allTools();
 if (!tools.some((t) => t.name === runLuaTool.name)) tools.push(runLuaTool);
 
 for (const t of tools) {
-  const schemaObj = z.object(t.schema);
-  const jsonSchema = z.toJSONSchema(schemaObj, { io: "input" });
-  const args = sample(jsonSchema) || {};
-  const parsed = schemaObj.safeParse(args);
-  const runArgs = parsed.success ? parsed.data : args;
+  const schemaObj = z.object(t.schema).strict();
+  const variants = luaProbeVariants(t.schema);
   const before = bodies.length;
-  try {
-    await t.handler(runArgs, { backend });
-  } catch (e) {
-    errors.push(t.name + ": " + String(e && e.message || e).slice(0, 120));
+  let firstErr = "";
+  for (const v of variants) {
+    const parsed = schemaObj.safeParse(v);
+    const runArgs = parsed.success ? parsed.data : v;
+    try {
+      await t.handler(runArgs, { backend });
+    } catch (e) {
+      firstErr ||= String(e && e.message || e).slice(0, 120);
+    }
   }
+  if (firstErr) errors.push(t.name + ": " + firstErr);
   if (bodies.length > before) toolHits.add(t.name);
 }
 
@@ -169,8 +125,10 @@ process.stdout.write(JSON.stringify({
   outDir,
   files: files.length,
   toolBodies: bodies.length,
+  uniqueToolBodies: seen.size - 2,
   toolsTotal: tools.length,
   toolsWithBodies: toolHits.size,
+  toolsWithoutBodies: tools.filter((t) => !toolHits.has(t.name)).map((t) => t.name).sort(),
   handlerErrors: errors.length,
   errorsSample: errors.slice(0, 12),
 }));
@@ -189,5 +147,8 @@ if (r.status !== 0) {
 }
 
 const summary = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
-console.log(`[dump-lua-snippets] wrote ${summary.files} chunks (${summary.toolBodies} bodies from ${summary.toolsWithBodies}/${summary.toolsTotal} tools) -> .cache/lua-lint/`);
+console.log(`[dump-lua-snippets] wrote ${summary.files} chunks (${summary.uniqueToolBodies} unique bodies from ${summary.toolsWithBodies}/${summary.toolsTotal} tools) -> .cache/lua-lint/`);
+if (summary.toolsWithoutBodies.length) {
+  console.log(`[dump-lua-snippets] tools with 0 exec bodies in probe (${summary.toolsWithoutBodies.length}): ${summary.toolsWithoutBodies.join(", ")}`);
+}
 if (process.argv.includes("--json")) console.log(JSON.stringify(summary));

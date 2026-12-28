@@ -16,7 +16,7 @@ export const layerTools: ToolDef[] = [
       const group = args.group ? `"${luaEscape(args.group)}"` : "nil";
       const body = `
 ${luaOpen(file)}
-local parent = nil
+local parent
 if ${group} then
   parent = find_layer(spr, ${group})
   if not parent then error("Group not found: " .. ${group}) end

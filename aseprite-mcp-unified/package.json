@@ -18,7 +18,7 @@
     "typecheck:strict": "tsc -p tsconfig.strict-core.json --noEmit",
     "check:static": "node scripts/static-check.mjs",
     "check:lua": "node scripts/run-luacheck.mjs",
-    "lint:fast": "oxlint -c .oxlintrc.json src test",
+    "lint:fast": "oxlint -c .oxlintrc.json --deny-warnings src test",
     "watch": "tsc -p tsconfig.json --watch",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",

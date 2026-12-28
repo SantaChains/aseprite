@@ -1378,9 +1378,35 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
     `tsconfig.strict-core.json` 试点覆盖 `core/pixelmap.ts`/`core/result.ts`/`core/color.ts` 并已挂入 `npm run typecheck`。
   - 全量验证基线：`npm run test:all` **38/38 文件、280/280 用例通过**（组合门禁 `npm run check` 结果另在 `mcp-debugging-static-quality-and-testing.md` §11 同步）。
 
-  明确尚未做（不吹成已完成）:
-  - ESLint 类型感知 4 规则、CodeQL Lua-sink 自定义 pack、Stryker 变异测试、`outputSchema`/`structuredContent` 契约化均未实施。
+  明确尚未做（不吹成已完成；2026-12-29 起统一维护在质量方案文档 `mcp-debugging-static-quality-and-testing.md` §11.5 全量清单与 §11.7 交接规格，此处为快照）:
+  - ESLint 类型感知 4 规则、CodeQL 自定义 pack（注：CodeQL 不支持 Lua 提取器，正确定位为 JS/TS 污点包，详见下节）、Stryker 变异测试、`outputSchema`/`structuredContent` 契约化均未实施。
   - `noUncheckedIndexedAccess` 目前只覆盖上述 3 个 `core/` 文件，尚未推广到 `core/` 其余文件或 `src/` 全域。
-  - 根目录 `aseprite-mcp-unified/aseprite-mcp.exe` 仍被当前会话运行中的 MCP 进程锁定，本轮**未强杀、未重编该 exe**；`dist/` 已通过 `npm run build` 更新。
-    需用户在重连 `aseprite` 连接器释放占用后执行 `cd aseprite-mcp-unified && npm run compile` 使 exe 包含本轮 TS 侧修复。
+  - ~~根目录 `aseprite-mcp.exe` 待重编~~ **已于 2026-12-29 00:08:12 由用户执行 `npm run compile` 完成**（见下节实证）。
+
+## 2026-12-29（凌晨）exe 重编确认、U25 探针盲区扩面与未做项全量台账
+
+- U25 | 测试门禁盲区 | 已修复（源码 + 共享探针 + 全量门禁通过） | Luacheck dump 与 `lua-syntax.test.ts` 的工具参数采样盲区：只填 required 字段、enum 只取首项、`z.record` 采样成 `{}` 导致 11 个实际会生成 Lua 的工具从未进入 Luacheck 与真机 `load()` 编译检查
+  复现: 初版 `dump-lua-snippets.mjs` 内置 `sample()` 只遍历 `jsonSchema.required`（漏掉 `color_ramp` 可选 `file` 等触发生成 Lua 的可选参数）；
+        对 `z.record` 型 `palette` 因无 `required` 返回 `{}`（`pixel_map` 走空色板分支提前 return）；`matrix` 等非 enum 白名单参数填 `"test"`
+        触发 `Invalid color`/`Unknown matrix` 提前 `fail`。而 `lua-syntax.test.ts` 只用 2 组固定参数变体，同样漏掉这些分支。
+        结果 Luacheck 只覆盖 63/88 工具的 70 个 Lua 文件，报告“0 告警”实际存在未扫到的代码面。
+  根因: 用单个静态 JSON Schema 最小样例模拟 handler 调用，无法覆盖“必填+可选字段组合”和“非 zod enum 声明的业务字符串白名单”分支。
+  修复: 新增共享探针 `aseprite-mcp-unified/test/helpers/lua-probe.ts`（`sampleJsonValue` 支持 `additionalProperties` record 双键、颜色键名模糊匹配含复数/`color_start`、
+        `output` 默认 `.png`、`preset`/`matrix` 合法样例，以及 `luaProbeVariants` 生成必填基线/含可选/领域附加样例/每顶层 enum 最多前 12 值展开、去重上限 36 变体）。
+        同时接入 `scripts/dump-lua-snippets.mjs` 与 `test/unit/lua-syntax.test.ts`；dump 日志显式打印 `toolsWithoutBodies` 名单。
+        扩面顺手修掉真实 Luacheck 告警 1 处：`src/tools/layers.ts` `add_layer` 的 `local parent = nil` 死赋值（W311）改为裸 `local parent`（Lua local 默认 nil，行为完全等价）。
+  验证: Luacheck 覆盖从 70 文件（63/88 工具）提升到 **185 文件（74/88 工具，181 段去重 body）**，**0 warnings / 0 errors**，负向自测 **5/5**。
+        剩余 14 个 0 body 工具中 13 个不调 `backend.exec`（纯 CLI / 纯 TS 计算 / 纯 live RPC），唯一例外的 `lospec_import` 需真实外网请求 `fetchLospec` 成功后走 `applyPaletteLua`，
+        而该模板生成器已被 `set_palette`/`color_ramp` 覆盖。`lua-syntax.test.ts` 扩面后真机 `load()` 编译全部通过；`npm run check` 全绿（38 文件 280 用例通过）。
+
+  本轮顺带落地的环境核实与小门禁：
+  - **`aseprite-mcp.exe` 重编已由用户完成并实证**：文件时间 `2026-12-29 00:08:12`；新进程 PID 4944（`2026-12-29 00:10:02` 创建）运行该 exe 并监听 9123；
+    带便携 `ASEPRITE_PATH=D:\LocalSend\Files\pro\aseprite\build-ui\bin\aseprite.exe` 跑 `doctor --json` 得 `ok:true`、`bridgeFilesInSync:true`、`prefTokenMatches:true`、`iniScriptAccessGranted:true`。
+    注：不带 `ASEPRITE_PATH` 直接跑 `doctor --json` 会按默认探测去找 `%APPDATA%\Aseprite` 报 `portable:false` / `bridgeFilesInSync:false`（环境差异非缺陷，跑 doctor 要带上与客户端一致的 `ASEPRITE_PATH`）。
+  - `lint:fast` 加 `--deny-warnings`（oxlint 当前 0 warning，从此 warning 也会红）。`npm run build` 已更新 `dist/`（含 `layers.ts` 等价 Lua 写法；exe 内嵌 Lua 为旧等价写法，无需专门强杀重编）。
+  - `noUncheckedIndexedAccess` 全域实测成本摸底：对 `src/**/*.ts` 全开共 **207 个 TS 错误 / 11 文件**（`raster.ts` 99、`font.ts` 49、`cli-setup.ts` 17、`bta.ts` 13、`analysis.ts` 11 等，逐文件清单见质量方案文档 §11.5 A.5）。
+
+  未做项与托付边界（全部写进 `mcp-debugging-static-quality-and-testing.md` §11.5/§11.7）：
+  - 用户点名 5 项仍未实施：ESLint 类型感知规则、CodeQL 自定义 pack（**修正定位**：CodeQL 官方不支持 Lua 提取器，正确定位为对 TS 源码的 `javascript-typescript` 污点包，source=handler `args`、sink=`backend.exec` Lua 字符串、sanitizer=`luaEscape`/`luaPath`/`luaColor`）、Stryker 变异测试、`outputSchema`/`structuredContent`、`noUncheckedIndexedAccess` 扩面。
+  - 另补齐此前散落或暂缓的 5 类未做/边界项，确保对话里之外没有暗账：① `exactOptionalPropertyTypes` 暂缓与 `isolatedModules` 未开；② MCP 无 CI GitHub Actions workflow；③ fuzz 目前只覆盖 `parseBta`（`decodePng`/`parseHexGrid`/`parseLospec` 未建 target）；④ 结构化 JSONL 计时日志 `ASEPRITE_MCP_LOG_FILE` 未落地；⑤ A8 残余为已接受设计权衡（单例 WS 网关明确不做）与低优先增强（纯 live 内存 sheet/tag 打包导出）。
 

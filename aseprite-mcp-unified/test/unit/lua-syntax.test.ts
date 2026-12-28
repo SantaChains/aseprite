@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { allTools } from "../../src/server.js";
 import { innerScript } from "../../src/lua/snippets.js";
+import { luaProbeVariants } from "../helpers/lua-probe.js";
 
 // Guards against "mock unit tests pass, real Lua fails to parse" regressions.
 // Intercepts every script body handed to backend.exec while invoking all
@@ -49,6 +50,7 @@ describe("generated Lua syntax (compiled by real Aseprite load())", () => {
           palette: { k: "#ff0000", ".": "#00000000" }, rows: ["k.", ".k"],
           code: "local x = 1", x: 0, y: 0, x1: 0, y1: 0, x2: 4, y2: 4, color: "#ff0000",
         },
+        ...luaProbeVariants(tool.schema),
       ];
       for (const args of variants) {
         const startIdx = bodies.length;
