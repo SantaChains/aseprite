@@ -23,15 +23,21 @@ export interface ScriptResult {
 // `marker` defaults to RESULT_MARKER (used by the live bridge's captured lines);
 // batch process/worker executions pass a per-job random marker so a script's own
 // print("__MCP_RESULT__...") cannot forge or preempt a result (B52).
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 export function parseResult(stdout: string, marker: string = RESULT_MARKER): ScriptResult {
-  const parsed: { ok?: boolean; error?: unknown; data?: unknown }[] = [];
+  const parsed: Record<string, unknown>[] = [];
   let parseError: string | undefined;
   for (const line of stdout.split("\n")) {
     const trimmed = line.trimStart();
     if (!trimmed.startsWith(marker)) continue;
     const payload = trimmed.slice(marker.length).trim();
     try {
-      parsed.push(JSON.parse(payload));
+      const v: unknown = JSON.parse(payload);
+      if (isRecord(v)) parsed.push(v);
+      else parseError ??= `Result payload is not a JSON object: ${payload.slice(0, 120)}`;
     } catch {
       parseError ??= `Failed to parse result JSON: ${payload.slice(0, 200)}`;
     }
@@ -39,12 +45,12 @@ export function parseResult(stdout: string, marker: string = RESULT_MARKER): Scr
   if (!parsed.length) {
     return parseError ? { ok: false, error: parseError } : { ok: true, data: { stdout: stdout.trim() } };
   }
-  const failure = parsed.find((obj) => obj && obj.ok === false);
+  const failure = parsed.find((obj) => obj.ok === false);
   if (failure || parseError) {
     return { ok: false, error: String(failure?.error ?? parseError), stdout };
   }
-  const first = parsed[0];
-  return { ok: true, data: (first as Record<string, unknown>), stdout };
+  const first = parsed[0] ?? {};
+  return { ok: true, data: first, stdout };
 }
 
 // Map a Lua chunk error (which counts lines including the shared PRELUDE) back
@@ -68,11 +74,11 @@ export function mapLuaError(rawError: string, body: string, bodyStartLine: numbe
   };
 
   const mLive = /^mcp body line (\d+):\s*([^\n]*)/m.exec(rawError);
-  if (mLive) return fmt(Number(mLive[1]), null, mLive[2].trim());
+  if (mLive) return fmt(Number(mLive[1]), null, (mLive[2] ?? "").trim());
 
-  const firstLine = rawError.split("\n", 1)[0];
+  const firstLine = rawError.split("\n", 1)[0] ?? "";
   const hm = /^([^\n]+?):(\d+):\s*([\s\S]*)$/.exec(firstLine);
-  const msgText = (hm ? hm[3] : firstLine).trim();
+  const msgText = (hm ? hm[3] ?? "" : firstLine).trim();
   for (const m of rawError.matchAll(/:(\d+):/g)) {
     const ln = Number(m[1]);
     if (ln >= bodyStartLine && ln < bodyStartLine + lines.length) {

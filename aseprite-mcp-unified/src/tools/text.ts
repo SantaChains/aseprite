@@ -25,6 +25,7 @@ export const textTools: ToolDef[] = [
       "user-installed bitmap fonts live in ~/.aseprite-mcp/fonts as directories holding font.json plus sheet PNGs " +
       "(diivi font.json schema). TTF files are listed for discovery only — " +
       "draw_text supports bitmap fonts, which is what pixel art needs anyway.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {},
     handler: async () => {
       const fonts = availableFonts();
@@ -42,13 +43,14 @@ export const textTools: ToolDef[] = [
   {
     name: "measure_text",
     description: "Measure text with a bitmap font without drawing it — width/height/advance plus ink extents.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      text: z.string().min(1).max(200),
+      text: z.string().min(1).max(200).describe("Text string to measure (1-200 characters, including spaces)"),
       font: z.string().optional().default("builtin5x7")
         .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
       size: z.number().int().min(1).max(32).default(1).describe("Integer scale factor for bitmap fonts (1..32)"),
-      letter_spacing: z.number().int().min(-32).max(64).default(0),
-      bold: z.number().int().min(0).max(8).default(0),
+      letter_spacing: z.number().int().min(-32).max(64).default(0).describe("Extra horizontal pixels between adjacent glyphs after scaling (-32..64, default 0)"),
+      bold: z.number().int().min(0).max(8).default(0).describe("Faux-bold dilation strength in pixels (0-8, default 0; grows glyph ink right and down, large values can close narrow gaps)"),
     },
     handler: async (args) => {
       try {
@@ -65,23 +67,24 @@ export const textTools: ToolDef[] = [
     description:
       "Draw text onto a sprite by rasterising a bitmap font here and blitting the stamp as pixels. " +
       "Supports 12 anchors, faux bold, 1px outline and drop shadow.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      text: z.string().min(1).max(200),
-      x: z.number().int(), y: z.number().int(),
+      text: z.string().min(1).max(200).describe("Text string to draw onto the sprite (1-200 characters)"),
+      x: z.number().int().describe("Reference X pixel coordinate on canvas for the text anchor position named by anchor (with default anchor topleft, the left edge of the text)"), y: z.number().int().describe("Reference Y pixel coordinate on canvas for the text anchor position named by anchor (with default anchor topleft, the top edge of the text)"),
       font: z.string().optional().default("builtin5x7")
         .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
-      size: z.number().int().min(1).max(32).default(1),
-      color: z.string().default("#ffffff"),
-      anchor: z.enum(TEXT_ANCHORS).default("topleft"),
-      letter_spacing: z.number().int().min(-32).max(64).default(0),
-      bold: z.number().int().min(0).max(8).default(0),
-      outline_color: z.string().optional(),
-      outline_width: z.number().int().min(1).max(16).default(1),
-      outline_diagonal: z.boolean().default(true),
-      shadow_color: z.string().optional(),
-      shadow_dx: z.number().int().min(-32).max(32).default(1),
-      shadow_dy: z.number().int().min(-32).max(32).default(1),
+      size: z.number().int().min(1).max(32).default(1).describe("Integer nearest-neighbor font scale factor (1-32, default 1; size 1 renders the bitmap font at native pixel size)"),
+      color: z.string().default("#ffffff").describe("Text fill color as hex string (default '#ffffff')"),
+      anchor: z.enum(TEXT_ANCHORS).default("topleft").describe("Which point of the text bounding box lands at (x, y): 9-box anchors (topleft..bottomright), center variants, or baseline* variants (default 'topleft')"),
+      letter_spacing: z.number().int().min(-32).max(64).default(0).describe("Extra horizontal pixels between adjacent glyphs after scaling (-32..64, default 0)"),
+      bold: z.number().int().min(0).max(8).default(0).describe("Faux-bold dilation strength in pixels (0-8, default 0; grows glyph ink right and down)"),
+      outline_color: z.string().optional().describe("Optional outline hex color (draws a halo around glyphs); omit for no outline"),
+      outline_width: z.number().int().min(1).max(16).default(1).describe("Outline thickness in pixels (1-16, default 1; only used when outline_color is provided)"),
+      outline_diagonal: z.boolean().default(true).describe("true includes diagonal neighbors in the outline halo for thicker corners, false uses 4-neighbor cross halo (default true)"),
+      shadow_color: z.string().optional().describe("Optional drop-shadow hex color (draws an offset copy behind the text); omit for no shadow"),
+      shadow_dx: z.number().int().min(-32).max(32).default(1).describe("Horizontal shadow offset in pixels (-32..32, default 1; only used when shadow_color is provided)"),
+      shadow_dy: z.number().int().min(-32).max(32).default(1).describe("Vertical shadow offset in pixels (-32..32, default 1; only used when shadow_color is provided)"),
       max_width: z.number().int().min(1).optional()
         .describe("Container width: warn when the rendered text is wider instead of clipping silently"),
       layer: layerArg,

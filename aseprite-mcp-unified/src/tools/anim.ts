@@ -65,13 +65,14 @@ export const animTools: ToolDef[] = [
       "Set where a cel's visible content lands on a layer/frame (coordinates refer to the content's " +
       "shrink bounds, so canvas-anchored and trimmed cels behave identically). Optionally creates the cel " +
       "from another frame's cel.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      frame: z.number().int().min(1),
-      x: z.number().int(), y: z.number().int(),
+      frame: z.number().int().min(1).describe("1-based frame index containing the target cel"),
+      x: z.number().int().describe("Target canvas X where the cel's visible content top-left (shrink bounds) should land"), y: z.number().int().describe("Target canvas Y where the cel's visible content top-left (shrink bounds) should land"),
       create: z.boolean().optional().describe("Create the cel from source_frame's cel if missing"),
-      source_frame: z.number().int().min(1).optional(),
+      source_frame: z.number().int().min(1).optional().describe("Optional 1-based source frame to copy the cel from when creating a missing cel (used with create=true)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -98,15 +99,16 @@ ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${arg
       "where the content is at start_frame, end_x/y where it lands at end_frame. Coordinates refer to the " +
       "content's shrink bounds, so canvas-anchored and trimmed cels behave identically. Missing cels are " +
       "cloned from the source frame's cel.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
-      start_x: z.number().int(), start_y: z.number().int(),
-      end_x: z.number().int(), end_y: z.number().int(),
-      easing: easingArg,
-      create: z.boolean().default(true),
-      source_frame: z.number().int().min(1).optional(),
+      start_frame: z.number().int().min(1).describe("1-based first frame of the position tween range (inclusive)"), end_frame: z.number().int().min(1).describe("1-based last frame of the position tween range (inclusive, >= start_frame)"),
+      start_x: z.number().int().describe("Cel visible content top-left X at start_frame"), start_y: z.number().int().describe("Cel visible content top-left Y at start_frame"),
+      end_x: z.number().int().describe("Cel visible content top-left X at end_frame"), end_y: z.number().int().describe("Cel visible content top-left Y at end_frame"),
+      easing: easingArg.describe("Interpolation curve applied across frames (default 'smoothstep')"),
+      create: z.boolean().default(true).describe("true creates cels on intermediate frames (copied from source_frame or existing cel), false skips missing cels (default true)"),
+      source_frame: z.number().int().min(1).optional().describe("Optional 1-based frame to copy cel image from when creating missing cels (defaults to start_frame's cel)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -133,14 +135,15 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
     name: "tween_cel_opacity",
     domain: "anim_ext",
     description: "Tween a cel's opacity (0-255) across a frame range with easing.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
-      start_opacity: z.number().int().min(0).max(255), end_opacity: z.number().int().min(0).max(255),
-      easing: easingArg,
-      create: z.boolean().default(true),
-      source_frame: z.number().int().min(1).optional(),
+      start_frame: z.number().int().min(1).describe("1-based first frame of the opacity tween range (inclusive)"), end_frame: z.number().int().min(1).describe("1-based last frame of the opacity tween range (inclusive, >= start_frame)"),
+      start_opacity: z.number().int().min(0).max(255).describe("Cel opacity (0-255) at start_frame"), end_opacity: z.number().int().min(0).max(255).describe("Cel opacity (0-255) at end_frame"),
+      easing: easingArg.describe("Interpolation curve applied across frames (default 'smoothstep')"),
+      create: z.boolean().default(true).describe("true creates missing cels on tween frames by copying an existing/source cel (default true)"),
+      source_frame: z.number().int().min(1).optional().describe("Optional 1-based frame to copy cel image from when creating missing cels"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -164,15 +167,16 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
     description:
       "Tween a cel's scale across a frame range with easing: the cel's visible content is cropped, resized " +
       "per frame and re-anchored. Anchor 'center' keeps the content center fixed ('topleft' keeps its top-left).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
-      start_scale: z.number().gt(0), end_scale: z.number().gt(0),
-      easing: easingArg,
-      anchor: z.enum(["center", "topleft"]).default("center"),
+      start_frame: z.number().int().min(1).describe("1-based first frame of the scale tween range (inclusive)"), end_frame: z.number().int().min(1).describe("1-based last frame of the scale tween range (inclusive, >= start_frame)"),
+      start_scale: z.number().gt(0).describe("Scale factor for the cel's cropped visible content at start_frame (e.g. 0.5 or 1.0; >0)"), end_scale: z.number().gt(0).describe("Scale factor for the cel's cropped visible content at end_frame (e.g. 2.0; >0)"),
+      easing: easingArg.describe("Interpolation curve applied across frames (default 'smoothstep')"),
+      anchor: z.enum(["center", "topleft"]).default("center").describe("Fixed point around which scaled content is anchored: 'center' (default) or 'topleft'"),
       replace: z.boolean().default(true).describe("Replace existing target cels; false skips frames that already have a cel (counted in skipped)"),
-      source_frame: z.number().int().min(1).optional(),
+      source_frame: z.number().int().min(1).optional().describe("Optional 1-based frame to copy the source cel from when creating missing cels"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -232,15 +236,16 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1
       "Offset cel positions along a sine wave across a frame range (e.g. bobbing, breathing). " +
       "Both X and Y use sin(angle) (phase_deg shifts the phase; same phase gives diagonal sway, set phase_deg=90 for circular orbit). " +
       "Applied as a delta on top of each cel's current position.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      start_frame: z.number().int().min(1), end_frame: z.number().int().min(1),
-      amplitude_x: z.number().int().default(0), amplitude_y: z.number().int().default(0),
-      cycles: z.number().default(1),
-      phase_deg: z.number().default(0),
-      create: z.boolean().default(true),
-      source_frame: z.number().int().min(1).optional(),
+      start_frame: z.number().int().min(1).describe("1-based first frame of the oscillation range (inclusive)"), end_frame: z.number().int().min(1).describe("1-based last frame of the oscillation range (inclusive, >= start_frame)"),
+      amplitude_x: z.number().int().default(0).describe("Peak X pixel displacement from the base position (can be negative; default 0)"), amplitude_y: z.number().int().default(0).describe("Peak Y pixel displacement from the base position (can be negative; default 0)"),
+      cycles: z.number().default(1).describe("Number of full sine oscillations across the frame range (default 1; use integer for seamless loop)"),
+      phase_deg: z.number().default(0).describe("Initial sine wave phase offset in degrees (0-360, default 0)"),
+      create: z.boolean().default(true).describe("true creates cels on frames missing a cel so the oscillation stays visible (default true)"),
+      source_frame: z.number().int().min(1).optional().describe("Optional 1-based frame to copy cel image from when creating missing cels"),
     },
     handler: async (args, ctx) => {
       if (!args.amplitude_x && !args.amplitude_y) {
@@ -265,11 +270,12 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
   {
     name: "set_tag",
     description: "Create or update an animation tag. Direction: forward | reverse | pingpong | pingpong_reverse.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      name: z.string().min(1),
-      from_frame: z.number().int().min(1), to_frame: z.number().int().min(1),
-      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).default("forward"),
+      name: z.string().min(1).describe("Unique animation tag name (creating an existing name updates its frame range/direction)"),
+      from_frame: z.number().int().min(1).describe("1-based first frame of the tag (inclusive)"), to_frame: z.number().int().min(1).describe("1-based last frame of the tag (inclusive, >= from_frame and <= sprite frame count)"),
+      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).default("forward").describe("Playback direction of the tag: forward, reverse, pingpong, or pingpong_reverse (default 'forward')"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -300,7 +306,8 @@ ok_result({ name = "${luaEscape(args.name)}", from = from, to = to, direction = 
   {
     name: "delete_tag",
     description: "Delete an animation tag by name.",
-    schema: { file: fileArg, name: z.string().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, name: z.string().min(1).describe("Exact name of the animation tag to delete (frames and cels are kept)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -320,11 +327,12 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
   {
     name: "copy_frame",
     description: "Copy all cels from a source frame to a target frame (or append a new frame when target is omitted). With overwrite=false, existing target cels are kept and reported in skipped.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      source_frame: z.number().int().min(1),
+      source_frame: z.number().int().min(1).describe("1-based source frame whose non-group layer cels are cloned"),
       target_frame: z.number().int().min(1).optional().describe("Omit to append a new frame"),
-      overwrite: z.boolean().default(true),
+      overwrite: z.boolean().default(true).describe("true replaces existing target cels, false keeps existing target cels and lists them in skipped (default true; omit target_frame to append a new frame)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -385,12 +393,13 @@ ok_result({ source = src_idx, target = target_idx, copied = copied, skipped = sk
       "Create count in-between frames between frame_a and frame_b by per-pixel linear interpolation " +
       "(GhostFrames-style in-betweens; for pixel art keep count low, 1-3). New frames are inserted after frame_a. " +
       "INDEXED sprites map interpolated colors to the nearest palette entry.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().optional().describe("Layer name (default: first layer); supports group/child paths"),
-      frame_a: z.number().int().min(1),
-      frame_b: z.number().int().min(1),
-      count: z.number().int().min(1).max(16).default(1),
+      frame_a: z.number().int().min(1).describe("1-based start frame of the interpolation pair"),
+      frame_b: z.number().int().min(1).describe("1-based end frame of the interpolation pair (interpolated frames are inserted between frame_a and frame_b)"),
+      count: z.number().int().min(1).max(16).default(1).describe("Number of in-between frames to generate between frame_a and frame_b (1-16, default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

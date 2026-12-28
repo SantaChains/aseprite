@@ -215,7 +215,7 @@ end
 -- ---------------------------------------------------------------------------
 local OPS = {}
 
-function OPS._info(a)
+function OPS._info()
   local s = app.sprite
   local out = { version = tostring(app.version), extension = VERSION }
   if s then
@@ -232,8 +232,8 @@ function OPS._eval(a)
   end
   checkExpect(a.expect)
   if type(a.code) ~= "string" then error("_eval needs a code string", 0) end
-  local chunk, err = load(a.code, "@" .. SELF_PATH, "t")
-  if not chunk then error("Syntax error: " .. tostring(err), 0) end
+  local chunk, loadErr = load(a.code, "@" .. SELF_PATH, "t")
+  if not chunk then error("Syntax error: " .. tostring(loadErr), 0) end
   SAVE_FILE = false -- live never re-saves the file: keeps undo history intact
   local printed = {}
   local oldPrint = print
@@ -698,7 +698,7 @@ function init(plugin)
   pollTimer:start()
 end
 
-function exit(plugin)
+function exit()
   if pollTimer then pcall(function() pollTimer:stop() end) pollTimer = nil end
   if reloadTimer then pcall(function() reloadTimer:stop() end) reloadTimer = nil end
   disconnect()

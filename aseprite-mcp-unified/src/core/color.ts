@@ -19,7 +19,7 @@ export function hexToRgba(c: string): RGBA {
   return [0, 2, 4, 6].map((i) => parseInt(h.slice(i, i + 2), 16)) as RGBA;
 }
 
-export function rgbaToHex([r, g, b, a = 255]: number[]): string {
+export function rgbaToHex([r = 0, g = 0, b = 0, a = 255]: number[]): string {
   const hex = (v: number) => Math.round(clamp01(v / 255) * 255).toString(16).padStart(2, "0");
   return "#" + [r, g, b].map(hex).join("") + (a === 255 ? "" : hex(a));
 }
@@ -28,7 +28,7 @@ const toLinear = (c: number): number => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c
 const toSrgb = (c: number): number => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
 export function rgbToOklch(r: number, g: number, b: number): [number, number, number] {
-  [r, g, b] = [r, g, b].map(toLinear);
+  r = toLinear(r); g = toLinear(g); b = toLinear(b);
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);

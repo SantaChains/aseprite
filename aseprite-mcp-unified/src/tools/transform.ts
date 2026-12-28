@@ -26,7 +26,8 @@ export const transformTools: ToolDef[] = [
   {
     name: "flip_layer",
     description: "Flip a cel's image horizontally or vertically in place.",
-    schema: { file: fileArg, layer: layerArg, frame: frameArg, direction: z.enum(["horizontal", "vertical"]).default("horizontal") },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, layer: layerArg, frame: frameArg, direction: z.enum(["horizontal", "vertical"]).default("horizontal").describe("Flip axis for the cel image: 'horizontal' (left-right mirror, default) or 'vertical' (top-bottom mirror)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -57,7 +58,8 @@ ok_result({ flipped = "${args.direction}" })
   {
     name: "rotate_layer",
     description: "Rotate a cel's image 90/180/270 degrees clockwise in place.",
-    schema: { file: fileArg, layer: layerArg, frame: frameArg, angle: z.union([z.literal(90), z.literal(180), z.literal(270)]) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, layer: layerArg, frame: frameArg, angle: z.union([z.literal(90), z.literal(180), z.literal(270)]).describe("Clockwise rotation angle in degrees: 90, 180, or 270 (non-90 increments unsupported to keep exact pixel grid)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const rot = args.angle === 180
@@ -94,10 +96,11 @@ ok_result({ rotated = ${args.angle} })
   {
     name: "shift_cel",
     description: "Shift a cel's image by (dx, dy). wrap=true wraps around the edges (tileable scroll); wrap=false leaves transparent gaps.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg, layer: layerArg, frame: frameArg,
-      dx: z.number().int(), dy: z.number().int(),
-      wrap: z.boolean().default(false),
+      dx: z.number().int().describe("Horizontal pixel offset to shift the cel content by (positive = right, negative = left)"), dy: z.number().int().describe("Vertical pixel offset to shift the cel content by (positive = down, negative = up)"),
+      wrap: z.boolean().default(false).describe("true wraps pixels around sprite edges for seamless tile scrolling, false discards pixels shifted off-canvas (default false)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -138,7 +141,8 @@ ok_result({ shifted = { ${args.dx}, ${args.dy} }, wrap = ${args.wrap ? "true" : 
   {
     name: "reorder_layer",
     description: "Move a layer to a new stack position (1 = bottom layer).",
-    schema: { file: fileArg, layer: layerArg, position: z.number().int().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { file: fileArg, layer: layerArg, position: z.number().int().min(1).describe("Target stack position within the layer's parent group: 1 = bottom layer, sibling count = top layer (must be in 1..sibling count)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `

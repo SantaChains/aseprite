@@ -19,10 +19,11 @@ export const exportTools: ToolDef[] = [
       "Export the sprite to PNG/GIF/etc. Format follows the output extension. Optional integer upscale. " +
       "In live mode, if this file is open in the editor it exports the CURRENT IN-MEMORY canvas (including unsaved edits); " +
       "otherwise (or with from_disk=true) it runs Aseprite CLI on the file on disk.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output path (.png, .gif, ...)"),
-      scale: z.number().int().min(1).max(64).default(1),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor applied to the exported image (1-64, default 1)"),
       frame: z.number().int().min(1).optional().describe("1-based frame to export (default 1; GIF exports full animation unless frame is given)"),
       from_disk: z.boolean().optional().describe("Force exporting the on-disk file even if open in the live editor (default false)"),
     },
@@ -97,12 +98,13 @@ end
     name: "export_spritesheet",
     description: "Export a sprite sheet PNG with optional JSON metadata. type: horizontal/vertical/rows/columns/packed. " +
       "Reads the ON-DISK file via Aseprite CLI (does NOT include unsaved live-canvas edits).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output sheet .png path"),
-      type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).default("horizontal"),
+      type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).default("horizontal").describe("Spritesheet layout arrangement: horizontal, vertical, rows, columns, or packed (default 'horizontal')"),
       data: z.string().optional().describe("Optional JSON metadata output path"),
-      scale: z.number().int().min(1).max(64).default(1),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for spritesheet cells (1-64, default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -127,6 +129,7 @@ end
   {
     name: "aseprite_version",
     description: "Report the Aseprite executable version.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {},
     handler: async (_args, ctx) => {
       try {
@@ -143,12 +146,13 @@ end
     description:
       "Export one layer's composited rendering (or all layers when layer is omitted) for a frame to PNG, " +
       "with optional nearest-neighbor upscale. Renders inside the engine, so visibility/opacity/blend apply.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output .png path"),
       layer: z.string().optional().describe("Layer to render (default: all visible layers)"),
-      frame: z.number().int().min(1).default(1),
-      scale: z.number().int().min(1).max(64).default(1),
+      frame: z.number().int().min(1).default(1).describe("1-based frame index to render the layer(s) from (default 1)"),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for the exported PNG (1-64, default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -190,12 +194,13 @@ ok_result({ exported = "${outLua}", width = img.width, height = img.height })
       "Export an animation tag's frames. mode 'frames' writes frame-numbered PNGs (name1.png, name2.png, ...) " +
       "from a path template ending in .png; mode 'sheet' writes one horizontal strip PNG. " +
       "Tag range is looked up on the active sprite, but rendering runs via Aseprite CLI on the ON-DISK file (unsaved live edits are not included).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      tag: z.string().min(1),
+      tag: z.string().min(1).describe("Exact name of the animation tag to export (frame range and direction come from the tag)"),
       output: z.string().describe("Output path template (.png); sheet mode writes exactly this path"),
-      mode: z.enum(["frames", "sheet"]).default("frames"),
-      scale: z.number().int().min(1).max(64).default(1),
+      mode: z.enum(["frames", "sheet"]).default("frames").describe("'frames' writes one PNG per tag frame into a directory, 'sheet' writes a single combined sprite sheet PNG (default 'frames')"),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor (1-64, default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -248,6 +253,7 @@ error("Tag not found: ${luaEscape(args.tag)}")
       "images + layer metadata + per-frame layer image indices + tags + CRC32 trailer) for custom engines. " +
       "Engine-facing successor of billybasso's Bean Tech Animation format - images are deduplicated across " +
       "frames, empty cels carry NO_IMAGE, and every field is ABI-independent.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output path (.bta)"),
@@ -278,7 +284,7 @@ end
 -- offset cels and GRAY/INDEXED cels are decoded via pixel_rgba (respects palette
 -- alpha and spr.transparentColor) into a full-canvas RGBA buffer. Binary dump
 -- file avoids pushing megabytes of hex strings through JSON/WS.
-local pc = app.pixelColor
+-- pc (app.pixelColor) is already a chunk-local in PRELUDE (COLOR_HELPERS).
 local drawLayers = {}
 for _, l in ipairs(spr.layers) do if not l.isGroup then drawLayers[#drawLayers + 1] = l end end
 local dumpFile = io.open("${dumpLua}", "wb")
@@ -408,10 +414,11 @@ ok_result(out)
       "drop into a Godot project root. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
       "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame). " +
       "Uses a horizontal sheet (not packed) so frame order stays deterministic; the PNG path in .tres is res://<basename>.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output .tres path (the sheet PNG is written next to it with the same basename)"),
-      scale: z.number().int().min(1).max(64).default(1),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for the Godot SpriteFrames sheet PNG (1-64, default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -509,11 +516,12 @@ ok_result({ frames = #spr.frames, tags = tags })
       "Export a tilemap layer as an LDtk 1.5.3 project (.ldtk) plus a tileset PNG beside it, ready to open " +
       "in LDtk or feed an LDtk importer. Requires square tiles (LDtk gridSize is a single scalar). Tile IDs are index-aligned " +
       "with the tileset PNG (Aseprite tile 0 is the reserved empty cell). X/Y tile flips map to LDtk flip bits; diagonal flip is dropped.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output .ldtk path (tileset PNG is written next to it with the same basename)"),
       layer: z.string().optional().describe("Tilemap layer (default: first tilemap layer)"),
-      frame: z.number().int().min(1).default(1),
+      frame: z.number().int().min(1).default(1).describe("1-based frame index of the tilemap layer to export into the LDtk level (default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

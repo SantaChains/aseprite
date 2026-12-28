@@ -23,9 +23,10 @@ export const qualityTools: ToolDef[] = [
       "Find pixel-art mistakes with exact coordinates: detached pixel groups not connected to the main shape " +
       "(diagonals count as connected), lone single pixels, and orphan pixels matching none of their 8 neighbours. " +
       "Run per-layer for objects on their own layer; on a full scene only orphans are meaningful.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      frame: z.number().int().min(1).default(1),
+      frame: z.number().int().min(1).default(1).describe("1-based frame number to lint for stray pixels/clusters (default 1)"),
       layer: z.string().optional().describe("Check only this layer (default: all visible layers composited)"),
     },
     handler: async (args, ctx) => {
@@ -48,6 +49,7 @@ ${readRowsLua()}
     description:
       "Bounding box of non-transparent pixels per rendered frame. Use to measure instead of eyeballing: " +
       "mirrored frames, feet on the ground line, character never leaving the canvas.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().optional().describe("Measure only this layer"),
@@ -81,11 +83,12 @@ ok_result({ frames = entries, layer = "${luaEscape(layer)}" ~= "" and "${luaEsca
     description:
       "Diff two rendered frames pixel by pixel: changed pixel count, percent changed, bounding box of the change. " +
       "Use while animating to confirm a frame actually changed (or not too much).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      frame_a: z.number().int().min(1),
-      frame_b: z.number().int().min(1),
-      layer: z.string().optional(),
+      frame_a: z.number().int().min(1).describe("First 1-based frame index to compare (baseline frame)"),
+      frame_b: z.number().int().min(1).describe("Second 1-based frame index to compare (modified frame)"),
+      layer: z.string().optional().describe("Optional layer name to diff; omit to compare composited frames (all visible layers)"),
       region: z.object({
         x: z.number().int().min(0), y: z.number().int().min(0),
         width: z.number().int().min(1), height: z.number().int().min(1),
@@ -139,10 +142,11 @@ ok_result({
     description:
       "Histogram the colors used in a rendered frame. Use to check palette discipline: " +
       "too many near-duplicate colors is a common pixel-art mistake.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      frame: z.number().int().min(1).default(1),
-      layer: z.string().optional(),
+      frame: z.number().int().min(1).default(1).describe("1-based frame index whose color histogram is computed (default 1)"),
+      layer: z.string().optional().describe("Optional layer name to histogram; omit for composited visible frame colors"),
       top: z.number().int().min(1).default(16).describe("How many of the most-used colors to list"),
     },
     handler: async (args, ctx) => {

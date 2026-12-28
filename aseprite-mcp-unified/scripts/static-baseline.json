@@ -1,5 +1,5 @@
 {
-  "comment": "Static quality ratchet: numbers may only improve (missing descriptions down, core bytes capped). Update deliberately in the same PR when shrinking the baseline.",
-  "maxUndescribedParams": 252,
+  "comment": "Static quality hard limits. Parameter descriptions are at 100% coverage (maxUndescribedParams fixed at 0, never raise). Keep maxCoreListBytes as context budget cap.",
+  "maxUndescribedParams": 0,
   "maxCoreListBytes": 35000
 }

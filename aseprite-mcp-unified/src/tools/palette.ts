@@ -54,6 +54,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       "Replace the sprite palette with a list of hex colors. On INDEXED sprites, slot index 0 is normally the transparent slot " +
       "(transparentColor defaults to 0, which is 0-based); putting an opaque color in the transparent slot makes pixels with that index render transparent " +
       "and triggers a `warning` in the result. Pass transparentIndex to also set which palette slot is transparent.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       colors: z.array(z.string()).min(1).describe("Palette colors as hex strings (#rrggbb or #rrggbbaa), ordered from slot 0"),
@@ -74,6 +75,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       "Import a palette from lospec.com by slug or palette-list URL (e.g. 'ender-16' or " +
       "'https://lospec.com/palette-list/ender-16'). Returns the hex colors; with `file`, also " +
       "applies the palette to that sprite. Requires network access to lospec.com.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     schema: {
       palette: z.string().min(1).describe("Lospec palette slug or full palette-list URL"),
       file: z.string().optional().describe("Optional sprite to receive the palette"),
@@ -100,9 +102,10 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     description:
       "Generate a hue-shifted shading ramp (dark -> light, base in the middle) in perceptually uniform OKLCH. " +
       "Shadows shift toward cool violet, highlights toward warm yellow. Returns hex colors; optionally set as the sprite palette.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       base: z.string().describe("Base hex color"),
-      steps: z.number().int().min(1).max(16).default(5),
+      steps: z.number().int().min(1).max(16).default(5).describe("Number of ramp colors to generate from dark to light (1-16, default 5; base hue sits near the middle)"),
       shift: z.number().min(0).max(60).default(20).describe("Max hue shift in degrees"),
       file: z.string().optional().describe("Optional sprite to receive the ramp as its palette"),
     },
@@ -117,6 +120,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     name: "list_palette_presets",
     domain: "palette_ext",
     description: "List the built-in retro palette presets with their colors (pico8, sweetie16, endesga32, gameboy, c64, dawnbringer16/32, ...).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {},
     handler: async () => json(PALETTE_PRESETS),
   },
@@ -126,6 +130,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     description:
       "Set the sprite palette to a built-in preset. Only the palette changes; " +
       "existing pixels keep their colors — run quantize_palette afterwards to snap them.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg, preset: z.string().describe("Preset name from list_palette_presets") },
     handler: async (args, ctx) => {
       const colors = PALETTE_PRESETS[args.preset.toLowerCase()];
@@ -143,10 +148,11 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     description:
       "Snap every opaque pixel to the nearest palette color (squared RGB distance). " +
       "Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().optional().describe("Layer to quantize (default: all image layers)"),
-      start_frame: z.number().int().min(1).default(1),
+      start_frame: z.number().int().min(1).default(1).describe("First frame of the range to quantize, 1-based (default 1; pair with end_frame which defaults to last frame)"),
       end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
     },
     handler: async (args, ctx) => {
@@ -213,11 +219,12 @@ ok_result({ changed = count, layers = #layers, frames = to - from + 1 })
     description:
       "Replace specific colors in a layer across a frame range with explicit from -> to mappings. " +
       "Matches full RGBA (from alpha included, #rrggbb assumes alpha=255); replaced pixels take the target color's RGBA (including its alpha).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().describe("Layer name"),
-      mappings: z.array(z.object({ from: z.string(), to: z.string() })).min(1),
-      start_frame: z.number().int().min(1).default(1),
+      mappings: z.array(z.object({ from: z.string(), to: z.string() })).min(1).describe("List of {from, to} hex color pairs (#rrggbb) mapping exact source RGB colors to replacement RGB colors"),
+      start_frame: z.number().int().min(1).default(1).describe("First frame of the range to remap, 1-based (default 1; pair with end_frame which defaults to last frame)"),
       end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
     },
     handler: async (args, ctx) => {
@@ -268,7 +275,8 @@ ok_result({ changed = count, mappings = ${args.mappings.length} })
     name: "set_color_mode",
     domain: "palette_ext",
     description: "Convert the sprite's color mode: 'rgb', 'grayscale', or 'indexed'.",
-    schema: { file: fileArg, mode: z.enum(["rgb", "grayscale", "indexed"]) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { file: fileArg, mode: z.enum(["rgb", "grayscale", "indexed"]).describe("Target sprite color mode: 'rgb' (16M colors), 'grayscale', or 'indexed' (uses sprite palette)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -286,11 +294,12 @@ ok_result({ mode = "${args.mode}" })
     description:
       "Sort the sprite palette. In RGB mode this is cosmetic reordering; in INDEXED mode pass remap_pixels=true " +
       "to rewrite cel pixel indices so the artwork keeps its appearance after the reorder.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      by: z.enum(["lightness", "hue", "saturation", "luminance", "rgb"]).default("lightness"),
-      reverse: z.boolean().default(false),
-      remap_pixels: z.boolean().default(true),
+      by: z.enum(["lightness", "hue", "saturation", "luminance", "rgb"]).default("lightness").describe("Palette sort criterion: lightness, hue, saturation, luminance, or rgb (default 'lightness')"),
+      reverse: z.boolean().default(false).describe("true reverses the sorted order (e.g. light-to-dark when sorting by lightness, default false)"),
+      remap_pixels: z.boolean().default(true).describe("true remaps INDEXED pixel indices so pixel colors stay unchanged after reordering (default true; set false only for pure palette reordering)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

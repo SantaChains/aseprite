@@ -10,7 +10,8 @@ export const liveTools: ToolDef[] = [
   {
     name: "history",
     description: "Undo or redo the last change in the live editor (single undo step per MCP op).",
-    schema: { action: z.enum(["undo", "redo"]) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { action: z.enum(["undo", "redo"]).describe("Live editor action to perform: 'undo' or 'redo' (exactly one undo/redo step per call)") },
     capability: CAP.undo,
     handler: async (args, ctx) => {
       const call = args.action === "redo" ? "app.redo()" : "app.undo()";
@@ -29,10 +30,11 @@ ok_result({ action = "${args.action}", sprite = s and app.fs.fileName(s.filename
     domain: "live_ext",
     description:
       "Get or change the selection of the active sprite. mode=rect selects [x,y,w,h]; all selects the canvas; none deselects; get reports the current bounds.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      mode: z.enum(["rect", "all", "none", "get"]).default("get"),
-      x: z.number().int().optional(), y: z.number().int().optional(),
-      w: z.number().int().min(1).optional(), h: z.number().int().min(1).optional(),
+      mode: z.enum(["rect", "all", "none", "get"]).default("get").describe("Selection operation: 'get' (report bounds only, default), 'rect' (select [x,y,w,h]), 'all' (select whole canvas), or 'none' (deselect)"),
+      x: z.number().int().optional().describe("Left X coordinate of the selection rectangle (required when mode='rect')"), y: z.number().int().optional().describe("Top Y coordinate of the selection rectangle (required when mode='rect')"),
+      w: z.number().int().min(1).optional().describe("Width in pixels of the selection rectangle, >=1 (required when mode='rect')"), h: z.number().int().min(1).optional().describe("Height in pixels of the selection rectangle, >=1 (required when mode='rect')"),
     },
     capability: CAP.selection,
     handler: async (args, ctx) => {
@@ -65,8 +67,9 @@ ${op}
     domain: "live_ext",
     description:
       "Report what the artist changed since the last call (watch snapshot diff): changed pixel count, bounding rect and rgba rows. First call starts watching.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      frame: z.number().int().min(1).optional(),
+      frame: z.number().int().min(1).optional().describe("Optional 1-based frame index to diff (defaults to current active frame or watched frame; use reset/peek to control baseline advance)"),
       reset: z.boolean().default(false).describe("Restart watching from the current state"),
       peek: z.boolean().default(false).describe("Do not advance the snapshot"),
     },
@@ -83,7 +86,8 @@ ${op}
     name: "backups",
     domain: "live_ext",
     description: "List the autosave backup copies the live backend wrote (newest first). Open one with create/open tooling by path.",
-    schema: { limit: z.number().int().min(1).max(100).default(20) },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { limit: z.number().int().min(1).max(100).default(20).describe("Maximum number of most recent autosave backup entries to return (1-100, default 20)") },
     capability: CAP.watch,
     handler: async (args, ctx) => {
       if (typeof ctx.backend.listBackups !== "function")

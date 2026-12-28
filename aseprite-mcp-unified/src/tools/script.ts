@@ -20,6 +20,7 @@ export const runLuaTool: ToolDef = {
     "new_tag(spr, from, to, name, direction) or assign tag.name yourself; tags ending on the last frame grow when you add frames. " +
     "Colors: build with Color{r=,g=,b=,a=} or parse_color('#hex') — this build has no app.color. " +
     "WARNING: runs unrestricted code on the host — only pass scripts you trust.",
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   schema: {
     script: z.string().min(1).max(200_000).describe("Lua script body"),
     file: z.string().optional().describe("Optional sprite to open/reuse and activate first"),

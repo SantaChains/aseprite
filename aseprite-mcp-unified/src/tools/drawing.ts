@@ -74,6 +74,7 @@ export const drawingTools: ToolDef[] = [
   {
     name: "draw_pixels",
     description: "Set individual exact pixels [x, y, color]. For many pixels prefer pixel_map (far fewer tokens).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       pixels: z.array(z.tuple([z.number().int(), z.number().int(), z.string()])).min(1).describe("List of [x, y, #hex]"),
@@ -315,10 +316,10 @@ ok_result(out)
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int().default(0),
-      y: z.number().int().default(0),
-      width: z.number().int().min(1).optional(),
-      height: z.number().int().min(1).optional(),
+      x: z.number().int().default(0).describe("Left X pixel coordinate of the rectangle to read (default 0)"),
+      y: z.number().int().default(0).describe("Top Y pixel coordinate of the rectangle to read (default 0)"),
+      width: z.number().int().min(1).optional().describe("Optional width of the region to read in pixels (>=1; defaults to sprite width minus x)"),
+      height: z.number().int().min(1).optional().describe("Optional height of the region to read in pixels (>=1; defaults to sprite height minus y)"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -353,11 +354,12 @@ local OX, OY = -CX, -CY`;
   {
     name: "draw_line",
     description: "Draw a line. thickness=1 uses a pixel-perfect Bresenham stroke; thicker uses Aseprite's native brush.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x1: z.number().int(), y1: z.number().int(), x2: z.number().int(), y2: z.number().int(),
-      color: z.string().default("#000000"),
-      thickness: z.number().int().min(1).max(64).default(1),
+      x1: z.number().int().describe("Line start X pixel coordinate"), y1: z.number().int().describe("Line start Y pixel coordinate"), x2: z.number().int().describe("Line end X pixel coordinate (inclusive)"), y2: z.number().int().describe("Line end Y pixel coordinate (inclusive)"),
+      color: z.string().default("#000000").describe("Stroke color as hex '#rrggbb' or '#rrggbbaa' (default '#000000')"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Brush thickness in pixels (1-64, default 1; 1 uses pixel-perfect Bresenham)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -403,11 +405,12 @@ ok_result({ drawn = true })
   {
     name: "draw_rectangle",
     description: "Draw a rectangle via Aseprite's native tool. Two inclusive corners (x,y) and (x+width-1, y+height-1).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1),
-      color: z.string().default("#000000"), fill: z.boolean().default(false),
-      thickness: z.number().int().min(1).max(64).default(1),
+      x: z.number().int().describe("Left X pixel coordinate of the rectangle's top-left corner"), y: z.number().int().describe("Top Y pixel coordinate of the rectangle's top-left corner"), width: z.number().int().min(1).describe("Rectangle width in pixels (>=1; right edge is x + width - 1)"), height: z.number().int().min(1).describe("Rectangle height in pixels (>=1; bottom edge is y + height - 1)"),
+      color: z.string().default("#000000").describe("Stroke/fill color as hex string (default '#000000')"), fill: z.boolean().default(false).describe("true fills the rectangle interior, false draws outline only (default false)"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Outline brush thickness in pixels (1-64, default 1; ignored when fill=true)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -429,11 +432,12 @@ ok_result({ drawn = true })
   {
     name: "draw_circle",
     description: "Draw a circle/ellipse via Aseprite's native tool, from bounding-box corners.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      cx: z.number().int(), cy: z.number().int(), radius: z.number().int().min(1),
-      color: z.string().default("#000000"), fill: z.boolean().default(false),
-      thickness: z.number().int().min(1).max(64).default(1),
+      cx: z.number().int().describe("Circle/ellipse center X pixel coordinate (bounding box spans cx-radius .. cx+radius)"), cy: z.number().int().describe("Circle/ellipse center Y pixel coordinate (bounding box spans cy-radius .. cy+radius)"), radius: z.number().int().min(1).describe("Radius in pixels (>=1); bounding box width/height are 2*radius+1 pixels"),
+      color: z.string().default("#000000").describe("Stroke/fill color as hex string (default '#000000')"), fill: z.boolean().default(false).describe("true draws a filled ellipse, false draws an ellipse outline (default false)"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Outline brush thickness in pixels (1-64, default 1)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -458,11 +462,12 @@ ok_result({ drawn = true })
       "Guarded: the fill is diffed pixel-by-pixel afterwards; when it changed more than max_pixels " +
       "(default: the whole canvas area) the cel is rolled back and the tool reports rolled_back=true " +
       "instead of silently flooding an unbounded region.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int(), y: z.number().int(), color: z.string(),
-      tolerance: z.number().int().min(0).max(255).default(0),
-      contiguous: z.boolean().default(true),
+      x: z.number().int().describe("Seed X pixel coordinate where flood fill starts (sprite/canvas coordinates)"), y: z.number().int().describe("Seed Y pixel coordinate where flood fill starts (sprite/canvas coordinates)"), color: z.string().describe("Fill color as hex string '#rrggbb' or '#rrggbbaa'"),
+      tolerance: z.number().int().min(0).max(255).default(0).describe("Color matching tolerance 0-255 (default 0 = exact RGBA match)"),
+      contiguous: z.boolean().default(true).describe("true fills only the connected region containing the seed, false fills all matching pixels (default true)"),
       max_pixels: z.number().int().min(1).optional()
         .describe("Fill cap: roll back when more than this many pixels change (default: full canvas)"),
       layer: layerArg, frame: frameArg,
@@ -530,11 +535,12 @@ end
     description:
       "Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering — the classic pixel-art blend " +
       "that introduces no intermediate colors. Gradient runs color_start (top/left) to color_end (bottom/right).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1),
-      color_start: z.string(), color_end: z.string(),
-      horizontal: z.boolean().default(false),
+      x: z.number().int().describe("Top-left X pixel coordinate of the gradient rectangle"), y: z.number().int().describe("Top-left Y pixel coordinate of the gradient rectangle"), width: z.number().int().min(1).describe("Gradient rectangle width in pixels (>=1)"), height: z.number().int().min(1).describe("Gradient rectangle height in pixels (>=1)"),
+      color_start: z.string().describe("Gradient start hex color (at left edge when horizontal=true, else at top edge)"), color_end: z.string().describe("Gradient end hex color (at right edge when horizontal=true, else at bottom edge)"),
+      horizontal: z.boolean().default(false).describe("true interpolates left-to-right, false interpolates top-to-bottom (default false = vertical)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {

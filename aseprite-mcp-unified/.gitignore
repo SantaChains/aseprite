@@ -6,3 +6,5 @@ spike/out/
 test/.tmp/
 
 aseprite-mcp*.exe
+.tools/
+.cache/

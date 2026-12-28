@@ -83,7 +83,7 @@ local function pset(img, x, y, color)
       -- In INDEXED/GRAY modes putPixel(x,y,Color) routes through Color::getIndex()
       -- which queries the GLOBAL current palette, not spr.palettes[1] (color.cpp:666).
       -- Convert via pixel_value against the sprite's own palette instead.
-      local v = pixel_value(s, color, __pset_cache)
+      local v = _G.pixel_value(s, color, __pset_cache)
       img:putPixel(x, y, v)
       return
     end

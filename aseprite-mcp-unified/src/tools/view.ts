@@ -21,9 +21,9 @@ export const viewTools: ToolDef[] = [
       frame: z.number().int().min(1).default(1).describe("1-based frame number (range-checked against the sprite)"),
       scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; explicit scale is never silently reduced)"),
       grid: z.boolean().default(false).describe("Draw pixel grid lines"),
-      critique: z.boolean().default(false),
-      x: z.number().int().optional(), y: z.number().int().optional(),
-      width: z.number().int().min(1).optional(), height: z.number().int().min(1).optional(),
+      critique: z.boolean().default(false).describe("true returns a multi-panel review sheet (color / grayscale / silhouette / color-blind / true 1x) instead of plain upscaled view (default false)"),
+      x: z.number().int().optional().describe("Optional left X pixel coordinate of a sub-region to crop for inspection (default 0)"), y: z.number().int().optional().describe("Optional top Y pixel coordinate of a sub-region to crop for inspection (default 0)"),
+      width: z.number().int().min(1).optional().describe("Optional width in pixels of the region to crop (defaults to sprite width minus x)"), height: z.number().int().min(1).optional().describe("Optional height in pixels of the region to crop (defaults to sprite height minus y)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

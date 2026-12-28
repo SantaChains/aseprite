@@ -47,6 +47,7 @@ export const statusTools: ToolDef[] = [
     description:
       "Check live-editor bridge status for THIS server (connected, port, known endpoints, target sprite). " +
       "Pass claim=true to ask the Aseprite bridge to switch to this server when multiple clients are open.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       claim: z.boolean().default(false).describe("Ask the bridge to prefer and connect to this server's live port"),
     },
@@ -77,6 +78,7 @@ export const statusTools: ToolDef[] = [
       "Hot-reload the MCP Unified Bridge Lua code inside the running Aseprite editor without restarting Aseprite. " +
       "The bridge disconnects, reloads main.lua in memory and reconnects automatically (~1-2s). " +
       "Set syncFromRepo=true to copy extension/*.lua from this project into the installed bridge folder first.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       syncFromRepo: z.boolean().default(false).describe("Copy main.lua/sha256.lua/package.json from source into installed bridge folders before reloading"),
     },

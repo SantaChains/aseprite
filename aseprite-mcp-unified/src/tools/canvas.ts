@@ -13,9 +13,9 @@ export const canvasTools: ToolDef[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Output .aseprite path"),
-      width: z.number().int().min(1).max(4096).default(32),
-      height: z.number().int().min(1).max(4096).default(32),
-      colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb"),
+      width: z.number().int().min(1).max(4096).default(32).describe("Canvas width in pixels (1-4096, default 32)"),
+      height: z.number().int().min(1).max(4096).default(32).describe("Canvas height in pixels (1-4096, default 32)"),
+      colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb").describe("Initial sprite color mode: 'rgb', 'grayscale', or 'indexed' (default 'rgb')"),
       background: z.string().optional().describe("Optional hex color to fill the canvas"),
     },
     handler: async (args, ctx) => {
@@ -75,7 +75,8 @@ ok_result({ width = spr.width, height = spr.height, colorMode = color_mode_name(
   {
     name: "resize_canvas",
     description: "Resize the sprite canvas (no resampling of pixel art; use crop_canvas to trim).",
-    schema: { file: fileArg, width: z.number().int().min(1), height: z.number().int().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { file: fileArg, width: z.number().int().min(1).describe("New canvas width in pixels (>=1; pixels are not resampled, only clipped/padded)"), height: z.number().int().min(1).describe("New canvas height in pixels (>=1; pixels are not resampled, only clipped/padded)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -94,7 +95,8 @@ ok_result({ width = spr.width, height = spr.height })
     name: "crop_canvas",
     domain: "transform",
     description: "Crop the canvas to a rectangle [x, y, width, height].",
-    schema: { file: fileArg, x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { file: fileArg, x: z.number().int().describe("Left X pixel coordinate of the crop rectangle (may be negative, out-of-canvas area is padded)"), y: z.number().int().describe("Top Y pixel coordinate of the crop rectangle (may be negative, out-of-canvas area is padded)"), width: z.number().int().min(1).describe("Crop rectangle width in pixels (>=1)"), height: z.number().int().min(1).describe("Crop rectangle height in pixels (>=1)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `

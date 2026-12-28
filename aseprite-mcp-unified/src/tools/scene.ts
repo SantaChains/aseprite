@@ -10,12 +10,13 @@ export const sceneTools: ToolDef[] = [
       "Copy layers by name from a source sprite file into a target sprite file. Extends the target's frame count " +
       "when needed, creates missing target layers (flat at root), and optionally replaces existing cels (replace=false skips occupied target cels). " +
       "Restores the artist's previously active sprite tab afterwards.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     schema: {
       source: z.string().describe("Source .aseprite file path"),
       target: z.string().describe("Target .aseprite file path"),
-      layer_names: z.array(z.string()).min(1),
-      replace: z.boolean().default(true),
-      create_missing_frames: z.boolean().default(true),
+      layer_names: z.array(z.string()).min(1).describe("Array of layer names (root or group/child paths) in the source sprite to copy into the target sprite"),
+      replace: z.boolean().default(true).describe("true overwrites target layers that already share the name, false skips or renames conflicting copies (default true)"),
+      create_missing_frames: z.boolean().default(true).describe("true extends the target sprite's frame count when source layers need more frames than the target has (default true)"),
     },
     handler: async (args, ctx) => {
       const src = spritePath(args.source as string);

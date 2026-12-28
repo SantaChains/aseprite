@@ -18,7 +18,8 @@ export const tilemapTools: ToolDef[] = [
     description:
       "Create a tilemap layer with its own tileset. Sets the sprite grid to the tile size. Tile 0 is the reserved " +
       "empty tile; add real tiles with draw_on_tile (index = tile count appends a new one).",
-    schema: { file: fileArg, layer: layerArg, tile_width: z.number().int().min(1), tile_height: z.number().int().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, layer: layerArg, tile_width: z.number().int().min(1).describe("Tileset tile width in pixels (>=1); also sets sprite grid width to tile_width"), tile_height: z.number().int().min(1).describe("Tileset tile height in pixels (>=1); also sets sprite grid height to tile_height") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -41,10 +42,11 @@ ok_result({ layer = "${luaEscape(args.layer)}", tile_width = ${args.tile_width},
     description:
       "Draw pixels onto a tile in a tilemap layer's tileset (tile-local coordinates). " +
       "tile_index = tile count appends a new tile automatically; tile 0 (empty) cannot be drawn on.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg, layer: layerArg,
-      tile_index: z.number().int().min(1),
-      pixels: z.array(z.object({ x: z.number().int(), y: z.number().int(), color: z.string() })).min(1),
+      tile_index: z.number().int().min(1).describe("1-based tile index in the tileset to draw on (use current tile count + 1 to append a new tile; index 0 is reserved for empty tile)"),
+      pixels: z.array(z.object({ x: z.number().int(), y: z.number().int(), color: z.string() })).min(1).describe("List of {x, y, color} pixels in tile-local coordinates (0..tile_width-1, 0..tile_height-1) with hex color strings"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -78,16 +80,17 @@ ok_result({ drawn = ${args.pixels.length}, tile_index = idx })
     description:
       "Place tiles on a tilemap layer by grid position. tile_index 0 clears the cell. " +
       "flip_x/flip_y mirror the tile when placed.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg, layer: layerArg,
-      frame: z.number().int().min(1).optional(),
+      frame: z.number().int().min(1).optional().describe("1-based frame index of the tilemap layer to place tiles on (each frame of a tilemap layer is a separate map)"),
       tiles: z.array(z.object({
         col: z.number().int().min(0),
         row: z.number().int().min(0),
         tile_index: z.number().int().min(0),
         flip_x: z.boolean().optional(),
         flip_y: z.boolean().optional(),
-      })).min(1),
+      })).min(1).describe("List of {col, row, tile_index, flip_x?, flip_y?} entries: 0-based grid col/row, tile_index 0 clears cell, optional flip_x/flip_y booleans"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -146,7 +149,8 @@ ok_result({ placed = ${tiles.length} })
   {
     name: "get_tile_at",
     description: "Read which tile is placed at a grid position (0 = empty).",
-    schema: { file: fileArg, layer: layerArg, frame: z.number().int().min(1).optional(), col: z.number().int().min(0), row: z.number().int().min(0) },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: { file: fileArg, layer: layerArg, frame: z.number().int().min(1).optional().describe("1-based frame index of the tilemap layer to read"), col: z.number().int().min(0).describe("0-based grid column index to query"), row: z.number().int().min(0).describe("0-based grid row index to query") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const frame = args.frame ?? 1;
@@ -172,6 +176,7 @@ ok_result({ col = ${args.col}, row = ${args.row}, tile_index = tile })
   {
     name: "get_tilemap_info",
     description: "Tilemap layer info: tile size, real tile count, and map grid dimensions.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg, layer: layerArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

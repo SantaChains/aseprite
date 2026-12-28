@@ -1344,3 +1344,43 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
           `npm run compile` 报 `failed to move ... EPERM`，按纪律不强杀本会话进程。`dist/` 与安装目录桥 Lua 已是最新；exe 内含的 TS 侧改动（B56/B57/B58/U21–U24）需在
           WorkBuddy 断开/重连 `aseprite` 连接器（或关闭占用进程）后执行 `npm run compile` 并重新连接生效。
 
+## 2026-12-28（深夜续）P1/P2 静态门禁清零、Lua API 真源与属性测试
+
+- B60 | 中 | 已修复（源码 + `dist` + 属性测试） | `parseResult` 对 marker 后非对象 JSON 不校验类型直接强转：`null` 被当作成功结果返回 `ok:true, data:null`，且非对象有效 JSON 不计入解析错误、可静默漏检
+  复现: 执行体打印 `<marker>null`（或 `42` / `"str"` / `[1,2]`）。旧 `parseResult` 将 `JSON.parse` 结果直接 `push` 进数组并以 `as Record<string, unknown>` 强转，
+        返回 `{ ok: true, data: null }`；调用方若按记录对象访问 `r.data.someField`（无 `?.` 时）会抛 `TypeError: Cannot read properties of null`。
+        同时若同一输出中同时存在合法 `{"ok":true,...}` 与 `<marker>null`，`null` 项既不触发 `ok:false` 也不进入 `parseError`，违反“错误优先（error-wins）”契约。
+  根因: `src/core/result.ts` `parseResult` 默认 `JSON.parse` 必得对象，缺少 `isRecord` 运行时守卫；为通过渐进 `noUncheckedIndexedAccess` 检查该处时一并暴露。
+  修复: 新增 `isRecord`（非 null、非数组的 object）守卫；marker 后合法 JSON 但不是 plain object 时记入 `parseError`（`Result payload is not a JSON object: ...`），
+        且与成功 marker 混排时同样判 `{ ok:false }`；读取首项改 `parsed[0] ?? {}` 消除非空断言。同步将 `pixelmap.ts` 键索引改 `keys.charAt(i)`、
+        `color.ts` `rgbaToHex`/`rgbToOklch` 解构默认参数与直接逐项赋值改写法，使 `pixelmap.ts`/`result.ts`/`color.ts` 在 `noUncheckedIndexedAccess: true` 下 **0 错误且无 `!` 强断**。
+  验证: 新增 `test/unit/property-invariants.test.ts`（fast-check 200+ 随机 JSON 值与混排坏 payload 属性断言）与 `tsconfig.strict-core.json`（`npm run typecheck:strict`，已并入 `npm run typecheck`）。
+- 附本轮静态检查顺手修掉的 Lua/桥脚本问题（Luacheck 首次接入真跑查出，均非阻塞但影响静态洁净度）:
+  1. `src/lua/snippets.ts` `PSET` 在 `_G.pixel_value` 守卫分支内调用裸全局 `pixel_value(...)`，改调 `_G.pixel_value(...)` 与守卫对象严格一致（消除 Luacheck W113，行为不变）。
+  2. `src/tools/export.ts` BTA dump 脚本体重复声明 `local pc = app.pixelColor`（`PRELUDE` 的 `COLOR_HELPERS` 已在同 chunk 作用域声明同名 local），删去重复声明（消除 W411）。
+  3. `extension/main.lua` `OPS._info` 去掉未用形参、`load` 错误局部变量改名 `loadErr` 避免遮蔽后续 `errHandler(err)`、`exit()` 去掉未用 `plugin` 参数；
+     已同步到 `build-ui/bin/extensions/aseprite-mcp-unified-bridge/main.lua`（`package.json`/`sha256.lua` 亦一致，下次启动或 `reloadExtension` 生效）。
+
+  本轮新增/收紧的质量门禁（已实测落地，非规划）:
+  - 参数描述与契约：剩余 252 个参数补齐 `.describe()`，`static-check` 规则 2 切 **0 缺失硬门禁**（`maxUndescribedParams=0`，449 参数含 opt-in `run_lua` 100%）；规则 9 与新增
+    `test/unit/tool-contracts.test.ts` 校验 **87 默认工具 + opt-in `run_lua`** 的 4 项 `annotations` 布尔显式、互斥关系与分类语义，含 `InMemoryTransport` `listTools` 透传探针。
+  - Luacheck + 精确宿主字段表：`npm run check:lua` 并入 `npm run check`；自动下载固定 SHA256 校验的 Luacheck 1.2.0 独立 exe；字段表由真机元表快照生成，
+    `app`/`app.fs`/`app.os`/`app.pixelColor`/`json`/`fxd`/枚举 `other_fields=false` 且区分 `read_only`；检查 70 个 Lua 文件（`extension/main.lua`、`sha256.lua`、
+    63/88 工具 handler 经 mock backend 收集并 `innerScript` 包裹的去重脚本、`PRELUDE` 辅助函数探针、`WORKER_SCRIPT`）**0 warnings / 0 errors**，负向自测植入 5 处错误 **5/5 拦截**。
+  - Aseprite Lua API 单一真源 `aseprite-docs/lua-api/`：`aseprite.d.lua`（55 主类 + 3 辅助类 + `ColorSpec`，19 枚举，17 构造器，154 方法，280 属性）、
+    `luacheck-globals.lua`、`reference.md`、中文上手坑点 `README.md`、`api-runtime.json` 与导出器、生成脚本（元表映射/属性/方法双向 0 缺失 0 陈旧校验，输出字节确定）。
+    LuaLS 3.15 `--check` 在**不禁用任何诊断**下 **0 problems**（`scripts/check-luals.mjs`），且 `test/usage-spec.lua` 真机 Aseprite `-b` 执行退出码 **0**。
+  - `fast-check` 4 条核心不变量与渐进 `noUncheckedIndexedAccess`：
+    ① `pixel_map` ↔ `read_pixels` 真机双程回放按 **hex 值**比对（键名重排无关）；
+    ② INDEXED `pixel_value`/`parse_color` 范围/非透明槽、alpha=0→透明槽、第 2 次映射 RGB 不变、第 3 次索引不动点收敛（含重复色板色）；
+    ③ `luaEscape` 全码点（`\000` 紧邻数字、控制字符、代理边界、emoji）同时经内联字面量与 Lua `load()` 做字节级 hex 比对；
+    ④ Worker 帧解析模型属性测试（随机分包、伪造固定 marker/DONE、跨 nonce 串扰、陈旧 worker 管道噪声、崩溃/关闭/排队），断言不串结果、不伪造、不重复下发、不悬挂。
+    `tsconfig.strict-core.json` 试点覆盖 `core/pixelmap.ts`/`core/result.ts`/`core/color.ts` 并已挂入 `npm run typecheck`。
+  - 全量验证基线：`npm run test:all` **38/38 文件、280/280 用例通过**（组合门禁 `npm run check` 结果另在 `mcp-debugging-static-quality-and-testing.md` §11 同步）。
+
+  明确尚未做（不吹成已完成）:
+  - ESLint 类型感知 4 规则、CodeQL Lua-sink 自定义 pack、Stryker 变异测试、`outputSchema`/`structuredContent` 契约化均未实施。
+  - `noUncheckedIndexedAccess` 目前只覆盖上述 3 个 `core/` 文件，尚未推广到 `core/` 其余文件或 `src/` 全域。
+  - 根目录 `aseprite-mcp-unified/aseprite-mcp.exe` 仍被当前会话运行中的 MCP 进程锁定，本轮**未强杀、未重编该 exe**；`dist/` 已通过 `npm run build` 更新。
+    需用户在重连 `aseprite` 连接器释放占用后执行 `cd aseprite-mcp-unified && npm run compile` 使 exe 包含本轮 TS 侧修复。
+

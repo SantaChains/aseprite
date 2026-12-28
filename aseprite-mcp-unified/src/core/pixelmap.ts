@@ -101,7 +101,7 @@ export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: stri
   const colorToKey = new Map<string, string>();
   [...freq.entries()].sort((a, b) => b[1] - a[1]).forEach(([color], i) => {
     if (i < keys.length) {
-      const k = keys[i];
+      const k = keys.charAt(i);
       palette[k] = "#" + color;
       colorToKey.set(color, k);
     }

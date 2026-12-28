@@ -41,17 +41,17 @@ const frameArg = z.number().int().min(1).default(1);
 const noiseShape = {
   seed: uint32Arg.optional().describe("Integer noise seed 0..4294967295 (deterministic integer hash)"),
   scale: z.number().int().min(1).max(4096).optional().describe("Cells across the image for seamless tiling"),
-  periodX: z.number().int().min(1).max(4096).optional(),
-  periodY: z.number().int().min(1).max(4096).optional(),
-  octaves: z.number().int().min(1).max(12).optional(),
-  gain: z.number().min(0).max(1).optional(),
-  blendMode: z.enum(["add", "max", "min", "mul"]).optional(),
+  periodX: z.number().int().min(1).max(4096).optional().describe("Number of Perlin noise lattice periods across the sprite width (1-4096, default 8); higher = finer noise, lower = larger blobs. Integer periods wrap seamlessly at edges"),
+  periodY: z.number().int().min(1).max(4096).optional().describe("Number of Perlin noise lattice periods across the sprite height (1-4096; defaults to periodX, or 8 if both omitted). Integer periods wrap seamlessly"),
+  octaves: z.number().int().min(1).max(12).optional().describe("Number of fractal Brownian motion (fbm) noise octaves (1-12; default 1)"),
+  gain: z.number().min(0).max(1).optional().describe("Amplitude multiplier between successive octaves (0..1, default 0.5)"),
+  blendMode: z.enum(["add", "max", "min", "mul"]).optional().describe("How fbm octaves combine into noise intensity (output REPLACES the target cel image as a black-to-white grayscale image; default add = normalized gain-weighted sum; max/min = max/min across octaves; mul = product across octaves)"),
   colorA: z.string().optional().describe("Hex color for noise minimum, default #000000"),
   colorB: z.string().optional().describe("Hex color for noise maximum, default #ffffff"),
-  levelInMin: z.number().min(0).max(1).optional(),
-  levelInMax: z.number().min(0).max(1).optional(),
-  levelOutMin: z.number().min(0).max(1).optional(),
-  levelOutMax: z.number().min(0).max(1).optional(),
+  levelInMin: z.number().min(0).max(1).optional().describe("Lower bound of the raw noise input range remapped to levelOutMin (0..1, default 0)"),
+  levelInMax: z.number().min(0).max(1).optional().describe("Upper bound of the raw noise input range remapped to levelOutMax (0..1, default 1)"),
+  levelOutMin: z.number().min(0).max(1).optional().describe("Output level mapped from levelInMin, in normalized 0..1 intensity (default 0)"),
+  levelOutMax: z.number().min(0).max(1).optional().describe("Output level mapped from levelInMax, in normalized 0..1 intensity (default 1)"),
 };
 
 function pickKeys(src: Record<string, unknown>, keys: string[]): Record<string, unknown> {
@@ -79,8 +79,9 @@ export const genTools: ToolDef[] = [
     description:
       "Generate seamless periodic Perlin fbm noise from the fork C++ fxd kernel (integer-hash deterministic) " +
       "into an existing layer cel or a new layer. Returns a fresh image; edits are single-transaction undoable.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      file: fileArg, layer: layerArg, newLayer: newLayerArg, frame: frameArg,
+      file: fileArg, layer: layerArg, newLayer: newLayerArg, frame: frameArg.describe("1-based frame index to write the generated noise into (default 1)"),
       ...noiseShape,
     },
     handler: async (args, ctx) => {
@@ -95,16 +96,17 @@ export const genTools: ToolDef[] = [
     description:
       "Six-mode image displacement (linear, vector, angle, gradient, radial, zoom) from fxd C++ kernel. " +
       "Map source can be procedural noise (default, mapSeed/mapScale) or another RGB layer via mapLayer.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, layer: layerArg, frame: frameArg,
-      mode: z.enum(["linear", "vector", "angle", "gradient", "radial", "zoom"]).optional(),
-      strength: z.number().min(-1e6).max(1e6).optional(),
-      strengthX: z.number().min(-1e6).max(1e6).optional(),
-      strengthY: z.number().min(-1e6).max(1e6).optional(),
-      mid: z.number().min(0).max(1).optional(), angleOffset: z.number().optional(),
-      wrap: z.boolean().optional(), nearest: z.boolean().optional(),
-      mapLayer: z.string().optional(), mapSeed: uint32Arg.optional(),
-      mapScale: z.number().int().min(1).max(4096).optional(), mapOctaves: z.number().int().min(1).max(12).optional(),
+      file: fileArg, layer: layerArg, frame: frameArg.describe("1-based frame index to displace (default 1)"),
+      mode: z.enum(["linear", "vector", "angle", "gradient", "radial", "zoom"]).optional().describe("Displacement mapping mode: linear, vector, angle, gradient, radial, or zoom (kernel default 'linear')"),
+      strength: z.number().min(-1e6).max(1e6).optional().describe("Base displacement amplitude in pixels (kernel default 16); default for strengthX and strengthY when omitted"),
+      strengthX: z.number().min(-1e6).max(1e6).optional().describe("Horizontal displacement amplitude in pixels (defaults to strength, kernel default 16)"),
+      strengthY: z.number().min(-1e6).max(1e6).optional().describe("Vertical displacement amplitude in pixels (defaults to strength, kernel default 16)"),
+      mid: z.number().min(0).max(1).optional().describe("Neutral map intensity 0..1 treated as zero displacement (kernel default 0.5)"), angleOffset: z.number().optional().describe("Angle offset in DEGREES added to map-derived displacement direction (angle mode, kernel default 0)"),
+      wrap: z.boolean().optional().describe("true wraps displaced coordinates around canvas edges for tileable offsets, false clamps (kernel default true)"), nearest: z.boolean().optional().describe("true samples with nearest-neighbor (crisp pixels), false bilinear interpolation (kernel default true; nearest=true recommended for pixel art)"),
+      mapLayer: z.string().optional().describe("Optional RGB layer name to use as displacement map instead of procedural noise"), mapSeed: uint32Arg.optional().describe("Integer seed for procedural noise displacement map (0..4294967295; ignored when mapLayer is set)"),
+      mapScale: z.number().int().min(1).max(4096).optional().describe("Lattice period count of the procedural noise displacement map across sprite width (1-4096, default 8; higher = finer map; ignored when mapLayer is set)"), mapOctaves: z.number().int().min(1).max(12).optional().describe("fbm octave count of procedural noise displacement map (1-12; ignored when mapLayer is set)"),
     },
     handler: async (args, ctx) => {
       const p = pickKeys(args, ["mode", "strength", "strengthX", "strengthY", "mid", "angleOffset", "wrap", "nearest", "mapLayer"]);
@@ -122,15 +124,16 @@ export const genTools: ToolDef[] = [
     description:
       "Bayer ordered color quantization with transition-contrast control (exact band colors stay pure as contrast rises). " +
       "Color spaces: rgb, hsv, yiq, exact oklab. Optional alphaStep quantizes alpha independently.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, layer: layerArg, frame: frameArg,
-      allFrames: z.boolean().default(false),
-      space: z.enum(["rgb", "hsv", "yiq", "oklab"]).optional(),
-      levels: z.number().int().min(2).max(256).optional(),
-      bayerSize: z.union([z.literal(2), z.literal(4), z.literal(8)]).optional(),
-      contrast: z.number().min(0).max(1).optional(),
-      invert: z.boolean().optional(),
-      alphaStep: z.number().int().min(0).max(256).optional(),
+      file: fileArg, layer: layerArg, frame: frameArg.describe("1-based frame index to quantize when allFrames=false (default 1)"),
+      allFrames: z.boolean().default(false).describe("true applies Bayer quantization to all sprite frames, false only to `frame` (default false)"),
+      space: z.enum(["rgb", "hsv", "yiq", "oklab"]).optional().describe("Color space for distance and band quantization: rgb (default), hsv, yiq, or perceptual oklab"),
+      levels: z.number().int().min(2).max(256).optional().describe("Quantization levels per color channel (2-256, kernel default 16)"),
+      bayerSize: z.union([z.literal(2), z.literal(4), z.literal(8)]).optional().describe("Bayer ordered-dither threshold matrix size: 2, 4, or 8 (kernel default 4)"),
+      contrast: z.number().min(0).max(1).optional().describe("Transition contrast 0..1 (0 = normal dithered bands; higher keeps exact band colors pure, kernel default 0)"),
+      invert: z.boolean().optional().describe("true inverts the dither threshold pattern (inverts band progression direction); omit for kernel default false"),
+      alphaStep: z.number().int().min(0).max(256).optional().describe("Independent alpha quantization step count: 0 disables alpha quantization (default), or 2-256 (1 is invalid)"),
     },
     handler: async (args, ctx) => {
       const p = pickKeys(args, ["space", "levels", "bayerSize", "contrast", "invert", "alphaStep"]);
@@ -145,25 +148,26 @@ export const genTools: ToolDef[] = [
     description:
       "Bake analytic swinging cables/vines into N sprite frames on a new layer plus a loopable tag. Stateless per-frame " +
       "formula closes the loop over integer cycles. Precomputes all frames before mutating so errors leave zero side effects.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      frames: z.number().int().min(1).max(360).optional(),
+      frames: z.number().int().min(1).max(360).optional().describe("Number of animation frames to bake (1-360, default 8); loop closes over integer `cycles`"),
       from: z.number().int().min(1).optional().describe("Start frame index (1-based). Default appends after last frame"),
       layer: z.string().optional().describe("Layer name to create (default fx-cable); errors if exists unless overwrite=true"),
-      overwrite: z.boolean().optional(),
-      tagEnabled: z.boolean().default(true),
-      tagName: z.string().optional(),
-      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional(),
-      repeats: z.number().int().min(0).optional(),
-      x0: z.number().optional(), y0: z.number().optional(), x1: z.number().optional(), y1: z.number().optional(),
-      cables: z.number().int().min(1).max(64).optional(), spread: z.number().optional(),
-      sag: z.number().optional(), gravityAngle: z.number().optional(),
-      anchorMode: z.enum(["both", "start"]).optional(),
-      swing: z.number().optional(), cycles: z.number().int().optional(), phase: z.number().optional(),
-      segments: z.number().int().min(2).max(1024).optional(), thickness: z.number().min(0.25).max(256).optional(),
-      thicknessEnd: z.number().optional(),
-      color: z.string().optional(), outline: z.boolean().optional(), outlineColor: z.string().optional(),
-      seed: uint32Arg.optional(),
+      overwrite: z.boolean().optional().describe("true replaces/reuses an existing target layer of the same name, false errors if it exists (omit for false)"),
+      tagEnabled: z.boolean().default(true).describe("true creates/updates a loopable animation tag over the baked frames (default true)"),
+      tagName: z.string().optional().describe("Name of the created animation tag (default: target layer name, 'fx-cable' if layer omitted)"),
+      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional().describe("Playback direction for the created tag (kernel/script default 'forward')"),
+      repeats: z.number().int().min(0).optional().describe("Playback repeat count for the tag: 0 = infinite loop, 1+ = limited repetitions (default 0)"),
+      x0: z.number().optional().describe("Anchor point X for cable start in canvas pixels (kernel default ~0.15 * sprite width)"), y0: z.number().optional().describe("Anchor point Y for cable start in canvas pixels (kernel default ~0.25 * sprite height)"), x1: z.number().optional().describe("End point X for cable in canvas pixels (kernel default ~0.85 * sprite width)"), y1: z.number().optional().describe("End point Y for cable in canvas pixels (kernel default = y0, horizontal span)"),
+      cables: z.number().int().min(1).max(64).optional().describe("Number of parallel cables/strands to draw (1-64, kernel default 1)"), spread: z.number().optional().describe("Lateral spread offset in pixels between multiple cables (kernel default 0)"),
+      sag: z.number().optional().describe("Catenary sag/droop in pixels at mid-span (kernel default ~0.2 * sprite width)"), gravityAngle: z.number().optional().describe("Gravity direction angle in DEGREES (90 = straight down in screen coords, kernel default 90)"),
+      anchorMode: z.enum(["both", "start"]).optional().describe("Attachment constraint: 'both' endpoints fixed (catenary curve) or 'start' hanging from start anchor (kernel default 'both')"),
+      swing: z.number().optional().describe("Swing displacement amplitude in PIXELS (scaled by envelope over the swing, NOT degrees; kernel default 4.0 px)"), cycles: z.number().int().optional().describe("Integer oscillation cycles completed over the whole baked frame sequence (kernel default 1; keep integer for a seamless loop)"), phase: z.number().optional().describe("Base phase offset in CYCLE TURNS (1 turn = 2*pi radians = 360 degrees, so 0.25 = quarter cycle; added to deterministic per-cable phase offsets; kernel default 0)"),
+      segments: z.number().int().min(2).max(1024).optional().describe("Polyline segment count used to approximate the cable curve (2-1024, kernel default 32; higher = smoother curve)"), thickness: z.number().min(0.25).max(256).optional().describe("Cable thickness at the start in pixels (0.25-256, kernel default 2.0)"),
+      thicknessEnd: z.number().optional().describe("Cable thickness at the end in pixels (0.25-256; values <0 or omitted taper uniformly using thickness)"),
+      color: z.string().optional().describe("Cable fill color as hex string (kernel default '#ffffff')"), outline: z.boolean().optional().describe("true draws a 1px outline around cable strands using outlineColor (kernel default false)"), outlineColor: z.string().optional().describe("Outline color when outline=true, hex string (kernel default '#000000')"),
+      seed: uint32Arg.optional().describe("Deterministic integer seed (0..4294967295) for per-cable phase/offset variation (kernel default 1)"),
     },
     handler: async (args, ctx) => {
       const p = pickKeys(args, ["x0", "y0", "x1", "y1", "cables", "spread", "sag", "gravityAngle", "anchorMode",

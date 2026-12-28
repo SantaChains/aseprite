@@ -11,6 +11,7 @@ export const sliceTools: ToolDef[] = [
     description:
       "List the sprite's slices with bounds, 9-patch center rect, pivot and user data. " +
       "Slices mark reusable regions (characters, props, UI parts) for export.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -39,13 +40,14 @@ ok_result({ slices = out, count = #out })
     description:
       "Create or update a slice. Bounds define the region; give center for 9-patch slices; " +
       "pivot sets the anchor point. An existing slice with the same name is updated.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      name: z.string().min(1),
-      bounds: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1) }),
+      name: z.string().min(1).describe("Unique slice name (an existing slice with this name is updated in place)"),
+      bounds: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1) }).describe("Slice rectangle {x, y, width, height} in sprite pixel coordinates (x>=0, y>=0, width>=1, height>=1)"),
       center: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1) })
-        .optional().describe("9-patch center rect (fills outside stretch, center repeats)"),
-      pivot: z.object({ x: z.number().int(), y: z.number().int() }).optional(),
+        .optional().describe("9-patch inner stretchable center rect with x/y RELATIVE to bounds top-left (borders outside center stay fixed); omit for non-9-patch slice"),
+      pivot: z.object({ x: z.number().int(), y: z.number().int() }).optional().describe("Slice pivot {x, y} RELATIVE to slice bounds top-left (Aseprite Lua Slice.pivot convention, not sprite-absolute); omit for no pivot"),
       data: z.string().optional().describe("User data string stored on the slice"),
     },
     handler: async (args, ctx) => {
@@ -86,7 +88,8 @@ save(spr)
   {
     name: "delete_slice",
     description: "Delete a slice by name.",
-    schema: { file: fileArg, name: z.string().min(1) },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, name: z.string().min(1).describe("Exact name of the slice to delete") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -108,10 +111,11 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
     description:
       "Read a slice's region of the composited frame as rows (rows[y][x]) of 8-char 'rrggbbaa' hex strings, " +
       "with '.' for transparent cells. Read-only and transported in bounded strips.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      name: z.string().min(1),
-      frame: z.number().int().min(1).default(1),
+      name: z.string().min(1).describe("Exact name of the slice whose bounds are read"),
+      frame: z.number().int().min(1).default(1).describe("1-based frame index to composite and read the slice region from (default 1)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

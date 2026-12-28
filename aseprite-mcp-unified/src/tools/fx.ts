@@ -60,11 +60,12 @@ export const fxTools: ToolDef[] = [
     description:
       "Native Aseprite Outline around opaque pixels (app.command.Outline). Higher quality than a hand-rolled " +
       "1px stroke: inside/outside placement plus a circle/square brush.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, layer: z.string().optional(), frame: frameArg,
-      color: z.string().default("#000000"),
-      place: z.enum(["outside", "inside"]).default("outside"),
-      matrix: z.enum(["circle", "square"]).default("circle"),
+      file: fileArg, layer: z.string().optional().describe("Optional target layer name (default: active layer); must be a non-group image layer"), frame: frameArg.describe("1-based frame index to apply the outline on (default 1)"),
+      color: z.string().default("#000000").describe("Outline color as hex string (default '#000000')"),
+      place: z.enum(["outside", "inside"]).default("outside").describe("Where to draw the outline: 'outside' silhouette (default) or 'inside' opaque edge"),
+      matrix: z.enum(["circle", "square"]).default("circle").describe("Brush footprint kernel for the outline: 'circle' (default) or 'square'"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -77,11 +78,12 @@ export const fxTools: ToolDef[] = [
   {
     name: "adjust_hsl",
     description: "Native Hue/Saturation/Lightness filter (engine quality). hue -180..180, saturation/lightness -100..100.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, layer: z.string().optional(), frame: frameArg,
-      hue: z.number().int().min(-180).max(180).default(0),
-      saturation: z.number().int().min(-100).max(100).default(0),
-      lightness: z.number().int().min(-100).max(100).default(0),
+      file: fileArg, layer: z.string().optional().describe("Optional target layer name (default: active layer)"), frame: frameArg.describe("1-based frame index to adjust (default 1)"),
+      hue: z.number().int().min(-180).max(180).default(0).describe("Hue rotation in degrees (-180..180, default 0)"),
+      saturation: z.number().int().min(-100).max(100).default(0).describe("Saturation delta in percent (-100..100, default 0)"),
+      lightness: z.number().int().min(-100).max(100).default(0).describe("Lightness delta in percent (-100..100, default 0)"),
       region: regionArg,
     },
     handler: async (args, ctx) => {
@@ -95,10 +97,11 @@ export const fxTools: ToolDef[] = [
   {
     name: "adjust_brightness_contrast",
     description: "Native Brightness/Contrast filter. Both -100..100.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, layer: z.string().optional(), frame: frameArg,
-      brightness: z.number().int().min(-100).max(100).default(0),
-      contrast: z.number().int().min(-100).max(100).default(0),
+      file: fileArg, layer: z.string().optional().describe("Optional target layer name (default: active layer)"), frame: frameArg.describe("1-based frame index to adjust (default 1)"),
+      brightness: z.number().int().min(-100).max(100).default(0).describe("Brightness delta in percent (-100..100, default 0)"),
+      contrast: z.number().int().min(-100).max(100).default(0).describe("Contrast delta in percent (-100..100, default 0)"),
       region: regionArg,
     },
     handler: async (args, ctx) => {
@@ -112,7 +115,8 @@ export const fxTools: ToolDef[] = [
   {
     name: "invert_colors",
     description: "Native color inversion (app.command.InvertColor), optionally scoped to a region.",
-    schema: { file: fileArg, layer: z.string().optional(), frame: frameArg, region: regionArg },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, layer: z.string().optional().describe("Optional target layer name (default: active layer)"), frame: frameArg.describe("1-based frame index to invert (default 1)"), region: regionArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, args.region,
@@ -124,9 +128,10 @@ export const fxTools: ToolDef[] = [
     name: "apply_convolution",
     description:
       "Native convolution filter (blur/sharpen/edges/emboss). matrix must be a built-in name from list_convolution_matrices.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
-      file: fileArg, matrix: z.string().min(1),
-      layer: z.string().optional(), frame: frameArg, region: regionArg,
+      file: fileArg, matrix: z.string().min(1).describe("Built-in convolution matrix resource name (e.g. 'blur-3x3', 'sharpen-3x3', 'edges-find'; see list_convolution_matrices)"),
+      layer: z.string().optional().describe("Optional target layer name (default: active layer)"), frame: frameArg.describe("1-based frame index to filter (default 1)"), region: regionArg,
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -142,6 +147,7 @@ export const fxTools: ToolDef[] = [
   {
     name: "list_convolution_matrices",
     description: "List the built-in convolution-matrix names usable with apply_convolution.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {},
     handler: async () => json([...CONVOLUTION_MATRICES].sort()),
   },
@@ -150,10 +156,11 @@ export const fxTools: ToolDef[] = [
     description:
       "Build an OPTIMAL palette from the sprite via native ColorQuantization, write it to the sprite and return it. " +
       "True extraction (vs quantize_palette's nearest-snap). Requires RGB mode.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      max_colors: z.number().int().min(1).max(256).default(16),
-      with_alpha: z.boolean().default(false),
+      max_colors: z.number().int().min(1).max(256).default(16).describe("Target number of colors for the extracted optimal palette (1-256, default 16); sprite must be RGB mode"),
+      with_alpha: z.boolean().default(false).describe("true includes alpha in quantization (passes withAlpha to native ColorQuantization, default false)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

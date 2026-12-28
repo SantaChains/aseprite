@@ -9,7 +9,8 @@ export const layerTools: ToolDef[] = [
   {
     name: "add_layer",
     description: "Add a new layer, optionally inside a named group (group/child paths supported).",
-    schema: { file: fileArg, name: z.string().default("Layer"), group: z.string().optional() },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, name: z.string().default("Layer").describe("Name for the new layer (default 'Layer'; layer names are used to target it later)"), group: z.string().optional().describe("Optional parent group name or path; omit to create the layer at the sprite root") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const group = args.group ? `"${luaEscape(args.group)}"` : "nil";
@@ -35,7 +36,8 @@ ok_result({ layer = "${luaEscape(args.name ?? "Layer")}", layers = #spr.layers }
   {
     name: "remove_layer",
     description: "Delete a layer by name.",
-    schema: { file: fileArg, name: z.string() },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    schema: { file: fileArg, name: z.string().describe("Exact name of the layer to delete (destructive; deletes its cels too)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -52,12 +54,13 @@ ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
   {
     name: "set_layer_properties",
     description: "Set a layer's opacity (0-255), visibility, blend mode, or rename it.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      file: fileArg, name: z.string(),
-      opacity: z.number().int().min(0).max(255).optional(),
-      visible: z.boolean().optional(),
-      blendMode: z.enum(["normal", "multiply", "screen", "overlay", "darken", "lighten", "addition", "subtract", "divide"]).optional(),
-      newName: z.string().optional(),
+      file: fileArg, name: z.string().describe("Current name of the target layer"),
+      opacity: z.number().int().min(0).max(255).optional().describe("New layer opacity in 0-255 (0 fully transparent, 255 opaque); omit to leave unchanged"),
+      visible: z.boolean().optional().describe("New layer visibility boolean; omit to leave unchanged"),
+      blendMode: z.enum(["normal", "multiply", "screen", "overlay", "darken", "lighten", "addition", "subtract", "divide"]).optional().describe("New layer blend mode (normal/multiply/screen/overlay/darken/lighten/addition/subtract/divide); omit to leave unchanged"),
+      newName: z.string().optional().describe("New name to rename the layer to; omit to keep current name"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -81,6 +84,7 @@ ok_result({ updated = "${luaEscape(args.name)}" })
     name: "list_layers",
     domain: "quality",
     description: "List all layers (recursive through groups) with visibility, opacity and blend mode.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -166,6 +170,7 @@ ok_result({ added = ${count}, frames = #spr.frames, durationMs = math.floor(spr.
   {
     name: "remove_frame",
     description: "Delete a frame by 1-based index.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     schema: { file: fileArg, frame: z.number().int().min(1).describe("1-based frame number to delete") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -185,6 +190,7 @@ ok_result({ frames = #spr.frames })
     description:
       "Set existing frame duration in MILLISECONDS (e.g. 83 = 83ms), or all frames with all=true. " +
       "WARNING: unlike add_frame's legacy `duration` (seconds), this tool's `duration` is MILLISECONDS. When adding new frames prefer add_frame(durationMs) / add_frames(durationMs).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       frame: z.number().int().min(1).optional().describe("1-based target frame index (default 1; ignored when all=true)"),
@@ -215,6 +221,7 @@ ok_result({ frames = #spr.frames, durationMs = ${args.all} and ${args.duration} 
     name: "list_frames",
     domain: "quality",
     description: "List frames with durations in both seconds (`duration`) and milliseconds (`durationMs`). Use set_frame_duration/add_frames to write ms.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

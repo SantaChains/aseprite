@@ -2,14 +2,16 @@
 // Project-specific static quality gate for aseprite-mcp-unified.
 // Complements tsc + oxlint with MCP/Lua contract rules that generic linters miss:
 //   1. unique tool names, strict object inputSchema (additionalProperties: false)
-//   2. parameter .describe() ratchet (never regress above baseline)
+//   2. parameter .describe() 100% hard gate (zero missing, no ratchet whitelist)
 //   3. duration/timeout/interval parameters declare explicit units
 //   4. default core tools/list JSON byte budget
 //   5. Lua generation rules: no bare string literal :method(), no onTick key,
 //      no bare pcall(io.open, ...), no raw ${args.<stringField>} inside Lua templates
 //   6. _G export allowlist (no accidental globals leaked into Aseprite Lua VM)
-//   7. runtime probe: readOnlyHint tools never call mutating exec or save(spr)
+//   7. runtime probe: readOnlyHint tools never call mutating/lua exec, write files, or run mutating CLI
 //   8. innerScript line-offset invariant (B57 error-line mapping depends on it)
+//   9. annotations 100% explicit coverage (all 4 hints boolean on all tools incl. opt-in run_lua)
+//      and consistency (readOnlyHint must not pair with destructiveHint)
 //
 // Runs the TypeScript probe through local `tsx` so checks execute against real
 // tool definitions instead of regex-guessing schemas.
@@ -28,6 +30,7 @@ import { z } from "zod";
 import { allTools } from "./src/server.ts";
 import { initialDomains } from "./src/tools/domains.ts";
 import { PRELUDE, WORKER_SCRIPT, innerScript, INNER_BODY_START_LINE } from "./src/lua/snippets.ts";
+import { runLuaTool } from "./src/tools/script.ts";
 
 function kindOf(schema) {
   let cur = schema;
@@ -64,8 +67,15 @@ const liveCaps = new Set(["live"]);
 const liveVisible = allTools().filter((t) => (!t.domain || enabled.has(t.domain)) && (!t.capability || liveCaps.has(t.capability)))
   .map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(z.object(t.schema).strict(), { io: "input" }), ...(t.annotations ? { annotations: t.annotations } : {}) }));
 
+const optInTools = (allTools().some((x) => x.name === runLuaTool.name) ? [] : [runLuaTool]).map((t) => ({
+  name: t.name,
+  annotations: t.annotations ?? null,
+  params: Object.entries(t.schema).map(([k, v]) => ({ name: k, desc: v.description || "" })),
+}));
+
 process.stdout.write(JSON.stringify({
   tools,
+  optInTools,
   batchCoreBytes: Buffer.byteLength(JSON.stringify(batchVisible)),
   batchCoreCount: batchVisible.length,
   liveCoreBytes: Buffer.byteLength(JSON.stringify(liveVisible)),
@@ -175,12 +185,16 @@ async function checkReadOnlyTools() {
     const variants = [
       {},
       { file: "C:/tmp/nonexistent-readonly-fixture.aseprite", width: 8, height: 8, layer: "L", frame: 1 },
+      { file: "C:/tmp/nonexistent-readonly-fixture.aseprite", mode: "get", name: "L", tag: "t", action: "undo", claim: false, region: { x: 0, y: 0, width: 4, height: 4 } },
     ];
     for (const args of variants) {
       try { await tool.handler(args, { backend }); } catch {}
     }
-    const badBodies = calls.filter((c) => c.opts?.mutating === true || /\\bsave\\s*\\(\\s*spr\\s*\\)/.test(c.body) || /:saveAs\\s*\\(/.test(c.body));
-    if (badBodies.length || cliCalls.length) out.push({ tool: tool.name, badBodies: badBodies.length, cliCalls: cliCalls.length });
+    const LUA_WRITE = /\\bsave\\s*\\(|:saveAs\\s*\\(|:saveCopyAs\\s*\\(|:putPixel\\s*\\(|:drawImage\\s*\\(|:putImage\\s*\\(|:newLayer\\s*\\(|:newCel\\s*\\(|:newEmptyFrame\\s*\\(|:newFrame\\s*\\(|:newTag\\s*\\(|:newSlice\\s*\\(|app\\.command\\./;
+    const badBodies = calls.filter((c) => c.opts?.mutating === true || c.opts?.lua === true || LUA_WRITE.test(c.body));
+    const READ_ONLY_CLI = new Set(["--version", "-v", "--help"]);
+    const badCli = cliCalls.filter((args) => !args.every((a) => READ_ONLY_CLI.has(String(a))));
+    if (badBodies.length || badCli.length) out.push({ tool: tool.name, badBodies: badBodies.length, cliCalls: badCli.length });
   }
   process.stdout.write(JSON.stringify(out));
   `;
@@ -207,19 +221,27 @@ async function main() {
     }
   }
 
-  // 2. describe ratchet
+  // 2. describe 100% hard gate (P1: no ratchet whitelist)
   let totalParams = 0, missingParams = 0;
   for (const t of tools) {
     for (const p of t.params) {
       totalParams++;
-      if (!p.desc.trim()) missingParams++;
+      if (!p.desc.trim()) {
+        missingParams++;
+        errors.push(`${t.name}.${p.name}: parameter missing non-empty .describe() (100% hard gate)`);
+      }
     }
   }
-  if (missingParams > baseline.maxUndescribedParams) {
-    errors.push(`parameter .describe() regressed: ${missingParams} missing > baseline ${baseline.maxUndescribedParams} (ratchet: only decrease)`);
-  } else {
-    notes.push(`params ${totalParams}, missing .describe() ${missingParams} (baseline ${baseline.maxUndescribedParams}, coverage ${(100 * (totalParams - missingParams) / totalParams).toFixed(1)}%)`);
+  for (const t of probe.optInTools || []) {
+    for (const p of t.params) {
+      totalParams++;
+      if (!p.desc.trim()) {
+        missingParams++;
+        errors.push(`${t.name}.${p.name} (opt-in): parameter missing non-empty .describe() (100% hard gate)`);
+      }
+    }
   }
+  notes.push(`params ${totalParams} (incl. opt-in), missing .describe() ${missingParams} (hard limit 0, coverage ${(100 * (totalParams - missingParams) / totalParams).toFixed(1)}%)`);
 
   // 3. explicit time units
   for (const t of tools) {
@@ -278,13 +300,30 @@ async function main() {
   // 8. line mapping invariant
   if (!probe.innerLineOk) errors.push("INNER_BODY_START_LINE does not point at first body line of innerScript()");
 
+  // 9. annotations 100% explicit + consistency gate (all default tools + opt-in run_lua)
+  const REQUIRED_ANNOTATIONS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
+  for (const t of [...tools, ...(probe.optInTools || [])]) {
+    const a = t.annotations;
+    if (!a || typeof a !== "object") {
+      errors.push(`${t.name}: missing explicit annotations object (100% coverage required)`);
+      continue;
+    }
+    for (const k of REQUIRED_ANNOTATIONS) {
+      if (typeof a[k] !== "boolean") errors.push(`${t.name}.annotations.${k}: must be an explicit boolean`);
+    }
+    if (a.readOnlyHint === true && a.destructiveHint === true) {
+      errors.push(`${t.name}.annotations: readOnlyHint=true contradicts destructiveHint=true`);
+    }
+  }
+  notes.push(`annotations explicit on all ${tools.length} default tools + ${(probe.optInTools || []).length} opt-in tool(s)`);
+
   for (const n of notes) console.log(`[static-check] ${n}`);
   if (errors.length) {
     console.error(`[static-check] FAIL (${errors.length} error(s)):`);
     for (const e of errors) console.error(`  - ${e}`);
     process.exit(1);
   }
-  console.log(`[static-check] PASS (${tools.length} tools, 8 rule groups)`);
+  console.log(`[static-check] PASS (${tools.length} default + ${(probe.optInTools || []).length} opt-in tools, 9 rule groups)`);
 }
 
 main().catch((err) => {

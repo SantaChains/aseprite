@@ -456,3 +456,68 @@ B54 的教训是 `existsSync(out)` 在旧文件残留、尺寸错、空白图时
 - 反向补丁抽查：禁用 B56 指纹重开后跨进程测试必失败于“读到旧红色”；禁用 B57 `mapLuaError` 后映射测试 3 条断言全红；恢复后全绿。
 - 正在运行的编辑器桥：已通过热重载无重启升级到 `0.2.1`，`doctor` 便携目录校验 `bridgeFilesInSync:true`、`prefTokenMatches:true`、`iniScriptAccessGranted:true`。
 - 唯一遗留环境动作：`aseprite-mcp.exe` 正被当前会话的 WorkBuddy MCP 进程锁定（编译报 `EPERM`），未强杀；`dist/` 已重编。需在释放该连接器/进程后执行 `npm run compile` 让正式 exe 吃到本轮 TS 侧修复。
+
+---
+
+## 11. P1/P2 落地实录、Lua API 单一真源与剩余边界（2026-12-28）
+
+本节只记录**已写代码并实测通过**的事项。未做的项目在第 11.5 节单独列明，不与已完成项混淆。
+
+### 11.1 工具契约清零：参数描述与 `annotations`
+
+| 指标 | P0 基线 | 本轮落地后 | 门禁方式 |
+| --- | --- | --- | --- |
+| 参数 `.describe()` 覆盖（含 opt-in `run_lua`） | 446 参数缺 252（43.5%），只减不增棘轮 | **449 参数缺 0（100%）** | `static-check` 规则 2 硬门禁（上限 0，`static-baseline.json` `maxUndescribedParams: 0`） |
+| `annotations` 显式覆盖 | 核心工具先标，其余留空 | **87 默认工具 + opt-in `run_lua` 全部显式给出 4 项 boolean** | `static-check` 规则 9 + `test/unit/tool-contracts.test.ts`（含互斥校验、分类语义与 `InMemoryTransport` `listTools` 透传检查） |
+
+### 11.2 Aseprite Lua API 单一真源（`aseprite-docs/lua-api/`）
+
+构建方法：**运行时元表快照决定“有什么字段/方法”（零漏字段）** + **人工核对 C++ `src/app/script/*.cpp` 的签名与坑点（`api-curated.mjs`）** + **生成器双向 0 缺失/0 陈旧校验**。
+
+| 产物 | 内容与验证 |
+| --- | --- |
+| `aseprite.d.lua` | `---@meta` LuaCATS：55 主类 + `PixelColorLib`/`JsonModule`/`FxdModule` 3 辅助类 + `ColorSpec`、19 枚举、17 全局构造器（154 方法、280 属性）。LuaLS 3.15 `--check` **0 problems，不关闭任何诊断**（`scripts/check-luals.mjs`） |
+| `luacheck-globals.lua` | Luacheck `read_globals` 字段表；严格子表 `other_fields=false`、属性按 C++ setter 标 `read_only`，`app` 方法（`open`/`transaction` 等）单独列入 |
+| `reference.md` / `README.md` | 全量中文表格 + 上手/配置指南与高频坑点（`json:encode` 冒号静默输出 `"[]"`、`app.useTool` 必须 `points` 不支持 `from/to`、`Color` 实例无 `.r`、`Tag.frames` 是帧数等，全部经真机/C++ 实证） |
+| 生成确定性与真机可执行 | `build-lua-api.mjs` 连跑两次 SHA256 一致；`test/usage-spec.lua` 在真机 `aseprite -b` 执行退出码 0；用 `build-cli` 重导 `api-runtime.json` 语义完全一致（便携 `build-ui` 会把已装扩展残留的 `init`/`exit` 全局带进 `_G`） |
+
+### 11.3 Luacheck 接入（`npm run check:lua`，已并入 `npm run check`）
+
+- **零环境依赖引导**：`scripts/run-luacheck.mjs` 自动下载官方独立 `luacheck.exe` v1.2.0（内嵌 Lua 5.4）到 `.tools/`（gitignored），强校验 Scoop 官方固定 SHA256 `0f1c69c4...3197b`；也支持 `LUACHECK_BIN` 环境变量或 PATH。
+- **测真实 TS 源码而非过期 dist**：`scripts/dump-lua-snippets.mjs` 用 `tsx` 直接 import `src/server.ts` 与 `src/lua/snippets.ts`，用 mock backend 调各工具 handler 收集生成的 Lua body，经 `innerScript` 原样包裹后落 `.cache/lua-lint/`。共覆盖 `extension/main.lua`、`sha256.lua`、63/88 工具的 66 个去重 body + PRELUDE 探针 + worker 脚本 = **70 个 Lua 文件**。
+- **精确分层忽略**：全局/字段（1xx）与变量重定义（4xx）在所有文件全开；只对 `.cache/lua-lint/*.lua` 关闭未用局部/参数/循环变量（211/212/213）、`if nil then` 生成死分支（511）与空白行（611）；对 `extension/main.lua` 仅放行入口全局 `init/exit` 与桥有意重定向的 `print`。
+- **防假绿负向自测**：每次跑完把 5 个典型 AI 幻觉错误（`app.os.getenv`、`app.openn`、`ColorMode.RGBA`、`fxd.unknownOp`、未声明全局）写入临时文件，要求 Luacheck 非 0 退出且 5 个目标告警码全部命中。
+- **首次接入即抓到 3 处真问题并修清**：`PSET` 守卫后仍裸调 `pixel_value`（改 `_G.pixel_value`）、`export.ts` BTA dump 重复 `local pc`、桥 `main.lua` 未用参数与 `err` 遮蔽。现 **0 warnings / 0 errors**。
+
+### 11.4 `fast-check` 4 条核心不变量与渐进 `noUncheckedIndexedAccess`
+
+| 不变量 | 测试文件 | 断言核心 |
+| --- | --- | --- |
+| ① `pixel_map` ↔ `read_pixels` 真机往返 | `test/e2e/lua-pixel-properties.e2e.test.ts` | 按 hex 值而非局部频率键名比对；读回后再写到全新 sprite 二次回放仍逐像素 hex 相等 |
+| ② INDEXED `pixel_value`/`parse_color` | 同上（真机 Lua 批量验证上万次映射） | alpha>0 索引在 `[0,#pal)` 且非 `transparentColor`；alpha=0 映射透明槽；`v1→c1→v2` RGB hex 不变；`v3 == v2`（第 2 步起不动点，允许第 1 步因重复色跳到更小同 RGB 索引） |
+| ③ `luaEscape` 字节级往返 | 同上 | 覆盖 `\u0000` 紧邻数字、原始控制字节、`0xD7FF/0xE000/0xFFFE/0xFFFF/0x10FFFF` 等边界码点与 emoji；内联字面量与 Lua `load()` 两条路径均按 UTF-8 字节 hex 精确相等 |
+| ④ Worker 帧解析与生命周期模型 | `test/unit/property-invariants.test.ts` | 随机分包、伪造固定 `RESULT_MARKER`/`RESULT_DONE`、其它 nonce 的 marker/done、陈旧 worker 管道噪声、worker 中途崩溃、随机 `close()` 下：结果永不串台/伪造、同一 job 在 stdin 至多下发一次、所有 promise 不悬挂 |
+
+渐进 `noUncheckedIndexedAccess`：
+- 新增 `tsconfig.strict-core.json`（`noUncheckedIndexedAccess: true`），`npm run typecheck:strict` 已并入 `npm run typecheck`（进而进入 `npm run check`）。
+- 首批试点文件：`src/core/pixelmap.ts`、`src/core/result.ts` 及被其引入的 `src/core/color.ts`。**未使用任何 `!` 非空断言**消错，同时修出 B60（`parseResult` 非对象 JSON 强转缺陷）。
+- 后续扩面只需在 `tsconfig.strict-core.json` 的 `include` 数组中逐个加入 `src/core/*.ts` 文件并修清类型。
+
+### 11.5 明确未做（P2 剩余项，不吹成已完成）
+
+1. **ESLint 类型感知规则**（`no-floating-promises`、`no-misused-promises` 等）未引入，当前快速 lint 仍为 oxlint。
+2. **CodeQL 自定义 Lua-sink pack** 未编写；TS 模板 Lua 安全检查仍由仓库自带 `static-check.mjs` 规则 5/6 承担。
+3. **Stryker 变异测试**未接入（§6.2 的反向补丁人工抽查已有使用，自动化变异未落地）。
+4. **`outputSchema` / `structuredContent`** 输出契约化未实施，工具仍返回 text JSON。
+5. **`noUncheckedIndexedAccess` 未全量推广**：目前仅 `core/` 3 个文件，其余 `core/` 文件与 `src/backend`、`src/tools` 尚未纳入。
+6. **根目录 `aseprite-mcp.exe` 待重编**：仍被本会话运行中的 MCP 进程锁定（遵守不强杀纪律），`dist/` 已更新；需重连 `aseprite` 连接器释放占用后执行 `npm run compile`。
+
+### 11.6 最终组合门禁实测结果（2026-12-28）
+
+`npm run check`（`typecheck` 含 `test/` + `typecheck:strict` + `check:static` 9 组规则 + `check:lua` + `lint:fast` + `test:all`）**一次全绿，退出码 0**：
+
+- `typecheck` 与 `typecheck:strict`：0 错误（`noUncheckedIndexedAccess` 试点文件无任何 `!` 强断）。
+- `check:static`：449 参数 `.describe()` 0 缺失（硬门禁 100%）；core `tools/list` batch/live-ish 均 27 工具 **32,867B**（预算 35,000B）；87 默认 + 1 opt-in 工具 `annotations` 全显式合规。
+- `check:lua`：70 个 Lua 文件 **0 warnings / 0 errors**，负向自测 **5/5** 拦截。
+- `test:all`：**38/38 测试文件、280/280 用例通过**，Vitest 总耗时 **77.49s**（e2e 单 worker 串行，含新增 3 条真机属性用例）。
+- 另跑 LuaLS 验证：`node aseprite-docs/lua-api/scripts/check-luals.mjs` 输出 `PASS (0 problems in aseprite.d.lua + usage-spec.lua)`。
