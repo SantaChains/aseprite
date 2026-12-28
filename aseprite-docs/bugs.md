@@ -927,3 +927,191 @@ B18 补充（2026-12-28 已修）：
     6 秒内重连次数停在 1（`before=1 after=1`）不再刷 TIME_WAIT；`token --new` 在
     `ASEPRITE_USER_FOLDER`+`ASEPRITE_MCP_TOKEN_FILE` 下更新已装 `__pref.lua` 且完整保留
     `pinPort=true, autoDiscover=false`。全量 vitest 26 文件 208/208 通过。
+
+MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mcp-unified`；完整证据与误报排除见
+`aseprite-docs/mcp-unified-code-quality-audit.md`）：
+
+  - B34 [高][已修 2026-12-28] unified live WS 未监听 `error` 崩进程、非 OPEN 可发命令与跨连接 pending 串话
+      复现/根因: `src/backend/live.ts` `onConnection` 未挂 `ws.on("error")`，`ws` EventEmitter 未监听
+            `error` 直接抛 `uncaughtException` 杀死 MCP；`isConnected` 只看 `client !== null` 不看
+            `readyState === WebSocket.OPEN`，CLOSING 下 `ws.send` 静默丢命令干等超时；`pending` 按实例共享，
+            旧 socket 被新连接替换或旧 socket 迟到回包会污染/误 reject 新连接的请求。
+      修复: 连接建立首行即挂 `error`（logDebug + `ws.terminate()`）；`isConnected` 校验 `readyState`；
+            `pending` 记录所属 `ws`，`rejectForSocket` 只清该连接 pending；新连接替换时只 reject 旧连接的
+            pending，旧 socket `close` 仅在仍是 `this.client` 时清状态；`sendOp` 检查 OPEN 并用 `ws.send` 回调捕获异步写错。
+      验证: `test/unit/audit-b34-b49.test.ts` 对服务端 socket 手动 `emit("error")` 进程不崩且断开返回
+            `LIVE_NOT_CONNECTED`；`ManualClient` 旧连接挂起 `_eval` 后新连接接入，旧 pending 立即以 replaced
+            拒绝、新连接后续请求正常且不被旧 socket close 清掉。
+
+  - B35 [高][已修 2026-12-28] unified BatchBackend 并发首调双开子进程泄漏与 worker 崩溃排队任务挂死
+      复现/根因: `src/backend/batch.ts` `ensureWorker` 在 `if (this.worker)` 后 `await mkdtemp/writeFile`
+            才 spawn，并发首次 `exec` 同时穿过检查 spawn 多个无头 Aseprite，后写覆盖 `this.worker`，前一个
+            永久泄漏；`inFlight` 单槽覆盖使 `close()` 杀不干净并发 CLI 子进程；排队 job 在 worker 崩溃后不被
+            settle，一直挂到各自超时（随后还可能误入 process 回放）；`exec` catch 不区分 preDispatch 一律
+            teardown 健康 worker；旧 child 退出回调无条件清 `this.worker` 会误清新进程引用。
+      修复: `workerInit` Promise 单飞去重 spawn；`inFlight` 改 `Set<ChildProcess>`；`failCurrent` 除当前 job
+            外把队列中未派发 job 立即 resolve `{ ok:false, error: reason + " (queued, not executed)" }`；仅
+            `preDispatch` 失败才回退进程且不再无脑 teardown；stdout/exit/error 回调校验 `this.worker === child`。
+      验证: `audit-b34-b49.test.ts` 8 并发首 `exec` 只 spawn 1 个 worker 且全部完成；1 个在途 + 2 个排队 job 在
+            `crash()` 后 1.5s 内全部返回 `ok:false`（原逻辑会挂到 10s 超时）。
+
+  - B36 [高][已修 2026-12-28] unified HTTP 跨 chunk 多字节 UTF-8 乱码、超限 ECONNRESET 与 `::1` 回环误判
+      复现/根因: `src/http.ts` `data += c` 逐 chunk 做 UTF-8 解码把跨包中文/emoji 切碎；超限 `req.destroy()`
+            直接销毁 socket 导致客户端收 `ECONNRESET` 收不到 413；回环正则只认 `[::1]` 不认 Node bind/Host
+            的裸 `::1`（也误拒 `127.x.y.z` 其余回环段）；`close()` 无 `closeAllConnections()` 与兜底超时。
+      修复: `Buffer[]` 收集 `Buffer.concat` 后统一解码；超限置 `tooBig` 清空已存 chunks 停止累积内存，流结束
+            reject 并正常回 413 `-32600` JSON；导出 `isLoopbackHost`（`localhost`、`::1`、去括号、`127.*`、
+            `::ffff:127.*`）供 bind 与 Origin 检查共用；405 code 改 `-32600`；`close()` 加 2s 兜底与
+            `closeAllConnections()`；`index.ts` HTTP shutdown 幂等加 3s 强制退出兜底。
+      验证: `audit-b34-b49.test.ts` 用裸 `net` socket 在 3 字节汉字与 4 字节 emoji 中间拆包发送，JSON 完整解析；
+            发送 10MB+4KB body 收到 HTTP 413 JSON 且无 `ECONNRESET`；`startHttpServer({host:"::1"})` 无 token 正常启动关闭。
+
+  - B37 [高][已修 2026-12-28] unified 像素读取撑爆 8MB WS 帧与 `view_sprite` 预算/scale 公式错误
+      复现/根因: `read_pixels`/`get_slice_pixels`/`view_sprite` 一次 `hex_rows` 拉全区域，1024×1024 约 8.6MB
+            JSON 超 live WS `maxPayload: 8MB` 直接断连；`renderRowChunk` 分母 `gw*scale` 漏乘一个 `scale`（输出
+            面积含 `scale²`），critique 五面板宽度也未计入；`view_sprite` 即使用户显式传 `scale` 也按 1568px
+            静默压小，且不校验 `frame`。
+      修复: `common.ts` 新增 `readHexRowsChunked`（内部按 ≤400k 像素分条拉取拼接，工具侧接口不变；总像素硬上限
+            `MAX_READ_PIXELS = 4M`；空 cel 直接生成透明行）；`raster.ts` 导出 `PANEL_GAP` 与 `stripOutputWidth`
+            修正 `renderRowChunk` 面积公式并为 `critiqueSheet` 加像素预算；`view_sprite` 校验帧号与矩形，显式
+            `scale` 绝不改小（分条 >`MAX_STRIPS=16` 时明确报错），auto scale 收在 1568px 宽内并自动降到 ≤16 条。
+            兼容说明：`get_slice_pixels` 保持原有 `{ rows: string[][] }`（dotted `"."`）返回契约，仅描述改为真实格式。
+      验证: `batch.e2e.test.ts` slices 与 view 断言全过；`audit-regressions.e2e.test.ts` 断言 `view_sprite` 16×16
+            在显式 `scale:8` 下输出 PNG IHDR 恰为 128×128。
+
+  - B38 [高][已修 2026-12-28] unified 只读工具切走画师活动页、`expect` 守卫被字符串嗅探清空与 `read_pixels` 新建 cel
+      复现/根因: `luaOpen` 末尾恒执行 `app.activeSprite = spr`，只读工具切走画师标签页；`LiveBackend.exec`
+            用 `body.includes("app.activeSprite =")` 判断清 `this.target`，而 `luaOpen` 恒含该串 → 几乎所有 mutating
+            调用后 `expect` 守卫都被自身清掉形同虚设。`read_pixels` 还调用 `target_cel(..., true)` 会顺手新建/归一化 cel。
+      修复: 改由桥侧兜底而非改散落的工具：桥 `OPS._eval` 记录 `prevActive`，`a.preserveActive` 时在执行后（含出错
+            路径，`error` 重抛前）恢复活动页到 `prevActive`（须仍在 `app.sprites`）；服务端 `ExecOpts.preserveActive`
+            默认 `!opts.mutating`。桥 `_eval` 返回 `activeSpriteId`/`activeSpriteName`，`LiveBackend` 据此权威同步
+            `this.target`（无该字段的旧测试桩保留 `_info` adopt 兼容）。`read_pixels` 改 `resolve_layer` +
+            `__l:cel(frame)` 纯读不建 cel，`OX, OY = -CX, -CY` 正确把画布坐标换算到裁剪后 cel 图内局部坐标。
+      验证: `audit-b34-b49.test.ts` 验证 `preserveActive` 参数传递与 `activeSpriteId:"s-moved"` 不被脚本含
+            `app.activeSprite =` 清掉；真机 `read_pixels` 对 `Point(5,3)` 偏移 cel 与无 cel 空层读取全对且不建 cel。
+
+  - B39 [高][已修 2026-12-28] unified `export_bta` 丢 cel 偏移全堆 `(0,0)` 及灰度/索引模式解码错误
+      复现/根因: `export.ts` 采了 `cel.position` 但 BTA v2 格式无偏移字段，打包只用 `cell.w/h` → 带位移 cel 全贴到
+            `(0,0)`；GRAY 值误用 `rgbaR` 解码，INDEXED 固定取 `palettes[1]` 且不处理 `transparentColor`；大段 hex
+            经 JSON/WS 传输撑爆帧；`parseBta` 自检未包 try/catch。
+      修复: 统一在 Lua 侧按 cel 坐标把像素映射进 `spr.width × spr.height` 全画布 RGB Image（经 `pixel_rgba`
+            解码，`full:putPixel` 加 `cel.position` 偏移）；全画布 `(0,0)` RGB 保持 `img.bytes` 快路径；写二进制
+            dump 临时文件（`pcall` 包裹 + 确保 close）避免巨型 JSON 帧，TS 校验字节长度后切片打包、用后删临时文件；
+            `parseBta` 自检包 `try/catch`。
+      验证: `batch.e2e.test.ts` BTA golden sha256 `d7eed14a...e6346` 与 `unique_images=3` 保持不变；
+            `audit-regressions.e2e.test.ts` 对 `Point(3,2)` 的 2×2 cel 与 GRAYSCALE 模式导出，断言全画布 8×8 且目标
+            像素 RGBA 精确位于 `(3,2)`/`(4,3)`、`(2,4)` 其余透明。
+
+  - B40 [高][已修 2026-12-28] unified `render_layers` 组内子层渲染空白与 `Layer` userdata 键查找失效
+      复现/根因: `is_related` 只认目标及后代，隐藏父 Group 导致组内目标子层被引擎抑制输出空白；此外 `parents`
+            表以 `Layer` userdata 为键，而 `push_docobj` 每次产生新包装对象，Lua 表哈希不走 `Layer.__eq`，
+            `find_layer` 返回的 `target` 查 `parents[target]` 必为 nil（补祖先循环后真机仍打出 `want false` 才暴露）；
+            `img:drawSprite` 未包 `pcall`，异常后可见性残留污染文档。
+      修复: `flat` 存 `{ l, parent = parentIdx }` 数字下标关系，用 `entry.l == target` 定位 `targetIdx`；
+            `is_related(i)` 按数字下标覆盖自身+后代+祖先；仅 `isVisible ~= want` 时赋值，渲染 `pcall` 后恢复原可见性，失败重抛。
+      验证: `audit-regressions.e2e.test.ts` 组内 `ChildA` 红点渲染非空白、组外 `OtherRoot` 绿点被排除、导出后
+            `GroupA/ChildA` 可见性仍 true 且原本隐藏的 `OtherRoot` 仍 false。
+
+  - B41 [中][已修 2026-12-28] unified `sort_palette` 漏组内子层且拆双事务、`quantize` 命中透明槽、`remap` 丢目标 alpha
+      复现/根因: `sort_palette` 只遍历顶层图层漏组内像素；调色板写入与像素重排分属两个事务，单次 Ctrl+Z 只回滚
+            一半导致颜色全乱；`sat` 混用 HSV/HSL 公式。`quantize_palette` 自写最近色不跳过 `transparentColor`。
+            `remap_colors` 源色忽略 alpha 且输出沿用源 alpha。另核查发现 `pixel_rgba`/`hex_rows` INDEXED 分支对
+            超出 `#pal` 的像素索引直接 `pal:getColor(v)` 触发 `Palette_getColor` 越界 `luaL_error`（`palette_class.cpp:178`）。
+      修复: `sort_palette` 递归收集非 group 非 tilemap 图层，调色板写入 + 像素索引重映射（`cel_img` + 变更才 commit）
+            + `transparentColor` 跟随合并进单个 `app.transaction`，`remapped` 只计真实变化，HSL `light`/`sat` 统一并防
+            `denom<=0`；`quantize_palette` 复用跳过 `transparentColor` 的 `palette_index` + 整数像素 cache；`remap_colors`
+            匹配含 alpha（`#rrggbb` 视为 alpha=255）、输出取目标 alpha；`pixel_rgba`/`hex_rows` 加 `v` 越界按透明处理守卫。
+      验证: `audit-regressions.e2e.test.ts` 组内子层像素排序后索引正确改写且 `app.undo()` 一次完整恢复调色板、像素
+            索引与 `transparentColor`；调色板 0/1 同为黑色 RGB（0 透明、1 不透明）时 quantize 不把 1 变 0；`remap_colors`
+            `#ff0000→#00ff0040` 只改 alpha=255 像素并写出 alpha `0x40`。
+
+  - B42 [高][已修 2026-12-28] unified `copy_frame` 同帧自删清空与 `overwrite=false` 失效等动画四处缺陷
+      复现/根因: `Sprite:newCel` 对已存在 cel 先清再加（必覆盖），`copy_frame` `overwrite=false` 仍无条件 `newCel`；
+            `source==target` 先删目标 cel（即源）再读源直接清空该帧；`newFrame` 在事务外两步撤销；追加帧返回 `target=nil`。
+            `oscillate_cel_position` Y 用 `cos` 导致 `t=0` 满幅偏移且与 X 差 90° 相位画成椭圆；`tween_cel_scale`
+            跳过已有 cel 仍按总帧数报成功；`interpolate_frames` 默认层可能是 Group 且 `normalize_cel` 在事务外。
+      修复: `copy_frame` 事务外先克隆源 cel 快照（`image:clone()` 与 Point），单事务内 `newFrame` 与写入，
+            `overwrite=false` 跳过已有 cel 计 `skipped`，返回真实 `target`/`copied`/`skipped`；`oscillate` Y 改
+            `math.sin(angle)`；`tween_cel_scale` 返回 `written/skipped`；`interpolate_frames` 用 `resolve_layer(spr,nil)`
+            拒 group 并把 `normalize_cel` 移入事务。
+      验证: `audit-regressions.e2e.test.ts` 覆盖 `overwrite=false`（copied=0 skipped=1 原像素保留）、`overwrite=true`、
+            同帧自复制像素不丢、省略 target 追加返回 `target=3`。
+
+  - B43 [中][已修 2026-12-28] unified 导出工具盲信 `saveAs`、live `export_image` 恒导第 1 帧与 Godot packed 帧错位
+      复现/根因: `export_image` live 分支不查 `saveAs` 返回值只看 `existsSync`（旧残留文件误报成功）且忽略帧号；
+            `export_layer` 只读导出传 `mutating:true` 白触发自动备份；`export_godot` 用 `--sheet-type packed`，
+            Aseprite packed 会重排/合并重复帧而 TS 按数组下标 `n-1` 映射源帧导致动画贴图错位；`export_ldtk` 不支持
+            非方 tile 未前置拦截且默认只找顶层 tilemap；`prompts.ts` 对 `res://` 路径说明错误。
+      修复: `export_image` 新增可选 `frame`，live 与 CLI 分支均查产物且 CLI 校验 `mtimeMs > prevMtime`（GIF 未传 frame
+            保持整动画）；`export_layer` 查 `saveAs`/`isFile` 并改 `{ mutating:false }`；`export_godot` 改 `horizontal`
+            sheet；`export_ldtk` 非正方形网格明确报错、递归找组内 tilemap；`prompts.ts` 同步说明 `res://<basename>` 相对 Godot 项目根。
+      验证: `batch.e2e.test.ts` 全部导出断言与 Godot `.tres` 断言通过（见 §6 全量记录）。
+
+  - B44 [中][已修 2026-12-28] unified 跨画布复制抢活动页与重复删 cel、`shift_cel` 透明空洞填错索引、删唯一帧、选区被污染
+      复现/根因: `copy_layers_between_sprites` 重复 `app.open` 不复用已开文档、事务前未钉 `app.activeSprite = spr_dst`
+            （`ContextWriter` 只锁 active doc）且不恢复原活动页，重复删 cel 死代码；`shift_cel` 非环绕空洞填字面量 `0`，
+            INDEXED `transparentColor ~= 0` 时变成实色块；`remove_frame` 可删唯一一帧；`fx nativeBody` 临时选区覆盖
+            原选区且不还原（也不恢复 standalone Selection）；`drawing.ts activeLua` 默认 `spr.layers[1]` 可能为 Group。
+      修复: `scene.ts` 拒绝 `src===dst`、复用已开 sprite、事务前钉 `spr_dst` 并事后恢复原 active（`preserveActive:false`
+            自行管理），删死代码、`replace=false` 跳过已有 cel；`shift_cel` 按模式填 `spr.transparentColor`/`graya(0,0)`/`0`
+            并补 group 与 frame 越界检查；`remove_frame` 拒绝删唯一帧；`fx.ts` 按值快照选区 `bounds/origin/isEmpty`
+            （`spr.selection` 是活视图不能存引用），`pcall` 事务后恢复原选区；`activeLua` 默认 `resolve_layer(spr, nil)`。
+      验证: `audit-regressions.e2e.test.ts` 非 0 `transparentColor=3` 下 `shift_cel(dx=2, wrap=false)` 空洞 `(0,0),(1,0)`
+            精确等于 3、位移像素保留；单帧 sprite `remove_frame` 拒绝且提示 last remaining frame。
+
+  - B45 [中][已修 2026-12-28] unified 字体/文本参数无上限卡死事件循环与 advance/code point 计算错误
+      复现/根因: `size/bold/outline_width/letter_spacing` 无上限，`bold=1e6` 进入 `dilate` 循环直接吃光内存；`font.ts`
+            `sheet.chars` 用 `charCodeAt(col)` 与 `layout` 的 code point 迭代对增补平面不一致；`readCell` `"box"` advance
+            漏加 `letterGap`；`drawn = #pts` 把越界未画的像素计入 `drawn`。
+      修复: `text.ts` 两个工具补 zod 上限（text ≤200 码点、size ≤32、bold ≤8、outline_width ≤16 等）；`font.ts`
+            `shape`/`composeStamp` 内部同样做参数范围与 `MAX_GLYPH_INK=80k`/`MAX_STAMP_PIXELS=100k` 预算拦截；`chars`
+            索引改 `Array.from(line)` 按 code point 对齐；`"box"` advance 补 `letterGap`；`drawn` 改 `#pts - oob`。
+      验证: `audit-b34-b49.test.ts` 断言 `size=100`、`bold=1e6`、201 字与 `outline.width=100` 均抛 `FontError`，合法参数通过；`font.test.ts` 全过。
+
+  - B46 [中][已修 2026-12-28] unified `read_pixels` 超 62 种不透明色静默丢色无提示
+      复现/根因: 单字符键只有 62 个，第 63 种颜色被映射为 `"."`（`pixel_map` 协议中 `"."` 是保持不动），搬移/偏移重放时静默留洞。
+      修复: `gridToPixelMap` 返回 `omittedColors`；`read_pixels` 附带 `omittedColors` 并在 >0 时返回 `warning` 提示有损与建议小范围裁切。
+      验证: `audit-b34-b49.test.ts` 63 色 `omittedColors===1`、62 色 `===0`。
+
+  - B47 [中][已修 2026-12-28] unified 桥 `watch` 泄漏到 `_G`、`known` 强引用数组泄漏 sprite 与备份/变化检测误差
+      复现/根因: `main.lua` `watch` 未加 `local` 污染全局并与用户 `run_lua` 变量冲突；`idOf` 用强引用普通数组 `known`
+            永久持有已关闭 sprite 且每次 O(n) 查找加冗余 `pcall`；`_backup` 不查文件落盘就返回 `saved` 导致服务端清掉
+            `dirty` 丢备份；`doChanges` 对两边 alpha=0 像素仍比较 RGB 隐藏分量误报变化；`live.ts` 同秒备份文件名覆盖。
+            注意：中途曾尝试 `known[sprite]` 弱键表方案，真机加载真实扩展（`bridge-main.e2e.test.ts`）当场证伪——
+            `push_docobj` 每次分配新 userdata（`docobj.h:21-26` 只存 `ObjectId`），Lua 表键查找不走 `Sprite.__eq`，
+            导致同一 sprite 每次调用都拿到新 id 并连续触发 `ACTIVE_SPRITE_CHANGED (expected s3, now s4)`。
+      修复: 顶部 `local watch`；`idOf(sprite)` 改为无状态 `"s" .. tostring(sprite.id)`（直接用 C++ 稳定 `ObjectId`，
+            `sprite_class.cpp:762-766,1123`），零表零引用零 GC 泄漏且跨 userdata 包装恒定；`_backup` 在
+            `saveCopyAs` 后查 `app.fs.isFile` 不存在则 `error`；`doChanges` alpha 双 0 视为相同，超限提示参数名修正为
+            `x, y, width, height`；`live.ts` 备份冲突追加 `-1/-2` 序号，`BACKUP_FILE` 正则同步支持可选序号。
+      验证: 新增 `test/e2e/bridge-main.e2e.test.ts`（真实隔离 `ASEPRITE_USER_FOLDER` 加载扩展目录下的真 `main.lua`，
+            非测试桩 client）6/6 通过：扩展自启连接 HMAC、只读 `read_pixels` 打开他文件后活动页恢复、抛错时也恢复、
+            mutating 主动切换保留、`_G.watch` 无泄漏、autosave `_backup` 真实落盘、allowLua 下 `run_lua` 可用。
+
+  - B48 [中][已修 2026-12-28] unified `setup` 把语法错误的客户端 `mcp.json` 清成 `{}` 及 token/entry 双实现漂移
+      复现/根因: `cli-setup.ts` `JSON.parse` 失败 `catch { jsonObj = {} }` 再写回，配置里其它所有 MCP server 被静默清空；
+            `isNode` 不含 `bun` 导致 bun 运行 setup 写出 `args: []`；token 逻辑在 `index.ts` 与 `cli-setup.ts` 各写一份（B33 同源）。
+      修复: 新建 `src/core/token.ts` 导出 `defaultTokenFilePath/tokenFilePath/getOrCreateToken` 供 `index.ts` 与
+            `cli-setup.ts` 共用；`setup` 解析失败或顶层非对象时记录 error 并 `continue` 跳过（在 `.bak` 与写入之前），
+            绝不覆写用户文件；运行时正则 `/(^|[\\/])(node|bun)(\.exe)?$/i.test(process.execPath)` 统一判定附带入口脚本。
+      验证: `audit-b34-b49.test.ts` 在临时 USERPROFILE/HOME 下跑真实 `runCliCommand(["setup", ...])`，断言损坏 JSON 的
+            `mcp.json` 字节完全不变、正常配置里其它 server 原样保留且新 server `args` 非空；token 环境变量优先级/轮换通过。
+
+  - B49 [低][已修 2026-12-28] unified 协议解析误匹配与冗余/伪防御/AI 编造注释/热循环分配清理
+      复现/根因: `parseResult` 用 `indexOf(RESULT_MARKER)` 把普通日志里出现的 marker 子串误当结果行；`registry.ts` else
+            条件与前 if 互补恒真（伪防御）；`domains.ts` `CORE_DOMAINS` 全写不存在的 domain 死值且注释含编造的 `"2026-07-28 spec"`；
+            `server.ts` 每次调用 `TOOLS.find` 线性查找且 catch 假定必为 `Error`；`raster.ts` 热循环逐像素分配临时数组；
+            `script.ts run_lua` 残留被 C++ 证伪的“batch 无 UI 所以 activeSprite 不可靠”注释且标 `mutating` 缺失导致 live 断连可回退 batch 跑任意脚本。
+      修复: `parseResult` 改 `line.trimStart().startsWith(RESULT_MARKER)`；`registry.ts` 化简条件；删 `CORE_DOMAINS`
+            与伪规范日期注释（core 工具本就无 `domain` 字段）；`server.ts` 模块级 `TOOL_MAP` 并兼容非 Error throw；
+            `raster.ts` 去内循环临时数组（保持网格交叉点数值行为逐位一致）；`run_lua` 路径过 `spritePath` 沙箱，
+            opts 改 `{ lua:true, mutating:true, preserveActive:false }`（既触发自动备份又借 router `LIVE_NOT_CONNECTED`
+            防回退保护杜绝任意脚本跨后端误跑），修正 description、`INSTRUCTIONS` 首句与 `save()` 在 live 下只标脏的说明；
+            删除 `common.ts`/`palette.ts` 未用 import 与 `live.ts` 未用常量字段（严格 `tsc --noUnusedLocals --noUnusedParameters` 清零）。
+      验证: `audit-b34-b49.test.ts` 断言日志行中间 marker 不被解析、前导空格 marker 正常解析；严格 tsc 零告警。
+
+  unified B34–B49 全量收尾（2026-12-28）：严格 `tsc --noUnusedLocals --noUnusedParameters` 0 错误、`luac -p` 通过；
+  指定真实 `ASEPRITE_PATH`/`ASEPRITE_GUI_PATH` 跑 `npm run test:all` **29 文件 235/235 通过**（含新增 `audit-b34-b49.test.ts`
+  12 条单测、`audit-regressions.e2e.test.ts` 9 条真 CLI e2e、`bridge-main.e2e.test.ts` 6 条真 GUI 加载真 `main.lua` 扩展 e2e），
+  BTA golden sha256 未变；`aseprite-mcp.exe` 已重编、`setup`+`doctor` 已同步便携桥（`ok:true`）。
