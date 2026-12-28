@@ -1,0 +1,7 @@
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": [".."],
+  "workspace.checkThirdParty": false,
+  "diagnostics.level": "Warning",
+  "diagnostics.globals": []
+}
