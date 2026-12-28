@@ -3,9 +3,9 @@ import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
 import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
-import { luaEscape, resolveUserPath } from "../core/security.js";
+import { luaEscape, luaPath, resolveUserPath } from "../core/security.js";
 import { fail, json, text, type ToolDef } from "./registry.js";
-import { luaOpen, spritePath } from "./common.js";
+import { luaOpen, luaPathEquals, spritePath } from "./common.js";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
@@ -14,16 +14,47 @@ const fileArg = z.string().describe("Sprite .aseprite file path");
 export const exportTools: ToolDef[] = [
   {
     name: "export_image",
-    description: "Export the sprite to PNG/GIF/etc. Format follows the output extension. Optional integer upscale.",
+    description:
+      "Export the sprite to PNG/GIF/etc. Format follows the output extension. Optional integer upscale. " +
+      "In live mode, if this file is open in the editor it exports the CURRENT IN-MEMORY canvas (including unsaved edits); " +
+      "otherwise (or with from_disk=true) it runs Aseprite CLI on the file on disk.",
     schema: {
       file: fileArg,
       output: z.string().describe("Output path (.png, .gif, ...)"),
       scale: z.number().int().min(1).max(64).default(1),
+      from_disk: z.boolean().optional().describe("Force exporting the on-disk file even if open in the live editor (default false)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const output = resolveUserPath(args.output);
       const ext = output.toLowerCase().split(".").pop() ?? "";
+      // Live mode: CLI export reads the stale on-disk file and silently drops
+      // unsaved canvas edits while returning success. When this sprite is open
+      // in the editor, composite it in memory and Image:saveAs directly.
+      if (!args.from_disk && ctx.backend.kind === "live") {
+        const scale = args.scale ?? 1;
+        const body = `
+local target = nil
+for _, s in ipairs(app.sprites) do
+  if ${luaPathEquals('(s.filename or ""):gsub("\\\\", "/")', file)} then target = s break end
+end
+if not target then
+  ok_result({ fallback = true })
+else
+  local img = Image(target.width, target.height, ColorMode.RGB)
+  img:drawSprite(target, 1)
+  if ${scale} > 1 then img:resize(target.width * ${scale}, target.height * ${scale}) end
+  img:saveAs("${luaPath(output)}")
+  ok_result({ exported = "${luaPath(output)}", scale = ${scale}, source = "live" })
+end
+`;
+        const r = await ctx.backend.exec(body, { mutating: false });
+        if (!r.ok) return fail(r.error ?? "live export failed");
+        if (!r.data?.fallback) {
+          if (!existsSync(output)) return fail(`Live export produced no output at ${output}`);
+          return json(r.data);
+        }
+      }
       const cliArgs = ["-b", file];
       // Static formats export one image (first frame). --frame-range must precede
       // --save-as, otherwise multi-frame sprites write frame-numbered files.
@@ -47,7 +78,8 @@ export const exportTools: ToolDef[] = [
   },
   {
     name: "export_spritesheet",
-    description: "Export a sprite sheet PNG with optional JSON metadata. type: horizontal/vertical/rows/columns/packed.",
+    description: "Export a sprite sheet PNG with optional JSON metadata. type: horizontal/vertical/rows/columns/packed. " +
+      "Reads the ON-DISK file via Aseprite CLI (does NOT include unsaved live-canvas edits).",
     schema: {
       file: fileArg,
       output: z.string().describe("Output sheet .png path"),
@@ -63,7 +95,13 @@ export const exportTools: ToolDef[] = [
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
         await ctx.backend.cli(cliArgs);
-        return json({ sheet: output, type: args.type ?? "horizontal", data: args.data ?? null });
+        if (!existsSync(output)) {
+          return fail(`Spritesheet export produced no output at ${output}`, ["Check that the file on disk exists and layer visibility/frame range are valid"]);
+        }
+        if (args.data && !existsSync(resolveUserPath(args.data))) {
+          return fail(`Spritesheet metadata was not written: ${args.data}`);
+        }
+        return json({ sheet: output, type: args.type ?? "horizontal", data: args.data ?? null, source: "disk" });
       } catch (err) {
         return fail(`Spritesheet export failed: ${(err as Error).message}`);
       }
@@ -84,6 +122,7 @@ export const exportTools: ToolDef[] = [
   },
   {
     name: "export_layer",
+    domain: "advanced_export",
     description:
       "Export one layer's composited rendering (or all layers when layer is omitted) for a frame to PNG, " +
       "with optional nearest-neighbor upscale. Renders inside the engine, so visibility/opacity/blend apply.",
@@ -128,9 +167,11 @@ ok_result({ exported = "${outLua}", width = img.width, height = img.height })
   },
   {
     name: "export_tag",
+    domain: "advanced_export",
     description:
       "Export an animation tag's frames. mode 'frames' writes frame-numbered PNGs (name1.png, name2.png, ...) " +
-      "from a path template ending in .png; mode 'sheet' writes one horizontal strip PNG.",
+      "from a path template ending in .png; mode 'sheet' writes one horizontal strip PNG. " +
+      "Tag range is looked up on the active sprite, but rendering runs via Aseprite CLI on the ON-DISK file (unsaved live edits are not included).",
     schema: {
       file: fileArg,
       tag: z.string().min(1),
@@ -168,9 +209,13 @@ error("Tag not found: ${luaEscape(args.tag)}")
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
         await ctx.backend.cli(cliArgs);
+        const expected = args.mode === "sheet" ? output : output.replace(/\.png$/i, `${from}.png`);
+        if (!existsSync(expected)) {
+          return fail(`Tag export produced no output at ${expected}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
+        }
         return json({
           tag: args.tag, from, to, mode: args.mode ?? "frames",
-          output: args.mode === "sheet" ? output : output.replace(/\.png$/i, `${from}.png`),
+          output: expected, source: "disk",
         });
       } catch (err) {
         return fail(`Tag export failed: ${(err as Error).message}`);

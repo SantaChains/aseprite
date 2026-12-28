@@ -22,10 +22,10 @@ npm start                                         # stdio MCP 服务器
 
 ### live 模式（操作运行中的编辑器）
 
-1. 生成配对令牌：`node dist/index.js token`（粘贴进扩展窗口）
-2. Aseprite：Preferences > Extensions 安装 `extension/`（或把 `extension/` 目录放入 Aseprite 扩展目录），重启
-3. 打开 sprite，运行 File > MCP Unified Bridge...，粘贴令牌，Connect
-4. 服务器启动时自动监听（默认 127.0.0.1:9123）；编辑器连上后 `tools/list` 自动追加 `history / select / changes / backups` 并切换到 live 后端，断开则回落 batch
+1. 生成配对令牌：`node dist/index.js token`（写入 `~/.aseprite-mcp-unified/token`，或运行 `aseprite-mcp-unified token` 查看）
+2. Aseprite：Preferences > Extensions 安装 `extension/`（或把 `extension/` 目录放入扩展目录），重启。扩展目录位置以 `aseprite.ini` 实际落盘位置为准——若 exe 旁存在 `data/` 目录（便携模式），用户目录是 exe 所在目录而非 `%APPDATA%\aseprite`（本项目 `build-ui/bin` 即如此）。
+3. 令牌填入一次并 Connect 后，token 持久化在扩展目录的 `__pref.lua`（Aseprite 退出时自动写回）。**此后每次启动 Aseprite 自动连接，无需再开窗口**；`File > MCP Unified Bridge...` 对话框可随时关闭，不会断开桥接。想免手动粘贴可在安装时预写 `__pref.lua`（Lua 表 `return { token = "...", port = 9123, allowLua = false }`）。也可参考 `try/live-setup/install-extension.mjs`。
+4. 服务器启动时自动监听（默认 127.0.0.1:9123）；编辑器连上后 `tools/list` 自动追加 `history / select / changes / backups` 并切换到 live 后端（**所有 `exec` 核心工具自动走 live**，与客户端是否刷新 `tools/list` 无关），断开则回落 batch。live 模式 `SAVE_FILE=false` 且绘制保留撤销栈，改动只进编辑器内存，需用户在编辑器里保存（另有 autosave 备份）。
 
 扩展窗口另有 "Allow arbitrary Lua" 开关，是 `run_lua` 的第二重 opt-in（第一重是服务端 `ASEPRITE_MCP_ALLOW_LUA=1`）。
 

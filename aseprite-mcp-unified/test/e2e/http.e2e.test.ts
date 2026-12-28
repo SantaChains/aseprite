@@ -44,15 +44,16 @@ maybe("http e2e (StreamableHTTP, per-session backends)", () => {
     const a = await connectClient("client-a");
     const tools = await a.listTools();
     const names = tools.tools.map((t) => t.name);
-    expect(names.length).toBeGreaterThan(30);
-    expect(names.length).toBeLessThan(70);
+    // Default surface trimmed to common core tools (~26-27); optional domains hidden.
+    expect(names.length).toBeGreaterThanOrEqual(20);
+    expect(names.length).toBeLessThan(32);
     expect(names).not.toContain("export_bta");
     expect(names).not.toContain("measure_text");
 
     // Hidden text domain auto-enables on first call and applies the builtin
     // font default; domain visibility stays scoped to this session.
     const measured = await a.callTool({ name: "measure_text", arguments: { text: "A" } });
-    expect(measured.isError).toBeFalsy();
+    expect(measured.isError, JSON.stringify(measured)).toBeFalsy();
     expect((await a.listTools()).tools.map((t) => t.name)).toContain("measure_text");
 
     const fresh = await connectClient("client-default");
@@ -65,7 +66,7 @@ maybe("http e2e (StreamableHTTP, per-session backends)", () => {
     const a = await connectClient("client-b");
     const file = join(dir, "http.aseprite");
     const r = await a.callTool({ name: "create_sprite", arguments: { file, width: 16, height: 16 } });
-    expect(r.isError).toBeFalsy();
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
     expect(existsSync(file)).toBe(true);
   });
 

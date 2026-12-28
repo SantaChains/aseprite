@@ -6,7 +6,8 @@
 
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { RESULT_MARKER, RESULT_DONE, parseResult, type ScriptResult } from "../core/result.js";
@@ -19,6 +20,8 @@ export interface BatchOptions {
   timeoutMs?: number;
   /** Injectable spawn for unit tests (fake worker process). */
   spawnFn?: typeof spawn;
+  /** Isolated user profile dir for headless children (ASEPRITE_USER_FOLDER). */
+  profileDir?: string;
 }
 
 interface Job {
@@ -26,6 +29,9 @@ interface Job {
   lines: string[];
   resolve: (r: ScriptResult) => void;
   timer: NodeJS.Timeout;
+  // Set true in pump() right when handed to the worker's stdin. Used to decide
+  // whether a failure is safe to replay in a fresh process without double-execution.
+  dispatched?: boolean;
 }
 
 export class BatchBackend implements Backend {
@@ -35,6 +41,7 @@ export class BatchBackend implements Backend {
   private readonly useWorker: boolean;
   private readonly timeoutMs: number;
   private readonly spawnFn: typeof spawn;
+  private readonly profileDir: string;
 
   private worker: ChildProcessWithoutNullStreams | null = null;
   private inFlight: ChildProcess | null = null;
@@ -49,6 +56,16 @@ export class BatchBackend implements Backend {
     this.useWorker = opts.worker ?? true;
     this.timeoutMs = opts.timeoutMs ?? 60000;
     this.spawnFn = opts.spawnFn ?? spawn;
+    this.profileDir = opts.profileDir || process.env.ASEPRITE_MCP_HEADLESS_PROFILE
+      || join(homedir(), ".aseprite-mcp-unified", "headless-profile");
+  }
+
+  // game-fx note: build-cli has no bin/aseprite.ini (not portable), so without
+  // ASEPRITE_USER_FOLDER all headless workers write aseprite.ini, files/*.ini and
+  // recovery sessions/ into the user's GUI AppData profile. Isolate them.
+  private childEnv(): NodeJS.ProcessEnv {
+    try { mkdirSync(this.profileDir, { recursive: true }); } catch { /* ignore */ }
+    return { ...process.env, ASEPRITE_USER_FOLDER: this.profileDir };
   }
 
   async exec(body: string, _opts?: import("./types.js").ExecOpts): Promise<ScriptResult> {
@@ -57,7 +74,14 @@ export class BatchBackend implements Backend {
       try {
         return await this.execWorker(innerScript(body));
       } catch (err) {
-        logDebug(`worker failed (${(err as Error).message}); falling back to process`);
+        const e = err as Error & { preDispatch?: boolean };
+        // Only jobs proven never dispatched to the worker may be replayed in a
+        // fresh process. Replaying an in-flight mutating script after an
+        // ambiguous failure duplicates add_frame/add_layer writes on disk.
+        if (!e.preDispatch) {
+          return { ok: false, error: `${e.message} (refusing automatic process replay of a dispatched job to avoid duplicate edits)` };
+        }
+        logDebug(`worker pre-dispatch failure (${e.message}); falling back to process`);
         this.teardownWorker();
       }
     }
@@ -81,7 +105,7 @@ export class BatchBackend implements Backend {
 
   private run(args: string[]): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-      const child = execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const child = execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024, env: this.childEnv() }, (err, stdout, stderr) => {
         this.inFlight = null;
         if (err && !stdout.includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
         resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
@@ -104,6 +128,7 @@ export class BatchBackend implements Backend {
     await writeFile(this.workerScriptPath, WORKER_SCRIPT, "utf-8");
     const child = this.spawnFn(this.aseprite, ["-b", "--script", this.workerScriptPath], {
       stdio: ["pipe", "pipe", "pipe"],
+      env: this.childEnv(),
     }) as ChildProcessWithoutNullStreams;
     this.worker = child;
     this.buf = "";
@@ -161,13 +186,16 @@ export class BatchBackend implements Backend {
         const i = this.queue.indexOf(job);
         if (i !== -1) {
           this.queue.splice(i, 1);
-          reject(new Error(`timeout after ${this.timeoutMs}ms (still queued)`));
+          reject(Object.assign(new Error(`timeout after ${this.timeoutMs}ms (still queued)`), { preDispatch: true }));
           return;
         }
         if (this.current === job) {
-          this.failCurrent(`worker timeout after ${this.timeoutMs}ms`);
+          // Detach current WITHOUT failCurrent pumping the next queued job into
+          // the worker we are about to kill. Never replay a dispatched job.
+          this.current = null;
+          clearTimeout(job.timer);
           this.teardownWorker();
-          reject(new Error(`timeout after ${this.timeoutMs}ms`));
+          reject(Object.assign(new Error(`worker timeout after ${this.timeoutMs}ms`), { preDispatch: false }));
         }
         // else: already settled via DONE/failCurrent — nothing to do.
       }, this.timeoutMs);
@@ -176,7 +204,8 @@ export class BatchBackend implements Backend {
         clearTimeout(job.timer);
         const i = this.queue.indexOf(job);
         if (i !== -1) this.queue.splice(i, 1);
-        reject(err);
+        const preDispatch = !job.dispatched;
+        reject(Object.assign(err instanceof Error ? err : new Error(String(err)), { preDispatch }));
       });
     });
   }
@@ -185,6 +214,7 @@ export class BatchBackend implements Backend {
     if (this.current || !this.worker || this.queue.length === 0) return;
     const job = this.queue.shift()!;
     this.current = job;
+    job.dispatched = true;
     this.worker.stdin.write(JSON.stringify({ script: job.script }) + "\n");
   }
 

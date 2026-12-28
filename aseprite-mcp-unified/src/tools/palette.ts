@@ -49,6 +49,7 @@ ok_result({ palette = out, size = #p })
   },
   {
     name: "lospec_import",
+    domain: "palette_ext",
     description:
       "Import a palette from lospec.com by slug or palette-list URL (e.g. 'ender-16' or " +
       "'https://lospec.com/palette-list/ender-16'). Returns the hex colors; with `file`, also " +
@@ -75,6 +76,7 @@ ok_result({ palette = out, size = #p })
   },
   {
     name: "color_ramp",
+    domain: "palette_ext",
     description:
       "Generate a hue-shifted shading ramp (dark -> light, base in the middle) in perceptually uniform OKLCH. " +
       "Shadows shift toward cool violet, highlights toward warm yellow. Returns hex colors; optionally set as the sprite palette.",
@@ -93,12 +95,14 @@ ok_result({ palette = out, size = #p })
   },
   {
     name: "list_palette_presets",
+    domain: "palette_ext",
     description: "List the built-in retro palette presets with their colors (pico8, sweetie16, endesga32, gameboy, c64, dawnbringer16/32, ...).",
     schema: {},
     handler: async () => json(PALETTE_PRESETS),
   },
   {
     name: "apply_palette_preset",
+    domain: "palette_ext",
     description:
       "Set the sprite palette to a built-in preset. Only the palette changes; " +
       "existing pixels keep their colors — run quantize_palette afterwards to snap them.",
@@ -115,6 +119,7 @@ ok_result({ palette = out, size = #p })
   },
   {
     name: "quantize_palette",
+    domain: "palette_ext",
     description:
       "Snap every opaque pixel to the nearest palette color (squared RGB distance). " +
       "Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
@@ -185,6 +190,7 @@ ok_result({ changed = count, layers = #layers, frames = to - from + 1 })
   },
   {
     name: "remap_colors",
+    domain: "palette_ext",
     description:
       "Replace specific colors in a layer across a frame range with explicit from -> to mappings.",
     schema: {
@@ -241,6 +247,7 @@ ok_result({ changed = count, mappings = ${args.mappings.length} })
   },
   {
     name: "set_color_mode",
+    domain: "palette_ext",
     description: "Convert the sprite's color mode: 'rgb', 'grayscale', or 'indexed'.",
     schema: { file: fileArg, mode: z.enum(["rgb", "grayscale", "indexed"]) },
     handler: async (args, ctx) => {
@@ -256,6 +263,7 @@ ok_result({ mode = "${args.mode}" })
   },
   {
     name: "sort_palette",
+    domain: "palette_ext",
     description:
       "Sort the sprite palette. In RGB mode this is cosmetic reordering; in INDEXED mode pass remap_pixels=true " +
       "to rewrite cel pixel indices so the artwork keeps its appearance after the reorder.",

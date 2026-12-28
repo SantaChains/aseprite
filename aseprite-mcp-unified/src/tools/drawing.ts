@@ -91,6 +91,13 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
       } catch (err) {
         return fail((err as Error).message);
       }
+      const hasRows = Array.isArray(args.rows) && args.rows.length > 0;
+      const hasPlace = Array.isArray(args.place) && args.place.length > 0;
+      if (!hasRows && !hasPlace) {
+        return fail("pixel_map needs 'rows' (with 'palette') or non-empty 'place' stamps to draw; nothing was drawn", [
+          "Pass rows like ['.k.','kkk'] with palette { k: '#ff0000' }, or stamps + place",
+        ]);
+      }
       if (!pixels.length) return json({ drawn: 0 });
       const body = `
 ${luaOpen(file)}
@@ -313,6 +320,7 @@ end
   },
   {
     name: "apply_dither_gradient",
+    domain: "fx",
     description:
       "Fill a rectangle with a two-color gradient using Bayer 4x4 ordered dithering — the classic pixel-art blend " +
       "that introduces no intermediate colors. Gradient runs color_start (top/left) to color_end (bottom/right).",

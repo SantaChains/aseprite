@@ -58,7 +58,7 @@ maybe("batch e2e (real Aseprite)", () => {
 
       it("creates a sprite", async () => {
         const r = await call(mode, "create_sprite", { file: file(), width: 16, height: 16 });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(parseText(r).width).toBe(16);
         expect(existsSync(file())).toBe(true);
       });
@@ -70,7 +70,7 @@ maybe("batch e2e (real Aseprite)", () => {
           rows: ["kk", "rr"],
           x: 2, y: 3,
         });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(parseText(r).drawn).toBe(4);
 
         const back = await call(mode, "read_pixels", { file: file(), x: 2, y: 3, width: 2, height: 2 });
@@ -82,9 +82,9 @@ maybe("batch e2e (real Aseprite)", () => {
 
       it("adds a layer and draws a line on it", async () => {
         const add = await call(mode, "add_layer", { file: file(), name: "lines" });
-        expect(add.isError).toBeFalsy();
+        expect(add.isError, JSON.stringify(add)).toBeFalsy();
         const line = await call(mode, "draw_line", { file: file(), x1: 0, y1: 0, x2: 5, y2: 0, color: "#00ff00", layer: "lines" });
-        expect(line.isError).toBeFalsy();
+        expect(line.isError, JSON.stringify(line)).toBeFalsy();
         const info = await call(mode, "get_sprite_info", { file: file() });
         const names = parseText(info).layers.map((l: any) => l.name);
         expect(names).toContain("lines");
@@ -92,7 +92,7 @@ maybe("batch e2e (real Aseprite)", () => {
 
       it("generates an OKLCH ramp and applies it as palette", async () => {
         const r = await call(mode, "color_ramp", { base: "#b13e53", steps: 5, file: file() });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const ramp = parseText(r).ramp;
         expect(ramp).toHaveLength(5);
         expect(ramp[2]).toBe("#b13e53");
@@ -102,7 +102,7 @@ maybe("batch e2e (real Aseprite)", () => {
         const list = parseText(await call(mode, "list_palette_presets", {}));
         expect(Object.keys(list)).toContain("sweetie16");
         const r = await call(mode, "apply_palette_preset", { file: file(), preset: "sweetie16" });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const pal = parseText(await call(mode, "get_palette", { file: file() }));
         expect(pal.size).toBe(16);
         expect(pal.palette[0]).toBe("#1a1c2cff");
@@ -113,7 +113,7 @@ maybe("batch e2e (real Aseprite)", () => {
       it("quantizes off-palette pixels to the palette", async () => {
         await call(mode, "pixel_map", { file: file(), palette: { k: "#123456" }, rows: ["k"], x: 14, y: 0 });
         const q = await call(mode, "quantize_palette", { file: file(), start_frame: 1 });
-        expect(q.isError).toBeFalsy();
+        expect(q.isError, JSON.stringify(q)).toBeFalsy();
         expect(parseText(q).changed).toBeGreaterThanOrEqual(1);
         const read = parseText(await call(mode, "read_pixels", { file: file(), x: 14, y: 0, width: 1, height: 1 }));
         expect(Object.values(read.palette)).not.toContain("#123456ff");
@@ -126,7 +126,7 @@ maybe("batch e2e (real Aseprite)", () => {
           mappings: [{ from: "#ff0000", to: "#0000ff" }],
           start_frame: 1,
         });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(parseText(r).changed).toBe(1);
         const read = parseText(await call(mode, "read_pixels", { file: file(), layer: "lines", x: 10, y: 0, width: 1, height: 1 }));
         expect(Object.values(read.palette)).toContain("#0000ffff");
@@ -176,7 +176,7 @@ maybe("batch e2e (real Aseprite)", () => {
           file: f, layer: "obj", start_frame: 1, end_frame: 4,
           start_x: 0, start_y: 0, end_x: 12, end_y: 12, easing: "linear",
         });
-        expect(tw.isError).toBeFalsy();
+        expect(tw.isError, JSON.stringify(tw)).toBeFalsy();
         const b4 = parseText(await call(mode, "get_bounds", { file: f, layer: "obj", frames: [4] })).frames[0];
         expect(b4).toMatchObject({ x: 12, y: 12, width: 2, height: 2 });
 
@@ -184,31 +184,31 @@ maybe("batch e2e (real Aseprite)", () => {
           file: f, layer: "obj", start_frame: 1, end_frame: 4,
           amplitude_x: 4, amplitude_y: 0, cycles: 2,
         });
-        expect(osc.isError).toBeFalsy();
+        expect(osc.isError, JSON.stringify(osc)).toBeFalsy();
 
         const op = await call(mode, "tween_cel_opacity", {
           file: f, layer: "obj", start_frame: 1, end_frame: 4,
           start_opacity: 255, end_opacity: 64,
         });
-        expect(op.isError).toBeFalsy();
+        expect(op.isError, JSON.stringify(op)).toBeFalsy();
 
         const sc = await call(mode, "tween_cel_scale", {
           file: f, layer: "obj", start_frame: 1, end_frame: 4,
           start_scale: 1, end_scale: 2, source_frame: 4,
         });
-        expect(sc.isError).toBeFalsy();
+        expect(sc.isError, JSON.stringify(sc)).toBeFalsy();
         const b4s = parseText(await call(mode, "get_bounds", { file: f, layer: "obj", frames: [4] })).frames[0];
         expect(b4s.width).toBe(4);
 
         const tag = await call(mode, "set_tag", { file: f, name: "walk", from_frame: 1, to_frame: 4, direction: "pingpong" });
-        expect(tag.isError).toBeFalsy();
+        expect(tag.isError, JSON.stringify(tag)).toBeFalsy();
         const info = parseText(await call(mode, "get_sprite_info", { file: f }));
         expect(info.tags[0]).toMatchObject({ name: "walk", from: 1, to: 4 });
         const del = await call(mode, "delete_tag", { file: f, name: "walk" });
-        expect(del.isError).toBeFalsy();
+        expect(del.isError, JSON.stringify(del)).toBeFalsy();
 
         const cp = await call(mode, "copy_frame", { file: f, source_frame: 1, target_frame: 4 });
-        expect(cp.isError).toBeFalsy();
+        expect(cp.isError, JSON.stringify(cp)).toBeFalsy();
       });
 
       it("applies native fx filters and extracts a palette", async () => {
@@ -217,25 +217,25 @@ maybe("batch e2e (real Aseprite)", () => {
         await call(mode, "pixel_map", { file: f, palette: { k: "#ff0000" }, rows: ["kk", "kk"], x: 2, y: 2 });
 
         const inv = await call(mode, "invert_colors", { file: f });
-        expect(inv.isError).toBeFalsy();
+        expect(inv.isError, JSON.stringify(inv)).toBeFalsy();
         const read = parseText(await call(mode, "read_pixels", { file: f, x: 2, y: 2, width: 1, height: 1 }));
         expect(Object.values(read.palette)).toContain("#00ffffff"); // red inverted to cyan
 
         const hsl = await call(mode, "adjust_hsl", { file: f, hue: 0, saturation: 0, lightness: 50, region: { x: 2, y: 2, width: 1, height: 1 } });
-        expect(hsl.isError).toBeFalsy();
+        expect(hsl.isError, JSON.stringify(hsl)).toBeFalsy();
 
         const bc = await call(mode, "adjust_brightness_contrast", { file: f, brightness: 20, contrast: 10 });
-        expect(bc.isError).toBeFalsy();
+        expect(bc.isError, JSON.stringify(bc)).toBeFalsy();
 
         const mats = parseText(await call(mode, "list_convolution_matrices", {}));
         expect(mats).toContain("blur-3x3");
         const conv = await call(mode, "apply_convolution", { file: f, matrix: "blur-3x3" });
-        expect(conv.isError).toBeFalsy();
+        expect(conv.isError, JSON.stringify(conv)).toBeFalsy();
         const bad = await call(mode, "apply_convolution", { file: f, matrix: "nope" });
         expect(bad.isError).toBe(true);
 
         const out = await call(mode, "outline", { file: f, color: "#000000", place: "outside", matrix: "circle" });
-        expect(out.isError).toBeFalsy();
+        expect(out.isError, JSON.stringify(out)).toBeFalsy();
 
         const pal = parseText(await call(mode, "extract_palette", { file: f, max_colors: 8 }));
         expect(pal.count).toBeGreaterThan(0);
@@ -263,13 +263,13 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(px.rows[3].join(",").split(",").filter((t: string) => t !== ".").length).toBe(2);
 
         const upd = await call(mode, "add_slice", { file: f, name: "hero", bounds: { x: 0, y: 0, width: 4, height: 4 } });
-        expect(upd.isError).toBeFalsy();
+        expect(upd.isError, JSON.stringify(upd)).toBeFalsy();
         const list2 = parseText(await call(mode, "list_slices", { file: f }));
         expect(list2.count).toBe(1);
         expect(list2.slices[0].bounds).toMatchObject({ x: 0, y: 0, width: 4, height: 4 });
 
         const del = await call(mode, "delete_slice", { file: f, name: "hero" });
-        expect(del.isError).toBeFalsy();
+        expect(del.isError, JSON.stringify(del)).toBeFalsy();
         expect(parseText(await call(mode, "list_slices", { file: f })).count).toBe(0);
       });
 
@@ -283,40 +283,40 @@ maybe("batch e2e (real Aseprite)", () => {
 
         const l1 = join(dir, `${mode}-layer.png`);
         const r1 = await call(mode, "export_layer", { file: f, layer: "obj", output: l1, scale: 2 });
-        expect(r1.isError).toBeFalsy();
+        expect(r1.isError, JSON.stringify(r1)).toBeFalsy();
         expect(existsSync(l1)).toBe(true);
 
         const l2 = join(dir, `${mode}-all.png`);
         const r2 = await call(mode, "export_layer", { file: f, output: l2 });
-        expect(r2.isError).toBeFalsy();
+        expect(r2.isError, JSON.stringify(r2)).toBeFalsy();
         expect(existsSync(l2)).toBe(true);
 
         const tagFrames = join(dir, `${mode}-idle.png`);
         const r3 = await call(mode, "export_tag", { file: f, tag: "idle", output: tagFrames, mode: "frames" });
-        expect(r3.isError).toBeFalsy();
+        expect(r3.isError, JSON.stringify(r3)).toBeFalsy();
         expect(existsSync(join(dir, `${mode}-idle1.png`))).toBe(true);
         expect(existsSync(join(dir, `${mode}-idle2.png`))).toBe(true);
 
         const sheet = join(dir, `${mode}-idle-sheet.png`);
         const r4 = await call(mode, "export_tag", { file: f, tag: "idle", output: sheet, mode: "sheet" });
-        expect(r4.isError).toBeFalsy();
+        expect(r4.isError, JSON.stringify(r4)).toBeFalsy();
         expect(existsSync(sheet)).toBe(true);
       });
 
       it("converts color mode to indexed and back", async () => {
         // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("2");
         const back = await call(mode, "set_color_mode", { file: file(), mode: "rgb" });
-        expect(back.isError).toBeFalsy();
+        expect(back.isError, JSON.stringify(back)).toBeFalsy();
         expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("0");
       });
 
       it("adds frames and sets duration", async () => {
         await call(mode, "add_frame", { file: file() });
         const d = await call(mode, "set_frame_duration", { file: file(), duration: 100, all: true });
-        expect(d.isError).toBeFalsy();
+        expect(d.isError, JSON.stringify(d)).toBeFalsy();
         const frames = parseText(await call(mode, "list_frames", { file: file() })).frames;
         expect(frames.length).toBeGreaterThanOrEqual(2);
         expect(frames[0].duration).toBeCloseTo(0.1, 5);
@@ -325,19 +325,19 @@ maybe("batch e2e (real Aseprite)", () => {
       it("exports a PNG", async () => {
         const out = join(dir, `${mode}.png`);
         const r = await call(mode, "export_image", { file: file(), output: out, scale: 4 });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(existsSync(out)).toBe(true);
       });
 
       it("returns a view image", async () => {
         const r = await call(mode, "view_sprite", { file: file(), scale: 8 });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(r.content.some((c) => c.type === "image")).toBe(true);
       });
 
       it("returns a critique sheet", async () => {
         const r = await call(mode, "view_sprite", { file: file(), critique: true, scale: 6 });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         expect(r.content.some((c) => c.type === "image")).toBe(true);
       });
 
@@ -353,24 +353,24 @@ maybe("batch e2e (real Aseprite)", () => {
         await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ff0000" }, rows: ["kk"], x: 0, y: 0 });
 
         const flip = await call(mode, "flip_layer", { file: f, layer: "obj", direction: "horizontal" });
-        expect(flip.isError).toBeFalsy();
+        expect(flip.isError, JSON.stringify(flip)).toBeFalsy();
         let read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 6, y: 0, width: 2, height: 1 }));
         expect(Object.values(read.palette)).toContain("#ff0000ff");
 
         const rot = await call(mode, "rotate_layer", { file: f, layer: "obj", angle: 90 });
-        expect(rot.isError).toBeFalsy();
+        expect(rot.isError, JSON.stringify(rot)).toBeFalsy();
         read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 6, y: 6, width: 2, height: 2 }));
         expect(Object.values(read.palette)).toContain("#ff0000ff");
 
         const shift = await call(mode, "shift_cel", { file: f, layer: "obj", dx: 2, dy: 0, wrap: true });
-        expect(shift.isError).toBeFalsy();
+        expect(shift.isError, JSON.stringify(shift)).toBeFalsy();
         // content column x=7 (after rotate) wraps to x=1
         read = parseText(await call(mode, "read_pixels", { file: f, layer: "obj", x: 1, y: 6, width: 1, height: 1 }));
         expect(Object.values(read.palette)).toContain("#ff0000ff");
 
         await call(mode, "add_layer", { file: f, name: "top" });
         const reorder = await call(mode, "reorder_layer", { file: f, layer: "top", position: 1 });
-        expect(reorder.isError).toBeFalsy();
+        expect(reorder.isError, JSON.stringify(reorder)).toBeFalsy();
         const info = parseText(await call(mode, "get_sprite_info", { file: f }));
         expect(info.layers[0].name).toBe("top");
       });
@@ -382,7 +382,7 @@ maybe("batch e2e (real Aseprite)", () => {
           file: f, x: 0, y: 0, width: 8, height: 8,
           color_start: "#000000", color_end: "#ffffff",
         });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const read = parseText(await call(mode, "read_pixels", { file: f, x: 0, y: 0, width: 8, height: 8 }));
         const vals = Object.values(read.palette) as string[];
         expect(vals).toContain("#000000ff");
@@ -391,7 +391,7 @@ maybe("batch e2e (real Aseprite)", () => {
         const sym = await call(mode, "draw_pixels", {
           file: f, pixels: [[0, 0, "#ff0000"]], symmetry: "x",
         });
-        expect(sym.isError).toBeFalsy();
+        expect(sym.isError, JSON.stringify(sym)).toBeFalsy();
         const back = parseText(await call(mode, "read_pixels", { file: f, x: 15, y: 0, width: 1, height: 1 }));
         expect(Object.values(back.palette)).toContain("#ff0000ff");
       });
@@ -401,7 +401,7 @@ maybe("batch e2e (real Aseprite)", () => {
         await call(mode, "create_sprite", { file: f, width: 4, height: 4 });
         await call(mode, "set_palette", { file: f, colors: ["#ffffff", "#000000", "#808080"] });
         const r = await call(mode, "sort_palette", { file: f, by: "lightness", remap_pixels: false });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const pal = parseText(await call(mode, "get_palette", { file: f }));
         expect(pal.palette[0]).toBe("#000000ff");
         expect(pal.palette[2]).toBe("#ffffffff");
@@ -418,7 +418,7 @@ maybe("batch e2e (real Aseprite)", () => {
         await call(mode, "pixel_map", { file: f, layer: "obj", palette: { k: "#ffffff" }, rows: ["k"], x: 0, y: 0, frame: 3 });
 
         const r = await call(mode, "interpolate_frames", { file: f, layer: "obj", frame_a: 1, frame_b: 2, count: 1 });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const created = parseText(r).created;
         expect(created).toEqual([2]);
         // mid gray lands between black and white; and old frame 2 moved to 3
@@ -434,19 +434,19 @@ maybe("batch e2e (real Aseprite)", () => {
         const f = join(dir, `${mode}-tilemap.aseprite`);
         await call(mode, "create_sprite", { file: f, width: 16, height: 16 });
         const cr = await call(mode, "create_tilemap_layer", { file: f, layer: "map", tile_width: 8, tile_height: 8 });
-        expect(cr.isError).toBeFalsy();
+        expect(cr.isError, JSON.stringify(cr)).toBeFalsy();
 
         const draw = await call(mode, "draw_on_tile", {
           file: f, layer: "map", tile_index: 1,
           pixels: [{ x: 0, y: 0, color: "#ff0000" }, { x: 7, y: 7, color: "#00ff00" }],
         });
-        expect(draw.isError).toBeFalsy();
+        expect(draw.isError, JSON.stringify(draw)).toBeFalsy();
 
         const place = await call(mode, "set_tiles", {
           file: f, layer: "map",
           tiles: [{ col: 0, row: 0, tile_index: 1 }, { col: 1, row: 1, tile_index: 1 }],
         });
-        expect(place.isError).toBeFalsy();
+        expect(place.isError, JSON.stringify(place)).toBeFalsy();
 
         const at = parseText(await call(mode, "get_tile_at", { file: f, layer: "map", col: 1, row: 1 }));
         expect(at.tile_index).toBe(1);
@@ -480,7 +480,7 @@ maybe("batch e2e (real Aseprite)", () => {
 
         const out = join(dir, `${mode}.ldtk`);
         const r = await call(mode, "export_ldtk", { file: f, output: out });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const data = parseText(r);
         expect(data.tiles).toBe(3);
         const sheet = out.replace(/\.ldtk$/, ".png");
@@ -530,7 +530,7 @@ maybe("batch e2e (real Aseprite)", () => {
         const r = await call(mode, "copy_layers_between_sprites", {
           source: srcF, target: dstF, layer_names: ["hero", "missing-layer"],
         });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const data = parseText(r);
         expect(data.copied).toEqual(["hero"]);
         expect(data.missing).toEqual(["missing-layer"]);
@@ -552,7 +552,7 @@ maybe("batch e2e (real Aseprite)", () => {
 
         const out = join(dir, `${mode}.bta`);
         const r = await call(mode, "export_bta", { file: f, output: out });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const data = parseText(r);
         expect(data.frames).toBe(3);
         expect(data.layers).toBe(2);
@@ -599,7 +599,7 @@ maybe("batch e2e (real Aseprite)", () => {
 
         const out = join(dir, `${mode}.tres`);
         const r = await call(mode, "export_godot", { file: f, output: out });
-        expect(r.isError).toBeFalsy();
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const data = parseText(r);
         expect(data.animations).toEqual([
           { name: "idle", frames: 3, fps: 8.333 },
@@ -668,7 +668,7 @@ maybe("batch e2e (real Aseprite)", () => {
         const draw = await call(mode, "draw_text", {
           file: f, text: "A", x: 2, y: 2, font: fontDir, color: "#ff0000",
         });
-        expect(draw.isError).toBeFalsy();
+        expect(draw.isError, JSON.stringify(draw)).toBeFalsy();
         const read = parseText(await call(mode, "read_pixels", { file: f, x: 2, y: 2, width: 2, height: 2 }));
         expect(Object.values(read.palette)).toContain("#ff0000ff");
 
@@ -703,7 +703,7 @@ maybe("batch e2e (real Aseprite)", () => {
         "ok_result({ saved = true })",
       ].join("\n"),
     }, ctx);
-    expect(ok.isError).toBeFalsy();
+    expect(ok.isError, JSON.stringify(ok)).toBeFalsy();
 
     const bad = await runLuaTool.handler({
       file: f, save: true,

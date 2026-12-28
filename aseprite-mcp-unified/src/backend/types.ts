@@ -37,5 +37,9 @@ export interface Backend {
   exec(body: string, opts?: ExecOpts): Promise<ScriptResult>;
   // Run a raw Aseprite CLI command (export, --version, ...).
   cli(args: string[]): Promise<{ stdout: string; stderr: string }>;
+  // Self-diagnosis and live-control handoff (live_status tool); optional so
+  // plain batch stubs in tests stay minimal.
+  liveStatus?(opts?: { claim?: boolean }): Promise<Record<string, unknown>>;
+  reloadBridge?(): Promise<ScriptResult>;
   close(): Promise<void>;
 }

@@ -4,3 +4,5 @@ dist/
 .env
 spike/out/
 test/.tmp/
+
+aseprite-mcp*.exe

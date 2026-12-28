@@ -60,6 +60,7 @@ end)
 export const animTools: ToolDef[] = [
   {
     name: "set_cel_position",
+    domain: "anim_ext",
     description:
       "Set where a cel's visible content lands on a layer/frame (coordinates refer to the content's " +
       "shrink bounds, so canvas-anchored and trimmed cels behave identically). Optionally creates the cel " +
@@ -91,6 +92,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${arg
   },
   {
     name: "tween_cel_position",
+    domain: "anim_ext",
     description:
       "Tween a cel's visible content across a frame range with easing (smoothstep default): start_x/y is " +
       "where the content is at start_frame, end_x/y where it lands at end_frame. Coordinates refer to the " +
@@ -129,6 +131,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
   },
   {
     name: "tween_cel_opacity",
+    domain: "anim_ext",
     description: "Tween a cel's opacity (0-255) across a frame range with easing.",
     schema: {
       file: fileArg,
@@ -157,6 +160,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
   },
   {
     name: "tween_cel_scale",
+    domain: "anim_ext",
     description:
       "Tween a cel's scale across a frame range with easing: the cel's visible content is cropped, resized " +
       "per frame and re-anchored. Anchor 'center' keeps the content center fixed ('topleft' keeps its top-left).",
@@ -219,6 +223,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1
   },
   {
     name: "oscillate_cel_position",
+    domain: "anim_ext",
     description:
       "Offset cel positions along a sine wave across a frame range (e.g. bobbing, breathing). " +
       "Applied as a delta on top of each cel's current position.",
@@ -353,6 +358,7 @@ ok_result({ source = src_idx, target = ${hasTarget ? args.target_frame! : "nil"}
   },
   {
     name: "interpolate_frames",
+    domain: "anim_ext",
     description:
       "Create count in-between frames between frame_a and frame_b by per-pixel linear interpolation " +
       "(GhostFrames-style in-betweens; for pixel art keep count low, 1-3). New frames are inserted after frame_a. " +

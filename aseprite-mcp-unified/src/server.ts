@@ -32,6 +32,7 @@ import { tilemapTools } from "./tools/tilemap.js";
 import { sceneTools } from "./tools/scene.js";
 import { textTools } from "./tools/text.js";
 import { ALLOW_LUA, runLuaTool } from "./tools/script.js";
+import { statusTools } from "./tools/status.js";
 import { fail, type ToolDef, type ToolResult } from "./tools/registry.js";
 import { DOMAIN_LOCK, domainLockHint, initialDomains, OPTIONAL_DOMAINS } from "./tools/domains.js";
 
@@ -57,7 +58,8 @@ export function allTools(): ToolDef[] {
     ...inDomain("scene", sceneTools),
     ...inDomain("text", textTools),
     ...viewTools,
-    ...liveTools, // capability-gated live tools are domain-free
+    ...liveTools, // history is domain-free (live capability); select/changes/backups carry live_ext
+    ...statusTools, // live_status is core; reload_bridge carries live_ext
     ...(ALLOW_LUA ? [runLuaTool] : []),
   ];
 }

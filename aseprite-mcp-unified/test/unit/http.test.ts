@@ -107,8 +107,11 @@ describe("http transport", () => {
     // until first call (or ASEPRITE_MCP_TOOLS). Assert the core range, and that
     // the hidden domains are indeed absent.
     const listed = listBody.result.tools.map((t: { name: string }) => t.name) as string[];
-    expect(listed.length).toBeGreaterThan(30);
-    expect(listed.length).toBeLessThan(70);
+    expect(listed.length).toBeGreaterThanOrEqual(20);
+    expect(listed.length).toBeLessThan(32);
+    expect(listed).toContain("live_status");
+    expect(listed).not.toContain("tween_cel_position");
+    expect(listed).not.toContain("apply_palette_preset");
     expect(listed).not.toContain("list_text_fonts");
     expect(listed).not.toContain("export_bta");
     expect(listed).toContain("create_sprite");

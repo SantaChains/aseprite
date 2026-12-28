@@ -79,6 +79,7 @@ ok_result({ updated = "${luaEscape(args.name)}" })
   },
   {
     name: "list_layers",
+    domain: "quality",
     description: "List all layers (recursive through groups) with visibility, opacity and blend mode.",
     schema: { file: fileArg },
     handler: async (args, ctx) => {
@@ -161,6 +162,7 @@ ok_result({ frames = #spr.frames })
   },
   {
     name: "list_frames",
+    domain: "quality",
     description: "List frames with their durations (seconds).",
     schema: { file: fileArg },
     handler: async (args, ctx) => {

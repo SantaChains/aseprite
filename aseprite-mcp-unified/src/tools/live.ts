@@ -26,6 +26,7 @@ ok_result({ action = "${args.action}", sprite = s and app.fs.fileName(s.filename
   },
   {
     name: "select",
+    domain: "live_ext",
     description:
       "Get or change the selection of the active sprite. mode=rect selects [x,y,w,h]; all selects the canvas; none deselects; get reports the current bounds.",
     schema: {
@@ -61,6 +62,7 @@ ${op}
   },
   {
     name: "changes",
+    domain: "live_ext",
     description:
       "Report what the artist changed since the last call (watch snapshot diff): changed pixel count, bounding rect and rgba rows. First call starts watching.",
     schema: {
@@ -79,6 +81,7 @@ ${op}
   },
   {
     name: "backups",
+    domain: "live_ext",
     description: "List the autosave backup copies the live backend wrote (newest first). Open one with create/open tooling by path.",
     schema: { limit: z.number().int().min(1).max(100).default(20) },
     capability: CAP.watch,

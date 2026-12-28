@@ -1,5 +1,6 @@
 -- aseprite-mcp-unified live bridge (thin eval shell).
--- Connects Aseprite to the unified MCP server. Menu: File > MCP Bridge...
+-- Connects Aseprite to the unified MCP server. Menu: File > MCP Unified Bridge...
+-- Auto-connects on startup once a token is saved; closing the dialog keeps the bridge alive.
 -- Eval model: the server sends its own generated Lua via the internal `_eval`
 -- op (single source with the batch backend); this shell only handles auth,
 -- dispatch, sprite guard, watch snapshots and backups.
@@ -10,15 +11,22 @@ local S = require "sha256"
 
 local PROTOCOL = 2
 local DEFAULT_PORT = 9123
-local VERSION = "0.1.0"
+local VERSION = "0.2.0"
 local MAX_WATCH = 16 * 1024 * 1024  -- watched pixels over all frames
 local MAX_READ = 16384              -- max changed cells listed by _changes
+-- Use main.lua's real file path as chunk name for _eval scripts so Lua file/socket
+-- permissions resolve to THIS script (trusted bridge dir / script_access SHA1).
+local SELF_PATH = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
 
 local pc = app.pixelColor
 local prefs          -- plugin.preferences (persisted between sessions)
 local dlg            -- bridge window
 local ws             -- current WebSocket
 local authed = false
+local pollTimer, reloadTimer
+local currentTargetPort, lastConnectClock = nil, 0
+local deniedFor = {}   -- B18: port -> token that the server rejected with "denied"
+local manualPaused = false -- user pressed Disconnect: do not auto-reconnect until Connect/token edit
 local serverNonce, clientNonce
 local backupDir      -- sent by the server in "welcome"
 local statusText = "Not connected"
@@ -224,7 +232,7 @@ function OPS._eval(a)
   end
   checkExpect(a.expect)
   if type(a.code) ~= "string" then error("_eval needs a code string", 0) end
-  local chunk, err = load(a.code, "=op", "t")
+  local chunk, err = load(a.code, "@" .. SELF_PATH, "t")
   if not chunk then error("Syntax error: " .. tostring(err), 0) end
   SAVE_FILE = false -- live never re-saves the file: keeps undo history intact
   local printed = {}
@@ -245,12 +253,44 @@ end
 
 function OPS._backup(a)
   local s = app.sprite
+  if a.spriteId ~= nil then
+    for _, cand in ipairs(app.sprites) do
+      if idOf(cand) == tostring(a.spriteId) then s = cand break end
+    end
+  end
   if not s then error("No sprite is active in Aseprite.", 0) end
   if type(a.path) ~= "string" or not a.path:lower():match("%.aseprite$") then
     error("backup path must end in .aseprite", 0)
   end
-  app.command.SaveFileCopyAs{ ui = false, filename = a.path }
+  -- Backup THAT sprite specifically (saveCopyAs never renames s.filename) and
+  -- restore the user's active tab so focus guards are not disturbed.
+  local prev = app.activeSprite
+  local ok, err = pcall(function() s:saveCopyAs(a.path) end)
+  if prev and app.activeSprite ~= prev then pcall(function() app.activeSprite = prev end) end
+  if not ok then error(tostring(err), 0) end
   return { saved = a.path, name = spriteName(s), spriteId = idOf(s) }
+end
+
+-- Hot reload this bridge in-place (game-fx C++ app.reloadExtension). Reply is
+-- sent by handleCommand before the 0.3s one-shot Timer fires exit()->init().
+function OPS._reload(_a)
+  if type(app.reloadExtension) ~= "function" then
+    error("app.reloadExtension is not available in this Aseprite build (restart Aseprite once to apply bridge updates)", 0)
+  end
+  if reloadTimer then pcall(function() reloadTimer:stop() end) end
+  -- Aseprite Timer ontick is invoked with ZERO arguments (timer_class.cpp lua_pcall(L, 0, 0, 0)).
+  -- Capture the timer via upvalue so we can actually stop the one-shot timer.
+  reloadTimer = Timer{
+    interval = 0.3,
+    ontick = function()
+      local rt = reloadTimer
+      reloadTimer = nil
+      if rt then pcall(function() rt:stop() end) end
+      pcall(function() app.reloadExtension("aseprite-mcp-unified-bridge") end)
+    end,
+  }
+  reloadTimer:start()
+  return { reloading = true, version = VERSION }
 end
 
 OPS._changes = doChanges
@@ -283,6 +323,7 @@ local function handleAuth(sock, msg, token)
     local expected = S.hmacHex(token, "server|" .. clientNonce .. "|" .. serverNonce)
     if S.equals(msg.mac, expected) then
       authed = true
+      deniedFor[currentTargetPort] = nil
       backupDir = type(msg.autosave) == "string" and msg.autosave or nil
       setStatus("Connected - keep open")
     else
@@ -291,7 +332,11 @@ local function handleAuth(sock, msg, token)
     end
 
   elseif msg.type == "denied" then
-    setStatus("Token rejected")
+    -- B18: remember the exact (port, token) pair that failed so the 3s poll timer
+    -- does not loop forever producing rejected handshakes and TIME_WAIT sockets.
+    -- Re-pasting a different token in the dialog clears this automatically.
+    deniedFor[currentTargetPort] = trim(prefs.token)
+    setStatus("Auth failed: wrong token")
     disconnect()
   end
 end
@@ -321,14 +366,17 @@ local function handleCommand(sock, msg)
   end
 end
 
-local function connect()
+local function connect(overridePort)
   disconnect()
   local token = trim(prefs.token)
   if #token < 16 then
     setStatus("Paste the token first")
     return
   end
-  local port = math.floor(tonumber(prefs.port) or DEFAULT_PORT)
+  local port = math.floor(tonumber(overridePort or prefs.port) or DEFAULT_PORT)
+  currentTargetPort = port
+  -- os.clock() tracks CPU time on some platforms (idle GUI barely advances it); throttle on wall time.
+  lastConnectClock = os.time()
 
   local sock
   local function onReceive(mt, data, err)
@@ -339,7 +387,11 @@ local function connect()
       setStatus("Authenticating ...")
     elseif mt == WebSocketMessageType.CLOSE then
       authed = false
-      setStatus("Waiting for server on " .. port)
+      if deniedFor[port] == trim(prefs.token) then
+        setStatus("Auth failed: wrong token")
+      else
+        setStatus("Waiting for server on " .. port)
+      end
     elseif mt == WebSocketMessageType.ERROR then
       setStatus("Error: " .. tostring(err))
     elseif mt == WebSocketMessageType.TEXT then
@@ -363,6 +415,126 @@ local function connect()
   ws = sock
   setStatus("Connecting on port " .. port)
   sock:connect()
+end
+
+-- ---------------------------------------------------------------------------
+-- Local endpoint discovery (C2): servers register <dir>/<pid>.json without token;
+-- bridge fails over across servers and honours the `preferred` port file.
+-- Never kicks a healthy link merely because another endpoint file appeared.
+-- ---------------------------------------------------------------------------
+local function discoveryDir()
+  local override = os.getenv("ASEPRITE_MCP_REGISTRY_DIR")
+  if override and override ~= "" then return override end
+  local home = os.getenv("USERPROFILE") or os.getenv("HOME")
+  if not home or home == "" then return nil end
+  return app.fs.joinPath(app.fs.joinPath(home, ".aseprite-mcp-unified"), "endpoints")
+end
+
+local function preferredFilePath()
+  local dir = discoveryDir()
+  return dir and app.fs.joinPath(app.fs.joinPath(dir, ".."), "preferred") or nil
+end
+
+local function readSmallFile(path, maxBytes)
+  local okS, size = pcall(function() return app.fs.fileSize(path) end)
+  if not okS or type(size) ~= "number" or size <= 0 or size > maxBytes then return nil end
+  -- Wrap in a Lua closure: passing io.open directly to pcall() puts the C frame
+  -- `pcall` on top of the stack, making Aseprite's security check see script "=[C]".
+  local okF, f = pcall(function() return io.open(path, "r") end)
+  if not okF or not f then return nil end
+  local content = f:read("*a")
+  pcall(function() f:close() end)
+  return content
+end
+
+local function scanEndpoints()
+  local dir = discoveryDir()
+  if not dir then return {} end
+  local okL, files = pcall(function() return app.fs.listFiles(dir) end)
+  if not okL or type(files) ~= "table" then return {} end
+  local out = {}
+  local nowSec = os.time()
+  for _, name in ipairs(files) do
+    if type(name) == "string" and name:match("%.json$") then
+      local text = readSmallFile(app.fs.joinPath(dir, name), 8192)
+      if text then
+        local okD, ep = pcall(json.decode, text)
+        if okD and (type(ep) == "table" or type(ep) == "userdata") and type(ep.port) == "number" then
+          local port = math.floor(ep.port)
+          local hb = tonumber(ep.heartbeatAt) or 0
+          local age = nowSec - (hb / 1000)
+          if port >= 1024 and port <= 65535 and age < 45 and age > -60 then
+            out[#out + 1] = { port = port, heartbeatAt = hb }
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function readPreferredPort()
+  local pf = preferredFilePath()
+  if not pf then return "auto" end
+  local text = readSmallFile(pf, 128)
+  if not text then return "auto" end
+  text = trim(text)
+  if text == "" or text == "auto" then return "auto" end
+  local n = math.floor(tonumber(text) or 0)
+  if n >= 1024 and n <= 65535 then return n end
+  return "auto"
+end
+
+local function chooseAndConnect(force)
+  if force then deniedFor = {} end
+  if manualPaused and not force then return end
+  local curToken = trim(prefs.token)
+  local function isDenied(p) return p ~= nil and deniedFor[p] == curToken end
+
+  local fixed = prefs.pinPort == true or prefs.autoDiscover == false
+  if fixed then
+    if isDenied(prefs.port) and not force then setStatus("Auth failed: wrong token"); return end
+    if force or not authed then connect(prefs.port) end
+    return
+  end
+  local nowClock = os.time()
+  if not force and (nowClock - lastConnectClock) < 4 then return end
+
+  local preferred = readPreferredPort()
+  local allEps = scanEndpoints()
+  local eps, hasPort = {}, {}
+  for _, e in ipairs(allEps) do
+    if not isDenied(e.port) then
+      eps[#eps + 1] = e
+      hasPort[e.port] = true
+    end
+  end
+
+  -- Explicit preferred switch while connected (only if target port is alive).
+  if authed and currentTargetPort and type(preferred) == "number"
+     and preferred ~= currentTargetPort and hasPort[preferred] then
+    connect(preferred)
+    return
+  end
+  if authed then return end
+
+  local pick
+  if type(preferred) == "number" and hasPort[preferred] then
+    pick = preferred
+  elseif hasPort[9123] then
+    pick = 9123
+  elseif #eps > 0 then
+    local best = eps[1]
+    for _, e in ipairs(eps) do if e.heartbeatAt > best.heartbeatAt then best = e end end
+    pick = best.port
+  else
+    pick = prefs.port or DEFAULT_PORT
+  end
+  if isDenied(pick) then
+    setStatus("Auth failed: wrong token")
+    return
+  end
+  connect(pick)
 end
 
 -- Backup copies made by the server, newest first; picking one opens it
@@ -410,21 +582,31 @@ local function buildDialog()
   dlg = Dialog{
     title = "MCP Unified Bridge",
     onclose = function()
-      disconnect()
+      -- Closing the dialog must NOT drop the bridge: init() connects at startup
+      -- and users expect the connection to live independently of this window.
       dlg = nil
     end,
   }
   dlg:label{ id = "status", text = "Status: " .. statusText }
   dlg:label{ text = "Token from: aseprite-mcp-unified token" }
-  dlg:label{ text = "Keep this window open while connected." }
+  dlg:label{ text = "Safe to close: bridge stays connected." }
   dlg:separator{ text = "Settings" }
   dlg:entry{
     id = "token", label = "Token", text = prefs.token or "",
-    onchange = function() prefs.token = trim(dlg.data.token) end,
+    onchange = function()
+      prefs.token = trim(dlg.data.token)
+      manualPaused = false
+      deniedFor = {}
+      chooseAndConnect(true)
+    end,
   }
   dlg:number{
     id = "port", label = "Port", text = tostring(prefs.port or DEFAULT_PORT), decimals = 0,
-    onchange = function() prefs.port = math.floor(tonumber(dlg.data.port) or DEFAULT_PORT) end,
+    onchange = function()
+      prefs.port = math.floor(tonumber(dlg.data.port) or DEFAULT_PORT)
+      manualPaused = false
+      deniedFor = {}
+    end,
   }
   dlg:check{
     id = "allowLua", text = "Allow arbitrary Lua",
@@ -433,8 +615,13 @@ local function buildDialog()
   }
   dlg:label{ text = "(needed only for the run_lua tool)" }
   dlg:separator{}
-  dlg:button{ text = "Connect", focus = true, onclick = connect }
+  dlg:button{ text = "Connect", focus = true, onclick = function()
+    manualPaused = false
+    deniedFor = {}
+    connect()
+  end }
   dlg:button{ text = "Disconnect", onclick = function()
+    manualPaused = true
     disconnect()
     setStatus("Not connected")
   end }
@@ -446,7 +633,10 @@ end
 local function showDialog()
   if dlg then return end
   buildDialog()
-  if #trim(prefs.token) >= 16 then connect() end
+  -- Only dial when not already connected: re-opening the window must not drop a healthy link.
+  if not authed and not ws and not manualPaused and #trim(prefs.token) >= 16 then
+    chooseAndConnect(true)
+  end
 end
 
 function init(plugin)
@@ -460,9 +650,24 @@ function init(plugin)
     group = "file_scripts",
     onclick = showDialog,
   }
+
+  -- Auto-connect on startup when a saved token exists (persisted in __pref.lua).
+  -- The WebSocket retries with backoff on one port; pollTimer handles cross-port
+  -- failover/preferred handoff without disturbing healthy links.
+  if #trim(prefs.token) >= 16 then
+    local ok, err = pcall(function() chooseAndConnect(true) end)
+    if not ok then setStatus("Auto-connect failed: " .. tostring(err)) end
+  end
+  pollTimer = Timer{
+    interval = 3,
+    ontick = function() pcall(chooseAndConnect, false) end,
+  }
+  pollTimer:start()
 end
 
 function exit(plugin)
+  if pollTimer then pcall(function() pollTimer:stop() end) pollTimer = nil end
+  if reloadTimer then pcall(function() reloadTimer:stop() end) reloadTimer = nil end
   disconnect()
   if dlg then
     local d = dlg

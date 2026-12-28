@@ -1,6 +1,6 @@
-// Tool-domain gating: 73 tools is too much tool surface for most sessions, so
-// rarely-used domains are hidden from tools/list by default and revealed on
-// demand. Protocol basis (researched 2026-12-22):
+// Tool-domain gating: keeping rarely-used domains hidden by default keeps the
+// tool schemas light (core only); hidden domains still execute on first direct
+// call and reveal themselves on demand. Protocol basis (researched 2026-12-22):
 //  - 2025-06-18/2025-11-25 spec: listChanged + notifications/tools/list_changed
 //    is the sanctioned mechanism; this server already uses it for backend
 //    capability switches. A list that "MAY change over time" is compliant.
@@ -20,7 +20,10 @@ export const OPTIONAL_DOMAINS = [
   "tilemap",          // tilemap layers + tilesets
   "scene",            // cross-sprite copy
   "text",             // bitmap-font text rendering
-  "advanced_export",  // BTA / Godot / LDtk export
+  "advanced_export",  // tag/layer export & BTA / Godot / LDtk export
+  "palette_ext",      // palette presets, ramps, quantize, remap, sort, lospec
+  "anim_ext",         // cel position tweens, oscillate, scale/opacity, interpolate
+  "live_ext",         // selection, artist watch diff, backup listing, bridge hot reload
 ] as const;
 
 export type OptionalDomain = (typeof OPTIONAL_DOMAINS)[number];

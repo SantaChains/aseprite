@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { luaColor, luaPath } from "../core/security.js";
 import { bodyResult, type ToolDef } from "./registry.js";
-import { luaOpen, MODE_MAP, spritePath } from "./common.js";
+import { luaOpen, luaPathEquals, MODE_MAP, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path (relative to cwd or absolute)");
 
@@ -22,6 +22,14 @@ export const canvasTools: ToolDef[] = [
       const mode = MODE_MAP[args.colorMode ?? "rgb"];
       const bg = args.background ? `do local c=${luaColor(args.background)} local img=spr.layers[1]:cel(1).image for y=0,spr.height-1 do for x=0,spr.width-1 do img:putPixel(x,y,c) end end end` : "";
       const body = `
+-- Close any stale tab bound to the same target file BEFORE creating the new
+-- sprite. Otherwise two tabs share one filename and luaOpen() binds subsequent
+-- draws to the stale first match instead of this new sprite.
+for _, s in ipairs(app.sprites) do
+  if ${luaPathEquals('(s.filename or ""):gsub("\\\\", "/")', file)} then
+    pcall(function() s:close() end)
+  end
+end
 local spr = Sprite(${args.width ?? 32}, ${args.height ?? 32}, ${mode})
 ${bg}
 spr:saveAs("${luaPath(file)}")
@@ -78,6 +86,7 @@ ok_result({ width = spr.width, height = spr.height })
   },
   {
     name: "crop_canvas",
+    domain: "transform",
     description: "Crop the canvas to a rectangle [x, y, width, height].",
     schema: { file: fileArg, x: z.number().int(), y: z.number().int(), width: z.number().int().min(1), height: z.number().int().min(1) },
     handler: async (args, ctx) => {

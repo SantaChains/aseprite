@@ -9,9 +9,15 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readdir, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { IncomingMessage } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
 import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
+import {
+  registryDir as resolveRegistryDir, writeEndpointFile, removeEndpointFile,
+  listLiveEndpoints, readPreferredPort, writePreferredPort, clearPreferredIfMatches,
+} from "../core/registry.js";
+import type { LiveEndpoint } from "../core/registry.js";
 import { innerScript } from "../lua/snippets.js";
 import { BatchBackend } from "./batch.js";
 import { CAP, type Backend, type ExecOpts } from "./types.js";
@@ -39,6 +45,12 @@ export interface LiveOptions {
   autosaveKeep?: number;
   autosaveDays?: number;
   asepritePath: string;
+  /** Shared BatchBackend from router/index.ts (avoids a redundant instance). */
+  batch?: BatchBackend;
+  /** On EADDRINUSE, rebind to an OS-assigned ephemeral port instead of failing live. */
+  fallbackToEphemeral?: boolean;
+  /** Override endpoint registry dir (defaults to ~/.aseprite-mcp-unified/endpoints). */
+  registryDir?: string | null;
   onChange?: () => void;
 }
 
@@ -55,8 +67,13 @@ export class LiveBackend implements Backend {
   readonly capabilities = new Set<string>([CAP.draw, CAP.export, CAP.inspect, CAP.undo, CAP.watch, CAP.selection]);
   private readonly opts: LiveOptions;
   private readonly batch: BatchBackend;
-  private readonly wss: WebSocketServer;
+  private readonly ownsBatch: boolean;
+  private wss!: WebSocketServer;
   private readonly ready: Promise<void>;
+  private readonly regDir: string | null;
+  private endpointTimer: NodeJS.Timeout | null = null;
+  private endpointPublished = false;
+  private startedAt = Date.now();
   private client: WebSocket | null = null;
   private extensionVersion: string | null = null;
   private nextId = 1;
@@ -73,20 +90,56 @@ export class LiveBackend implements Backend {
   constructor(opts: LiveOptions) {
     this.opts = opts;
     this.onStatus = undefined;
-    this.batch = new BatchBackend(opts.asepritePath, {});
-    this.wss = new WebSocketServer({ host: opts.host ?? "127.0.0.1", port: opts.port, maxPayload: 8 * 1024 * 1024 });
-    this.ready = new Promise((resolve, reject) => {
-      this.wss.once("listening", () => resolve());
-      this.wss.once("error", reject);
+    this.batch = opts.batch ?? new BatchBackend(opts.asepritePath, {});
+    this.ownsBatch = !opts.batch;
+    // Opt-in publishing (index.ts passes the real dir) so unit tests binding
+    // random ports never pollute the live discovery registry the GUI reads.
+    this.regDir = opts.registryDir ? resolveRegistryDir(opts.registryDir) : null;
+    this.ready = this.bindWithFallback(opts.port);
+    // Avoid unhandled-rejection noise when callers construct and discard after
+    // an EADDRINUSE error (e.g. index.ts catch fallback to batch-only).
+    this.ready.catch(() => {});
+  }
+
+  private bindWithFallback(initialPort: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const attempt = (port: number, allowFallback: boolean) => {
+        const wss = new WebSocketServer({ host: this.opts.host ?? "127.0.0.1", port, maxPayload: 8 * 1024 * 1024 });
+        this.wss = wss;
+        wss.once("listening", () => {
+          wss.on("connection", (ws, req) => this.onConnection(ws, req));
+          wss.on("error", (err) => logDebug(`live ws error: ${err.message}`));
+          resolve();
+        });
+        wss.once("error", (err: NodeJS.ErrnoException) => {
+          if (err.code === "EADDRINUSE" && allowFallback && port !== 0) {
+            logDebug(`live port ${port} in use; rebinding on an ephemeral port (endpoint registry keeps discovery working)`);
+            try { wss.close(); } catch { /* not running */ }
+            attempt(0, false);
+          } else {
+            reject(err);
+          }
+        });
+      };
+      attempt(initialPort, this.opts.fallbackToEphemeral ?? false);
     });
-    this.wss.on("connection", (ws, req) => this.onConnection(ws, req.socket.remoteAddress ?? "?"));
-    this.wss.on("error", (err) => logDebug(`live ws error: ${err.message}`));
   }
 
   // Resolves once the WebSocket server is bound (mandatory before connecting
-  // clients when constructed with port=0).
+  // clients when constructed with port=0) and registers this endpoint.
   async ensureListening(): Promise<void> {
-    return this.ready;
+    await this.ready;
+    if (!this.endpointPublished && !this.closed && this.regDir) {
+      this.endpointPublished = true;
+      this.startedAt = Date.now();
+      const publish = () => writeEndpointFile(this.regDir!, {
+        v: 1, pid: process.pid, port: this.boundPort, startedAt: this.startedAt,
+        heartbeatAt: Date.now(), version: this.extensionVersion ?? undefined,
+      });
+      publish();
+      this.endpointTimer = setInterval(publish, 5000);
+      this.endpointTimer.unref?.();
+    }
   }
 
   get isConnected(): boolean {
@@ -101,7 +154,16 @@ export class LiveBackend implements Backend {
 
   // ---- protocol ------------------------------------------------------------
 
-  private onConnection(ws: WebSocket, peer: string): void {
+  private onConnection(ws: WebSocket, req: IncomingMessage): void {
+    const peer = req.socket.remoteAddress ?? "?";
+    const origin = req.headers.origin;
+    // Browsers always attach an Origin header; non-browser ws clients normally
+    // send none. Block non-local browser origins before any HMAC work.
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+      logDebug(`Rejected live connection from ${peer}: disallowed Origin ${origin}`);
+      try { ws.close(4003, "forbidden origin"); } catch { /* ignore */ }
+      return;
+    }
     const serverNonce = randomBytes(16).toString("hex");
     let authed = false;
     const authTimer = setTimeout(() => { if (!authed) ws.close(4001, "authentication timeout"); }, 10000);
@@ -202,9 +264,12 @@ export class LiveBackend implements Backend {
       if (!this.target) {
         const info = await this.sendOp<{ spriteId?: string; name?: string }>("_info");
         if (info.spriteId) this.target = { id: info.spriteId, name: info.name ?? "Sprite" };
-        else return { ok: false, error: "No sprite is open in Aseprite. Open or create one first." };
       }
-      const args: Record<string, unknown> = { code: innerScript(body), expect: this.target.id };
+      // Fresh editor with zero open tabs: still run the script. File tools use
+      // luaOpen (app.open fallback) and create_sprite calls Sprite(...), so they
+      // can bootstrap the first tab themselves. checkExpect skips a nil expect;
+      // post-run re-adoption below adopts the newly opened/created tab.
+      const args: Record<string, unknown> = { code: innerScript(body), ...(this.target ? { expect: this.target.id } : {}) };
       if (opts.mutating) args.mutating = true;
       if (opts.lua) args.lua = true;
       let result: { lines?: string[] };
@@ -219,7 +284,16 @@ export class LiveBackend implements Backend {
         return { ok: false, error: msg };
       }
       const r = parseResult((result.lines ?? []).join("\n"));
-      if (r.ok && opts.mutating && this.opts.autosaveDir) this.noteDirty();
+      if (r.ok && opts.mutating) {
+        if (this.opts.autosaveDir) this.noteDirty();
+        // Scripts that switch tabs themselves (luaOpen's `app.activeSprite = spr`,
+        // create_sprite's `Sprite(...)`) legitimately change the active sprite
+        // without the artist touching the UI. Re-adopt on next call so the next
+        // tool doesn't trip ACTIVE_SPRITE_CHANGED on our own focus switch.
+        if (body.includes("app.activeSprite =") || body.includes("Sprite(")) {
+          this.target = null;
+        }
+      }
       return r;
     });
   }
@@ -262,13 +336,55 @@ export class LiveBackend implements Backend {
     return out;
   }
 
+  // ---- status, claim and hot reload -------------------------------------------
+
+  async liveStatus(opts: { claim?: boolean } = {}): Promise<Record<string, unknown>> {
+    if (opts.claim && this.regDir) writePreferredPort(this.boundPort, this.regDir);
+    const endpoints = this.regDir ? listLiveEndpoints(this.regDir).map((e) => ({ pid: e.pid, port: e.port })) : [];
+    const connected = this.isConnected;
+    const preferredPort = this.regDir ? readPreferredPort(this.regDir) : "auto";
+    const ready = connected;
+    const directive = connected
+      ? "Live editor is connected to this server; mutating tools edit the open GUI canvas."
+      : endpoints.length
+        ? "This server is listening but the Aseprite bridge is attached to another endpoint (or still scanning). Call live_status with claim=true to switch the bridge to this server."
+        : "No Aseprite bridge is attached to this server. Open the game-fx Aseprite GUI (bridge auto-connects) or run file-scoped tools in headless batch mode.";
+    return {
+      ready,
+      backend: connected ? "live" : "batch",
+      liveConnected: connected,
+      boundPort: this.boundPort,
+      preferredPort,
+      endpoints,
+      target: this.target ? this.target.name : null,
+      extensionVersion: this.extensionVersion,
+      directive,
+      remediation: [
+        "Ensure the MCP Unified Bridge extension is installed and enabled in Aseprite (token in __pref.lua).",
+        "If multiple clients are open, claim=true asks the bridge to prefer this server's port.",
+      ],
+    };
+  }
+
+  reloadBridge(): Promise<ScriptResult> {
+    if (!this.isConnected) return Promise.resolve({ ok: false, error: "LIVE_NOT_CONNECTED: bridge is not connected to this server." });
+    return this.run(async () => {
+      const out = await this.sendOp<{ reloading?: boolean }>("_reload", {});
+      // Bridge will exit() and init() fresh; sprite ids may be reassigned.
+      this.target = null;
+      return { ok: true, data: out };
+    }).catch((err) => ({ ok: false as const, error: (err as Error).message }));
+  }
+
   // ---- autosave --------------------------------------------------------------
 
   private noteDirty(): void {
     if (!this.target) return;
     this.dirty.set(this.target.id, this.target.name);
     if (this.backupTimer) clearTimeout(this.backupTimer);
-    this.backupTimer = setTimeout(() => { this.flushBackups().catch(() => {}); }, AUTOSAVE_DELAY_MS);
+    this.backupTimer = setTimeout(() => {
+      this.flushBackups().catch((err) => logDebug(`flushBackups timer error: ${(err as Error).message}`));
+    }, AUTOSAVE_DELAY_MS);
     this.backupTimer.unref?.();
   }
 
@@ -280,28 +396,19 @@ export class LiveBackend implements Backend {
       const keep = this.opts.autosaveKeep ?? 5;
       const days = this.opts.autosaveDays ?? 14;
       for (const [id, name] of [...this.dirty]) {
-        // only the sprite that is still the target can be copied (the extension saves the active one)
-        if (!this.target || this.target.id !== id || !this.isConnected) continue;
+        if (!this.isConnected) break;
         const folder = name && name !== "Sprite" ? safeName(name) : `unsaved ${id}`;
         const full = join(dir, folder);
         await mkdir(full, { recursive: true });
         const path = join(full, `${stamp()}.aseprite`);
-        // Copy through the serialized tail: a direct sendOp could interleave
-        // with a queued _eval.
-        const res = await this.run(() => this.sendOp<{ saved?: string; spriteId?: string }>("_backup", { path })).catch((err) => {
+        // Pass spriteId so the extension backs up THAT sprite specifically (not
+        // whatever tab the artist switched to) and restores active tab after.
+        const res = await this.run(() => this.sendOp<{ saved?: string; spriteId?: string }>("_backup", { path, spriteId: id })).catch((err) => {
           logDebug(`backup failed for ${id}: ${(err as Error).message}`);
           return null;
         });
-        if (res?.saved) {
-          if (res.spriteId && res.spriteId !== id) {
-            // The extension saves the ACTIVE sprite; if the artist switched
-            // tabs inside the debounce window the copy belongs to another
-            // sprite and must not land under this target's name.
-            await rm(res.saved, { force: true }).catch(() => {});
-            logDebug(`backup discarded: active sprite changed mid-backup for ${id}`);
-          } else {
-            this.dirty.delete(id);
-          }
+        if (res?.saved && (!res.spriteId || res.spriteId === id)) {
+          this.dirty.delete(id);
         }
       }
       await this.pruneBackups(keep, days);
@@ -333,11 +440,24 @@ export class LiveBackend implements Backend {
   // ---- lifecycle ---------------------------------------------------------------
 
   async close(): Promise<void> {
+    // Flush pending dirty backups while WS is still up, bounded to 1.5s so
+    // shutdown never hangs on a stuck extension.
+    if (this.opts.autosaveDir && this.dirty.size > 0 && this.isConnected) {
+      await Promise.race([
+        this.flushBackups().catch((err) => logDebug(`close flushBackups error: ${(err as Error).message}`)),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
     this.closed = true;
     this.rejectAll("backend closed");
     if (this.backupTimer) clearTimeout(this.backupTimer);
+    if (this.endpointTimer) clearInterval(this.endpointTimer);
+    if (this.regDir && this.endpointPublished) {
+      removeEndpointFile(this.regDir, process.pid, this.boundPort);
+      clearPreferredIfMatches(this.boundPort, this.regDir);
+    }
     for (const ws of this.wss.clients) ws.close(4000, "server shutting down");
-    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
-    await this.batch.close();
+    await new Promise<void>((resolve) => { try { this.wss.close(() => resolve()); } catch { resolve(); } });
+    if (this.ownsBatch) await this.batch.close();
   }
 }
