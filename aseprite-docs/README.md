@@ -6,6 +6,7 @@ game-fx 项目文档全集。命名统一 kebab-case `.md`; 治理与路线以 f
 - fork-roadmap.md — 总路线图(定位/基调/纪律/阶段/拒绝清单), 唯一权威
 - upgrade.md — 上游升级手册(rebase 演练验证)
 - AGENTS.md — 在仓库根, 工作区 AI 规则(产品定位/基调指针/C++ 原生化规/缺陷记录规)
+- ai-handover.md — 给后续 AI 的项目实感、环境快照、MCP 接入 Runbook 与踩坑提醒(2026-12-28)
 
 ## 设计
 - mcp-design.md — gamefx-mcp 架构/协议/工具面/红线(历史设计, 部分已被 unified 实现吸收)
@@ -17,6 +18,7 @@ game-fx 项目文档全集。命名统一 kebab-case `.md`; 治理与路线以 f
 - billybasso-analysis.md — billybasso fork 解析/BTA v3 规格/工作流推断
 - competitor-research.md — 像素工具谱系与竞品能力
 - plugins.md — Aseprite 插件与脚本生态取舍指南(注: 文中引用的 PIXEL-ART-TOOLBOX.md 尚未编写)
+- mcp-connection-automation-audit.md — MCP 连接自动化/旧缓存清理/默认工具精简/外部 MCP 调研与 C++ 免弹窗+热重载逐条分析(含 §8 落地与 13/13 真机验证记录, 2026-12-28)
 
 ## 构建与运维
 - build-pipeline.md — 编译管线/已知坑/优化清单
