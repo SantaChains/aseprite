@@ -157,6 +157,7 @@ public:
   bool hasFileFormats() const { return !m_fileFormats.empty(); }
   bool hasScripts() const { return !m_plugin.scripts.empty(); }
   void addScript(const std::string& fn);
+  void reloadScripts(); // game-fx: 不重启软件热重载扩展脚本（exitScripts + initScripts）
 #endif
 
   bool isCurrentTheme() const;

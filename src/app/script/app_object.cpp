@@ -17,6 +17,7 @@
 #include "app/context_access.h"
 #include "app/doc.h"
 #include "app/doc_access.h"
+#include "app/extensions.h"
 #include "app/i18n/strings.h"
 #include "app/inline_command_execution.h"
 #include "app/loop_tag.h"
@@ -874,6 +875,34 @@ int App_set_defaultPalette(lua_State* L)
   return 0;
 }
 
+#ifdef ENABLE_SCRIPTING
+// game-fx: app.reloadExtension(nameOrDisplayNameOrPath) —— 按包名/显示名/目录重载扩展脚本，
+// 供桥插件在回复完请求后通过 Timer 延迟自重启，无需手动到偏好设置里开关扩展。
+int App_reloadExtension(lua_State* L)
+{
+  const char* arg = luaL_checkstring(L, 1);
+  App* app = App::instance();
+  if (!app)
+    return luaL_error(L, "app is not available");
+
+  const std::string normArg = base::normalize_path(base::get_absolute_path(arg));
+  for (Extension* ext : app->extensions()) {
+    if (ext->name() == arg || ext->displayName() == arg ||
+        base::normalize_path(ext->path()) == normArg) {
+      if (!ext->isEnabled())
+        return luaL_error(L, "extension '%s' is disabled", arg);
+      if (!ext->hasScripts())
+        return luaL_error(L, "extension '%s' has no scripts", arg);
+
+      ext->reloadScripts();
+      lua_pushboolean(L, true);
+      return 1;
+    }
+  }
+  return luaL_error(L, "extension not found: %s", arg);
+}
+#endif
+
 const luaL_Reg App_methods[] = {
   { "open",        App_open        },
   { "exit",        App_exit        },
@@ -884,6 +913,9 @@ const luaL_Reg App_methods[] = {
   { "refresh",     App_refresh     },
   { "useTool",     App_useTool     },
   { "tip",         App_tip         },
+#ifdef ENABLE_SCRIPTING
+  { "reloadExtension", App_reloadExtension }, // game-fx: 扩展脚本热重载
+#endif
   { nullptr,       nullptr         }
 };
 

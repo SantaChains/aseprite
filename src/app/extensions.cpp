@@ -1036,6 +1036,17 @@ void Extension::exitScripts()
   m_plugin.items.clear();
 }
 
+// game-fx: 复用正常禁用/启用路径重载脚本，exit() 中释放 Timer/连接并保存 preferences，
+// init() 重新读取 __pref.lua 并启动新代码。调用方需确保不在被重载脚本的调用栈内同步执行。
+void Extension::reloadScripts()
+{
+  if (!isEnabled() || !hasScripts())
+    return;
+
+  exitScripts();
+  initScripts();
+}
+
 void Extension::addScript(const std::string& fn)
 {
   m_plugin.scripts.emplace_back(fn);
@@ -1378,6 +1389,19 @@ Extension* Extensions::loadExtension(const std::string& path,
   json11::Json json;
   read_json_file(fullPackageFilename, json);
   const auto& name = json["name"].string_value();
+
+  // game-fx: 同名扩展去重——原版不按包名查重，用户 extensions 目录与 data/extensions
+  // 或残留备份目录中存在同名包时会实例化两份脚本互相抢占 WS 连接。保留先加载者
+  // （ResourceFinder 先扫用户目录后扫 data 目录，故用户目录优先）。
+  if (!name.empty()) {
+    for (const Extension* existing : m_extensions) {
+      if (existing->name() == name) {
+        LOG("EXT: game-fx skipping duplicate extension '%s' from '%s' (already loaded from '%s')\n",
+            name.c_str(), path.c_str(), existing->path().c_str());
+        return nullptr;
+      }
+    }
+  }
   const auto& version = json["version"].string_value();
   const auto& displayName = json["displayName"].string_value();
 

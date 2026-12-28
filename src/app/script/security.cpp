@@ -13,6 +13,7 @@
 
 #include "app/app.h"
 #include "app/context.h"
+#include "app/extensions.h"
 #include "app/i18n/strings.h"
 #include "app/ini_file.h"
 #include "app/launcher.h"
@@ -27,6 +28,7 @@
 #include "script_access.xml.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <unordered_map>
 
@@ -271,6 +273,50 @@ int secure_package_loadlib(lua_State* L)
   return replaced_functions[package_loadlib].origfunc(L);
 }
 
+// game-fx: 规范化脚本/扩展路径用于目录前缀比较（统一正斜杠，Windows 下忽略大小写）
+std::string normalize_script_path(std::string path)
+{
+  std::replace(path.begin(), path.end(), '\\', '/');
+#ifdef _WIN32
+  std::transform(path.begin(), path.end(), path.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+#endif
+  while (!path.empty() && path.back() == '/')
+    path.pop_back();
+  return path;
+}
+
+// game-fx: 受信任的 MCP 桥扩展目录内的脚本免权限弹窗——免去新 profile 首次连桥时
+// 人工勾选读写文件/打开 WebSocket 权限的步骤；仅放行已启用的指定桥包目录，不放宽其他脚本。
+bool is_trusted_mcp_bridge_script(const std::string& script)
+{
+  App* app = App::instance();
+  if (!app || script.empty())
+    return false;
+
+  const std::string normScript = normalize_script_path(base::get_absolute_path(script));
+  if (normScript.empty())
+    return false;
+
+  for (Extension* ext : app->extensions()) {
+    if (!ext->isEnabled())
+      continue;
+    const std::string& name = ext->name();
+    if (name != "aseprite-mcp-unified-bridge" && name != "gamefx-mcp-bridge")
+      continue;
+
+    const std::string extDir = normalize_script_path(ext->path());
+    if (!extDir.empty() &&
+        (normScript == extDir ||
+         (normScript.size() > extDir.size() + 1 &&
+          normScript.compare(0, extDir.size(), extDir) == 0 &&
+          normScript[extDir.size()] == '/'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 } // anonymous namespace
 
 void overwrite_unsecure_functions(lua_State* L)
@@ -317,6 +363,10 @@ bool ask_access(lua_State* L,
       luaL_error(L, "no debug information (script filename) to secure io.open() call");
       return false;
     }
+
+    // game-fx: 受信任 MCP 桥扩展目录内脚本直接放行，不弹权限对话框
+    if (is_trusted_mcp_bridge_script(script))
+      return true;
 
     const char* section = "script_access";
     std::string key = get_key(script);
