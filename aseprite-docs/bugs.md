@@ -1110,8 +1110,89 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
             防回退保护杜绝任意脚本跨后端误跑），修正 description、`INSTRUCTIONS` 首句与 `save()` 在 live 下只标脏的说明；
             删除 `common.ts`/`palette.ts` 未用 import 与 `live.ts` 未用常量字段（严格 `tsc --noUnusedLocals --noUnusedParameters` 清零）。
       验证: `audit-b34-b49.test.ts` 断言日志行中间 marker 不被解析、前导空格 marker 正常解析；严格 tsc 零告警。
+      勘误(2026-12-28 第二轮复核): 本条目把 `"2026-07-28 spec"` 判为“AI 编造的伪规范日期”是**误判**。经 MCP 官方
+            changelog 与 SEP-2567 核实，`2026-07-28` 正式规范确实存在，其 SEP-2567 确实规定工具列表不得按连接
+            变化（并移除 `Mcp-Session-Id` 与 `initialize` 握手等）；当前 npm 上 `@modelcontextprotocol/sdk` 1.x 的
+            `LATEST_PROTOCOL_VERSION` 仍为 `2025-11-25`，故现阶段按会话揭示域 + `listChanged` 仍合规，设
+            `ASEPRITE_MCP_TOOLS_LOCK=1` 可满足 2026-07-28 的静态列表要求。`domains.ts` 顶部注释已恢复准确归因，
+            根因（当时未核实就凭印象判伪）记入 `mcp-dynamic-to-static-and-fuzz-research.md` §8.1。
 
   unified B34–B49 全量收尾（2026-12-28）：严格 `tsc --noUnusedLocals --noUnusedParameters` 0 错误、`luac -p` 通过；
   指定真实 `ASEPRITE_PATH`/`ASEPRITE_GUI_PATH` 跑 `npm run test:all` **29 文件 235/235 通过**（含新增 `audit-b34-b49.test.ts`
   12 条单测、`audit-regressions.e2e.test.ts` 9 条真 CLI e2e、`bridge-main.e2e.test.ts` 6 条真 GUI 加载真 `main.lua` 扩展 e2e），
   BTA golden sha256 未变；`aseprite-mcp.exe` 已重编、`setup`+`doctor` 已同步便携桥（`ok:true`）。
+
+------------------------------------------------------------------------
+  2026-12-28 第二轮深度审计与动态/fuzz 实证新增（unified，编号沿用 B50–B53）
+------------------------------------------------------------------------
+
+  - B50 [高][已修 2026-12-28] unified `luaEscape` 的 NUL 转义为 `\0` 被 Lua 5.4 `\ddd` 贪婪规则吞掉后随数字
+      复现/根因: `src/core/security.ts` `luaEscape` 第 5 步 `.replace(/\0/g, "\\0")`。Aseprite 内嵌 Lua 5.4 的十进制
+            转义 `\ddd` 贪婪读取最多 3 位数字（值 ≤255）。当路径/图层名含 NUL 且紧跟数字（如 `"a\012"`，即 NUL+'1'+'2'）
+            时生成 `"a\012"`，Lua 解码成单字节 ASCII 12 而非 NUL+'12'，静默篡改字符串内容与路径。
+      修复: 改为 `.replace(/\0/g, "\\000")`（固定三位 0 填满贪婪窗口，后续数字只能另起字面字符）；`luaPath` 共用
+            `luaEscape` 自动受益。旁证：`asugan/aseprite-mcp-rust` `esc` 同样用 `\\000` 并附 `\000` 前缀测试。
+      验证: `test/unit/security.test.ts`（含 `"\0"+"12"`、`"\0"+"7"`、`"\0\0"`）；`test/unit/property-fuzz.test.ts`
+            用独立 Lua 字面量参考解码器对任意 Unicode 字符串往返 250 组；`test/e2e/protocol-integrity.e2e.test.ts`
+            在真实 Aseprite Lua 5.4 中 `string.byte` 逐字节比对 12 个含 `\0`+数字/emoji/`]]` 等对抗字符串，worker/process 均一致。
+
+  - B51 [中][已修 2026-12-28] unified 工具参数未拒绝未知字段且无缓存，AI 常见笔误被静默忽略或执行错误对象
+      复现/根因: `src/server.ts` `CallTool` 每次用 `z.object(def.schema)`（zod 默认 `strip` 未知键）重新解析参数并
+            丢弃原 schema，传 `{file:"x.aseprite", frame_idx:5}` 或完全拼错的参数名会被静默剥离执行；在 `toolValidator`
+            改动前的 AOT/bytecode 真机二进制实测 `bogus_param_xyz:123` 均返回 `ok`（bogusParamAccepted=true）。
+      修复: `toolValidator(t)` 懒缓存 `z.object(t.schema).strict()`、`z.toJSONSchema(obj, {io:"input"})` 与允许键列表
+            （`tools/list` 输出带 `additionalProperties:false`）；未知参数按 MCP 2025-11-25 约定返回 `isError:true`
+            工具结果（不中断协议连接，便于模型自纠），错误信息给出 Levenshtein 相近参数建议（`did you mean "frame"?`）
+            与完整 `accepted parameters:` 列表。每次调用不再重建 zod schema。
+      验证: `test/unit/security-hardening-b50-b53.test.ts` 用 `InMemoryTransport` 真实 MCP Client 断言拒绝未知参数、
+            给出纠错提示、桩 handler 零执行；正式重编 `aseprite-mcp.exe` stdio 冒烟实测 `{file, frame_idx:5}` 返回
+            `isError:true` 且文本列出 `accepted parameters: file`，core 工具数 26 不变。
+
+  - B52 [高][已修 2026-12-28] unified batch worker 固定完成哨兵可被脚本 `io.write` 伪造导致跨任务结果串台/协议失步
+      复现/根因: 原 worker 循环固定 `RESULT_DONE="__MCP_JOB_DONE__"` 与 `RESULT_MARKER="__MCP_RESULT__"`。虽然 Lua
+            worker 的 `pcall(fn)` 本身是串行的，但若任务 N 的脚本中途 `io.write("__MCP_JOB_DONE__\n"); io.flush()`，
+            Node `onData` 会误判任务 N 已完成并立刻向 stdin 泵入任务 N+1 脚本，同时把任务 N 的迟到真实输出/后续 DONE
+            归属给任务 N+1；脚本打印 `__MCP_RESULT__{"ok":false,...}` 还能注入伪造错误。
+      修复: 借鉴 Malloy nonce 思路并加强作用域隔离——每任务生成 128 位随机 `marker`/`done`；`innerScript(body, marker)`
+            把 `local __mcp_marker` 声明在 `PRELUDE` 之前使 `ok_result` 闭包捕获；`parseResult(stdout, marker)` 支持
+            自定义 marker（默认值不变，live 桥与既有调用字节兼容）；`WORKER_SCRIPT` 从 stdin JSON 收 `{script, marker,
+            done}` 并校验 `__MCP_` 前缀，`done` 仅作为外层 worker 循环局部变量（`load(cmd.script)` 的新 chunk 看不到也
+            不知道 `done`），只有 `pcall(fn)` 返回后才由 worker 写出 `d`。非 worker `execProcess` 同样每调用独立随机 marker。
+      验证: 单测 `batch-worker.test.ts`（伪造旧 marker/DONE 与错误 nonce 均不结算）与 `audit-b34-b49.test.ts` 改动态回包；
+            真机 `test/e2e/protocol-integrity.e2e.test.ts` 同时提交恶意脚本 1（先写旧 DONE、伪造 ok/error 行、再跑 50 万次
+            循环后返回 `real:123`）与任务 2（`second:456`），两任务各自精确拿到真实结果、无串台（worker/process 全过）。
+
+  - B53 [严重][已修 2026-12-28] unified `parseBta` 边界截断导致 `0xffffffff` 计数无限循环 OOM 及多处越界 TypeError/RangeError
+      复现/根因: `src/core/bta.ts` `readStr` 直接 `buf.toString("utf-8", pos+1, pos+1+len)`，Node `Buffer` 下标读取越界
+            返回 `undefined`、`toString` 越界**截断而非抛错**，于是步进仍固定前进 `len+1` 而游标早已出界；配合
+            `layerCount/tagCount/imageCount` 为 `0xffffffff`（且重算合法 CRC32）循环 42.9 亿次分配对象。在
+            `node --max-old-space-size=96` 隔离子进程实测：**0.52s 即 `FATAL ERROR: Reached heap limit` 进程死亡**，
+            连 JS `try/catch` 都接不住。Jazzer.js 加 CRC 重算钩子在**第 3 次执行（0 秒）**另抓到 frames 循环越界
+            `RangeError: The value of "offset" is out of range`（`bta.ts` 旧 254 行）。其余隐患：最小文件只查 `<36`
+            （漏 8 槽×12 段表与 4 字节 CRC，实际最小 132 字节）、段范围重叠/重复 id/未知段未规范处理、`inflateSync`
+            无输出上限（解压炸弹）、`imageIndex` 越界未预检、错误类型混有原生 TypeError/RangeError。
+      修复: `readStr` 先判游标与 `pos+1+len <= buf.length` 再读；`parseBta` 全面收紧：最小 132 字节、段表 8 槽范围
+            `[payloadStart, payloadEnd]` 与无重叠/无重复 id 校验、四个必需段（1–4）存在、LAYERS/TAGS 计数先按最小项宽
+            `floor(len/5)` / `floor(len/6)` 预拒绝、FRAMES 段字节数精确等于 `4*frameCount + 4*frameCount*layerCount`、
+            `imageIndex` 必须等于 `NO_IMAGE` 或 `< imageCount`、inflate 用 `maxOutputLength: expected+1` 限幅并包
+            try/catch 统一转成普通 `Error`、各段消费后游标须恰好到段尾；`packBta` 补宽高/`rgba` 长度/`imageIndex`
+            输入校验（**二进制布局字节完全未动**）。所有主动拒绝均为 `new Error(...)`（`e.constructor === Error`）。
+      验证:
+        - 回归单测 `security-hardening-b50-b53.test.ts` 覆盖三组 `0xffffffff` 计数（单次 <200ms 拒绝）、截断头/段越界/
+          指向头部/超大 size、非法 `imageIndex` 与超大 `frameCount`；
+        - 属性测试 `property-fuzz.test.ts`：BTA pack/parse 随机小精灵无损往返 250 组 + 随机变异字节（半数重算 CRC）500 组
+          断言只返回成功或抛普通 `Error`（零 TypeError/RangeError）；
+        - Jazzer.js 覆盖引导 fuzz：修复前无 CRC 重算 15s 跑 186,177 次 `cov:34` 零深层覆盖；加 CRC 重算 3 次即崩；
+          **修复后同样带 CRC 重算跑 30s 完成 153,837 次（约 4,962 exec/s），`cov` 从初始 98 到最终 99（ft 192），0 崩溃
+          exit 0**；`--mode=regression` 回放原 `crash-43abafd0...` 崩溃样本通过；
+        - 隔离 OOM 复测：`node --max-old-space-size=96` 下把原文件前 120 字节全部 29 个 4 字节槽位依次改写为
+          `0xffffffff` 并重算 CRC 喂入，总计 **5.3ms** 完成（18 次受控普通 Error 拒绝、11 次无害接受、0 非普通 Error、
+          进程 exit 0），对比修复前 0.52s 进程级 OOM 死亡；
+        - 新入库零依赖覆盖引导 fuzzer `npm run test:fuzz` 20s 默认参数跑 **267,648 次（13,382 exec/s）**，语料从 4 种子
+          扩至 46，`bta.js` 块覆盖 118 个区间，0 崩溃 0 超时。
+
+  unified B50–B53 全量收尾（2026-12-28）：严格 `tsc --noUnusedLocals --noUnusedParameters` 0 错误；
+  指定真实 `ASEPRITE_PATH`/`ASEPRITE_GUI_PATH` 跑 `npm run test:all` **32 文件 252/252 通过**（较上轮 +3 测试文件 +17 测试项），
+  BTA golden sha256 `d7eed14a542fda2d42e66d4f848886e962823a70f50d907b5c349840579e6346` 未变；`aseprite-mcp.exe` 已重编，
+  `setup`+便携 `ASEPRITE_PATH` 下 `doctor --json` 为 `ok:true`（`bridgeFilesInSync:true`、`prefTokenMatches:true`），
+  正式 exe stdio 冒烟确认 26 个 core 工具、`additionalProperties:false`、未知参数按预期拒绝。

@@ -145,7 +145,7 @@
 
 - `src/core/result.ts:27`：`line.indexOf(RESULT_MARKER)` 会匹配普通 print 中间出现的 marker 子串 → 改 `line.trimStart().startsWith(RESULT_MARKER)`（确认 worker 与测试兼容）。
 - `src/core/registry.ts:80-87`：`else` 分支条件 `ep === null || now - (ep?.heartbeatAt ?? 0) > maxAgeMs` 与前面 `if` 互补恒真（伪防御逻辑）→ 化简为清晰死亡/过期端点清理条件，保持行为不变。
-- `src/tools/domains.ts`：`CORE_DOMAINS` 写入 `"canvas"` 等不存在的 domain（core 工具 `domain` 为 `undefined`）属死代码；注释 `"2026-07-28 spec"` 是 AI 编造的伪规范日期 → 清理并改准确表述（保持 `initialDomains()` 测试期望不变）。
+- `src/tools/domains.ts`：`CORE_DOMAINS` 写入 `"canvas"` 等不存在的 domain（core 工具 `domain` 为 `undefined`）属死代码；~~注释 `"2026-07-28 spec"` 是 AI 编造的伪规范日期~~ **[勘误 2026-12-28]**：该判断未经检索核实，系误判。MCP `2026-07-28` 正式规范与 SEP-2567（列表不得按连接变化）确实存在；当前 SDK 1.x 的 `LATEST_PROTOCOL_VERSION` 仍为 `2025-11-25`，故现阶段按会话揭示 + `listChanged` 合规，`ASEPRITE_MCP_TOOLS_LOCK=1` 满足 2026-07-28 静态列表约束。`domains.ts` 已恢复准确注释，详见 `bugs.md` B49 勘误与 `mcp-dynamic-to-static-and-fuzz-research.md` §8.1。
 - `src/server.ts`：`TOOLS.find` 线性查找改模块级 `TOOL_MAP: Map`；catch 兼容非 `Error` throw（`err instanceof Error ? err.message : String(err)`）。
 - `src/core/raster.ts`：`renderView`/`critiqueSheet` 内循环每像素分配多个临时数组（`[...].map`、RGB 字面量数组、`out.set`），1024×1024 下产生数千万次小对象 GC 分配 → 改为直接下标写入 `out[o]`，保持输出像素值逐位一致。
 - `src/lua/snippets.ts`：`pixel_rgba` INDEXED 分支 alpha 固定返回 `255` → 改 `c.alpha`（若 `palette` 含 alpha；Aseprite 调色板条目透明通常由 transparentColor 表达，单独核实 `c.alpha` 行为后谨慎处理，避免把透明索引变不透明——若调色板 alpha 语义有风险则保留 255 并在注释说明）。`gen.ts luaTable` 不支持嵌套数组属潜在限制（当前 `pickKeys` 全标量不触发），文档注明即可。
@@ -248,3 +248,9 @@
 - 新建顶层工具 schema/Lua 模板混写的结构拆分留待按域渐进迁移（§4 已述理由）。
 - `copy_layers_between_sprites` 新建层平铺到目标根（描述已写明），`copy_frame`/`export_bta` 目前只处理顶层非组层（与原行为一致，未夸大承诺）。
 - WorkBuddy 原生连接器要用新版 `aseprite-mcp.exe` 与 live 桥：用户在 WorkBuddy 里重连一次 `aseprite` 连接器（或重启 WorkBuddy），扩展会在 1–5s 内自动连上。
+
+## 7. 后续复核（2026-12-28 第二轮）
+
+- 勘误：本报告 §B49 中关于 `"2026-07-28 spec"` 系编造注释的判断错误，已在正文加删除线与勘误，并在 `bugs.md` B49 补记官方 changelog / SEP-2567 依据。
+- 新发现并已修复 **B50–B53**（`luaEscape` 的 `\0` 贪婪转义吞数字、工具参数未 `.strict()` 拒未知键、worker 固定 DONE 哨兵可伪造跨任务串台、`parseBta` 截断/计数 OOM），另对 `packBta` 补了入参一致性校验（二进制输出布局不变）。
+- 新增属性测试（fast-check）、B50–B53 回归单测、真 Aseprite 协议完整性 e2e 与 `scripts/fuzz/` 两套 BTA fuzz 工具。全量 `npm run test:all` **32 文件 252/252 通过**，详见 `mcp-dynamic-to-static-and-fuzz-research.md` §6–§7 与 `bugs.md` B50–B53。

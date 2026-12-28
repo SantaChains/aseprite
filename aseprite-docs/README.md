@@ -19,7 +19,8 @@ game-fx 项目文档全集。命名统一 kebab-case `.md`; 治理与路线以 f
 - competitor-research.md — 像素工具谱系与竞品能力
 - plugins.md — Aseprite 插件与脚本生态取舍指南(注: 文中引用的 PIXEL-ART-TOOLBOX.md 尚未编写)
 - mcp-connection-automation-audit.md — MCP 连接自动化/旧缓存清理/默认工具精简/外部 MCP 调研与 C++ 免弹窗+热重载逐条分析(含 §8 落地与 13/13 真机验证记录, 2026-12-28)
-- mcp-unified-code-quality-audit.md — 主力 unified MCP 代码质量/逻辑/数学/交互/AI 错码与冗余防御审计(B34–B49, 含 C++ 交叉核验与排除误报清单, 2026-12-28)
+- mcp-unified-code-quality-audit.md — 主力 unified MCP 代码质量/逻辑/数学/交互/AI 错码与冗余防御审计(B34–B49, 含 C++ 交叉核验与排除误报清单, 2026-12-28; B49 中 2026-07-28 规范误判已勘误)
+- mcp-dynamic-to-static-and-fuzz-research.md — Bun 编译/AOT 真相、V8 动态优化能否转静态源码/二进制、PGO 正反实测、Jazzer/fast-check fuzz 闭环与 9 个外部 MCP/Code Mode 源码启示(B50–B53 与可复用 fuzz 设施, 2026-12-28)
 
 ## 构建与运维
 - build-pipeline.md — 编译管线/已知坑/优化清单
