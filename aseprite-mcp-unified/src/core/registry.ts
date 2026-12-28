@@ -79,11 +79,9 @@ export function listLiveEndpoints(dir = registryDir(), maxAgeMs = 30_000): LiveE
     } catch { /* partial write or bad json */ }
     if (ep && now - ep.heartbeatAt <= maxAgeMs) {
       out.push(ep);
-    } else if (ep === null || now - (ep?.heartbeatAt ?? 0) > maxAgeMs) {
+    } else if (!ep || !isPidAlive(ep.pid)) {
       // Prune stale files for dead processes so Lua bridge never sees them either.
-      if (!ep || !isPidAlive(ep.pid)) {
-        try { rmSync(full, { force: true }); } catch { /* ignore */ }
-      }
+      try { rmSync(full, { force: true }); } catch { /* ignore */ }
     }
   }
   return out.sort((a, b) => (a.port === 9123 ? -1 : b.port === 9123 ? 1 : b.heartbeatAt - a.heartbeatAt));

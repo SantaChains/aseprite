@@ -65,6 +65,7 @@ export function allTools(): ToolDef[] {
 }
 
 const TOOLS = allTools();
+const TOOL_MAP = new Map<string, ToolDef>(TOOLS.map((t) => [t.name, t]));
 const SCHEMAS = new Map<string, Record<string, unknown>>();
 function jsonSchema(t: ToolDef): Record<string, unknown> {
   let s = SCHEMAS.get(t.name);
@@ -104,7 +105,7 @@ export function buildServer(backend: Backend): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const name = req.params.name;
-    const def = TOOLS.find((t) => t.name === name);
+    const def = TOOL_MAP.get(name);
     if (!def) return asContent(fail(`Unknown tool: ${name}`));
     if (def.domain && !enabledDomains.has(def.domain)) {
       if (DOMAIN_LOCK) {
@@ -130,7 +131,7 @@ export function buildServer(backend: Backend): Server {
     try {
       return asContent(await def.handler(parsed.data, { backend }));
     } catch (err) {
-      return asContent(fail(`Tool '${name}' crashed: ${(err as Error).message}`));
+      return asContent(fail(`Tool '${name}' crashed: ${err instanceof Error ? err.message : String(err)}`));
     }
   });
 

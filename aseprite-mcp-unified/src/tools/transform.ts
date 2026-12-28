@@ -13,7 +13,10 @@ function rawCelLua(args: Record<string, any>): string {
   return `
 local layer = find_layer(spr, "${luaEscape(args.layer)}")
 if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
-local frame = spr.frames[${args.frame ?? 1}]
+if layer.isGroup then error("Layer is a group (holds no cels): ${luaEscape(args.layer)}") end
+local frame_idx = ${args.frame ?? 1}
+if frame_idx < 1 or frame_idx > #spr.frames then error("Frame out of range: " .. tostring(frame_idx) .. " (sprite has " .. #spr.frames .. ")") end
+local frame = spr.frames[frame_idx]
 local cel = layer:cel(frame)
 if not cel then error("No cel at layer/frame") end
 local img, commit_img = cel_img(cel)`;
@@ -105,6 +108,11 @@ app.transaction(function()
   local w, h = img.width, img.height
   local src = Image(img)
   local wrap = ${args.wrap ? "true" : "false"}
+  -- Color-mode-correct transparent gap: index 0 is NOT the transparent index
+  -- in every INDEXED sprite (spr.transparentColor can be non-zero).
+  local emptyVal = 0
+  if img.colorMode == ColorMode.INDEXED then emptyVal = spr.transparentColor
+  elseif img.colorMode == ColorMode.GRAY then emptyVal = app.pixelColor.graya(0, 0) end
   for py = 0, h - 1 do
     for px = 0, w - 1 do
       local sx, sy = px - ${args.dx}, py - ${args.dy}
@@ -115,7 +123,7 @@ app.transaction(function()
       elseif sx >= 0 and sy >= 0 and sx < w and sy < h then
         img:putPixel(px, py, src:getPixel(sx, sy))
       else
-        img:putPixel(px, py, 0)
+        img:putPixel(px, py, emptyVal)
       end
     end
   end

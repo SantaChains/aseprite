@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { luaColor } from "../core/security.js";
+import { luaColor, luaEscape } from "../core/security.js";
 import { bodyResult, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
-import { luaEscape } from "../core/security.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 const layerArg = z.string().describe("Tilemap layer name");
@@ -24,11 +23,7 @@ export const tilemapTools: ToolDef[] = [
       const file = spritePath(args.file);
       const body = `
 ${luaOpen(file)}
-local name_taken = false
-for _, layer in ipairs(spr.layers) do
-  if layer.name == "${luaEscape(args.layer)}" then name_taken = true break end
-end
-if name_taken then error("Layer with that name already exists") end
+if find_layer(spr, "${luaEscape(args.layer)}") then error("Layer with that name already exists") end
 app.activeSprite = spr
 app.transaction(function()
   spr.gridBounds = Rectangle(0, 0, ${args.tile_width}, ${args.tile_height})

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { composePixelMap, gridToPixelMap, type Pixel } from "../core/pixelmap.js";
 import { luaColor, luaEscape } from "../core/security.js";
-import { bodyResult, fail, json, runBody, type ToolDef } from "./registry.js";
-import { luaOpen, spritePath } from "./common.js";
+import { bodyResult, fail, json, type ToolDef } from "./registry.js";
+import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 const layerArg = z.string().optional().describe("Layer name (default: first layer); supports group/child paths");
@@ -20,7 +20,7 @@ function targetLua(args: Record<string, any>): string {
 }
 
 function activeLua(args: Record<string, any>): string {
-  const layer = args.layer ? `resolve_layer(spr, "${luaEscape(args.layer)}")` : "spr.layers[1]";
+  const layer = args.layer ? `resolve_layer(spr, "${luaEscape(args.layer)}")` : "resolve_layer(spr, nil)";
   return `app.activeSprite = spr\napp.activeLayer = ${layer}\napp.activeFrame = spr.frames[${args.frame ?? 1}]`;
 }
 
@@ -115,7 +115,9 @@ ok_result({ drawn = #pts })
   },
   {
     name: "read_pixels",
-    description: "Read a rectangle back as a compact palette + char rows (same format pixel_map accepts). Edit rows and send back.",
+    description:
+      "Read a rectangle back as a compact palette + char rows (same format pixel_map accepts). Edit rows and send back. " +
+      "Read-only (does not create/normalize cels). Colors beyond 62 single-char keys are reported via omittedColors/warning.",
     schema: {
       file: fileArg,
       x: z.number().int().default(0),
@@ -127,21 +129,29 @@ ok_result({ drawn = #pts })
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const w = args.width ?? "spr.width";
-      const h = args.height ?? "spr.height";
-      const body = `
-${luaOpen(file)}
-${targetLua(args)}
-local rows = hex_rows(spr, img, ${args.x ?? 0}, ${args.y ?? 0}, ${args.x ?? 0} + (${w}) - 1, ${args.y ?? 0} + (${h}) - 1, false)
-local hexrows = {}
-for _, c in ipairs(rows) do hexrows[#hexrows + 1] = table.concat(c) end
-ok_result({ rows = hexrows, x = ${args.x ?? 0}, y = ${args.y ?? 0} })
-`;
-      const r = await runBody(ctx, body);
-      if (!r.ok) return fail(r.error ?? "read failed");
-      const rows = (r.data?.rows as string[]) ?? [];
-      const cells = rows.map((row) => row.match(/.{8}/g) ?? []);
-      return json({ x: args.x ?? 0, y: args.y ?? 0, ...gridToPixelMap(cells) });
+      const x0 = args.x ?? 0, y0 = args.y ?? 0;
+      const w = args.width !== undefined ? String(args.width) : "(spr.width)";
+      const h = args.height !== undefined ? String(args.height) : "(spr.height)";
+      const layerLua = args.layer ? `"${luaEscape(args.layer)}"` : "nil";
+      const frameLua = String(args.frame ?? 1);
+      const setupLua = `${luaOpen(file)}
+local __l = resolve_layer(spr, ${layerLua})
+if ${frameLua} < 1 or ${frameLua} > #spr.frames then error("Frame out of range: " .. tostring(${frameLua})) end
+local cel = (not __l.isGroup) and __l:cel(${frameLua}) or nil
+local img = cel and cel.image or nil
+local CX, CY = cel and cel.position.x or 0, cel and cel.position.y or 0
+local RX, RY, RW, RH = ${x0}, ${y0}, ${w}, ${h}
+local OX, OY = -CX, -CY`;
+      const r = await readHexRowsChunked(ctx, setupLua, false);
+      if (!r.ok) return fail(r.error);
+      const pm = gridToPixelMap(r.value.rows);
+      return json({
+        x: r.value.x, y: r.value.y, width: r.value.w, height: r.value.h,
+        ...pm,
+        ...(pm.omittedColors > 0
+          ? { warning: `${pm.omittedColors} distinct opaque colors exceed the 62 single-char keys and are shown as '.' (keep unchanged); this pixel_map is LOSSY if moved — use pixel positions or a smaller crop.` }
+          : {}),
+      });
     },
   },
   {

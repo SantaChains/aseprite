@@ -24,9 +24,9 @@ export function parseResult(stdout: string): ScriptResult {
   const parsed: { ok?: boolean; error?: unknown; data?: unknown }[] = [];
   let parseError: string | undefined;
   for (const line of stdout.split("\n")) {
-    const idx = line.indexOf(RESULT_MARKER);
-    if (idx === -1) continue;
-    const payload = line.slice(idx + RESULT_MARKER.length).trim();
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith(RESULT_MARKER)) continue;
+    const payload = trimmed.slice(RESULT_MARKER.length).trim();
     try {
       parsed.push(JSON.parse(payload));
     } catch {

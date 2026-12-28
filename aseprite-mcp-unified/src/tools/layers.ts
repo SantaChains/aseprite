@@ -129,6 +129,7 @@ ok_result({ frames = #spr.frames })
       const body = `
 ${luaOpen(file)}
 if ${args.frame} > #spr.frames then error("Frame out of range") end
+if #spr.frames <= 1 then error("Cannot remove the last remaining frame of a sprite") end
 app.transaction(function() spr:deleteFrame(${args.frame}) end)
 save(spr)
 ok_result({ frames = #spr.frames })

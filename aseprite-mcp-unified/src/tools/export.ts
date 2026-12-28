@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
@@ -22,12 +22,14 @@ export const exportTools: ToolDef[] = [
       file: fileArg,
       output: z.string().describe("Output path (.png, .gif, ...)"),
       scale: z.number().int().min(1).max(64).default(1),
+      frame: z.number().int().min(1).optional().describe("1-based frame to export (default 1; GIF exports full animation unless frame is given)"),
       from_disk: z.boolean().optional().describe("Force exporting the on-disk file even if open in the live editor (default false)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const output = resolveUserPath(args.output);
       const ext = output.toLowerCase().split(".").pop() ?? "";
+      const frame = args.frame ?? 1;
       // Live mode: CLI export reads the stale on-disk file and silently drops
       // unsaved canvas edits while returning success. When this sprite is open
       // in the editor, composite it in memory and Image:saveAs directly.
@@ -41,11 +43,13 @@ end
 if not target then
   ok_result({ fallback = true })
 else
+  if ${frame} < 1 or ${frame} > #target.frames then error("Frame out of range: ${frame} (sprite has " .. #target.frames .. ")") end
   local img = Image(target.width, target.height, ColorMode.RGB)
-  img:drawSprite(target, 1)
+  img:drawSprite(target, ${frame})
   if ${scale} > 1 then img:resize(target.width * ${scale}, target.height * ${scale}) end
-  img:saveAs("${luaPath(output)}")
-  ok_result({ exported = "${luaPath(output)}", scale = ${scale}, source = "live" })
+  local okSave = img:saveAs("${luaPath(output)}")
+  if not okSave or not app.fs.isFile("${luaPath(output)}") then error("Image:saveAs failed: ${luaPath(output)}") end
+  ok_result({ exported = "${luaPath(output)}", scale = ${scale}, frame = ${frame}, source = "live" })
 end
 `;
         const r = await ctx.backend.exec(body, { mutating: false });
@@ -56,21 +60,22 @@ end
         }
       }
       const cliArgs = ["-b", file];
-      // Static formats export one image (first frame). --frame-range must precede
+      // Static formats export one image. --frame-range must precede
       // --save-as, otherwise multi-frame sprites write frame-numbered files.
       // This build's frame indexing is 0-based: "1,1" points past the last
       // frame and silently exports a blank image.
-      if (ext !== "gif") cliArgs.push("--frame-range", "0,0");
+      if (ext !== "gif" || args.frame !== undefined) cliArgs.push("--frame-range", `${frame - 1},${frame - 1}`);
       cliArgs.push("--save-as", output);
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
+      const prevMtime = existsSync(output) ? statSync(output).mtimeMs : 0;
       try {
         await ctx.backend.cli(cliArgs);
         // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame
-        // range); verify the artifact actually landed.
-        if (!existsSync(output)) {
-          return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
+        // range); verify the artifact was actually (re)written, not just left over.
+        if (!existsSync(output) || statSync(output).mtimeMs <= prevMtime) {
+          return fail(`Export produced no new output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
         }
-        return json({ exported: output, scale: args.scale ?? 1 });
+        return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }) });
       } catch (err) {
         return fail(`Export failed: ${(err as Error).message}`, ["Check the output directory exists", "For GIF ensure the sprite has frames"]);
       }
@@ -157,10 +162,11 @@ for py = 0, img.height - 1 do
   end
 end
 img = big` : ""}
-img:saveAs("${outLua}")
+local okSave = img:saveAs("${outLua}")
+if not okSave or not app.fs.isFile("${outLua}") then error("Image:saveAs failed: ${outLua}") end
 ok_result({ exported = "${outLua}", width = img.width, height = img.height })
 `;
-      const r = await ctx.backend.exec(body, { mutating: true });
+      const r = await ctx.backend.exec(body, { mutating: false });
       if (!r.ok) return fail(r.error ?? "export failed");
       return json({ exported: output, scale });
     },
@@ -254,65 +260,55 @@ end
 for _, tag in ipairs(spr.tags) do
   out.tags[#out.tags + 1] = { name = tag.name, from = tag.fromFrame.frameNumber, to = tag.toFrame.frameNumber, direction = tonumber(tag.aniDir) or 0 }
 end
--- ColorMode.RGB=0: dump raw straight-RGBA buffers via the official Image.bytes
--- property (batch mode has full io access; avoids per-pixel Lua round-trips).
--- ColorMode.INDEXED=2: map indices through palette 1 (getPixel returns the
--- palette index, not a color). Other modes fall back to per-pixel collection.
-local dumpFile = nil
-if out.colorMode == 0 then
-  dumpFile = io.open("${dumpLua}", "wb")
-  if not dumpFile then error("Cannot open BTA dump file: ${dumpLua}") end
-end
-for fi, frame in ipairs(spr.frames) do
-  local f = { duration = math.floor(frame.duration * 1000 + 0.5), cells = {} }
-  for _, layer in ipairs(spr.layers) do
-    if not layer.isGroup then
+-- BTA v2 images have no per-layer cel offset field, so EVERY cel image must be
+-- canvas-anchored at (0,0) and sized spr.width x spr.height before writing.
+-- Full-canvas RGB cels use img.bytes directly (fast path, byte-identical dump);
+-- offset cels and GRAY/INDEXED cels are decoded via pixel_rgba (respects palette
+-- alpha and spr.transparentColor) into a full-canvas RGBA buffer. Binary dump
+-- file avoids pushing megabytes of hex strings through JSON/WS.
+local pc = app.pixelColor
+local drawLayers = {}
+for _, l in ipairs(spr.layers) do if not l.isGroup then drawLayers[#drawLayers + 1] = l end end
+local dumpFile = io.open("${dumpLua}", "wb")
+if not dumpFile then error("Cannot open BTA dump file: ${dumpLua}") end
+local okDump, errDump = pcall(function()
+  for _, frame in ipairs(spr.frames) do
+    local f = { duration = math.floor(frame.duration * 1000 + 0.5), cells = {} }
+    for _, layer in ipairs(drawLayers) do
       local cel = layer:cel(frame)
       if cel then
         local img = cel.image
-        if dumpFile then
+        if out.colorMode == 0 and cel.position.x == 0 and cel.position.y == 0
+           and img.width == spr.width and img.height == spr.height then
           dumpFile:write(img.bytes)
-          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y }
-        elseif out.colorMode == 2 then
-          local pal = spr.palettes[1]
-          local hex = {}
-          for y = 0, img.height - 1 do
-            local row = {}
-            for x = 0, img.width - 1 do
-              local c = pal:getColor(img:getPixel(x, y) & 0xFF)
-              row[#row + 1] = string.format("%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
-            end
-            hex[#hex + 1] = table.concat(row)
-          end
-          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
         else
-          local hex = {}
+          local full = Image(spr.width, spr.height, ColorMode.RGB)
           for y = 0, img.height - 1 do
-            local row = {}
-            for x = 0, img.width - 1 do
-              row[#row + 1] = string.format("%02x%02x%02x%02x",
-                app.pixelColor.rgbaR(img:getPixel(x, y)),
-                app.pixelColor.rgbaG(img:getPixel(x, y)),
-                app.pixelColor.rgbaB(img:getPixel(x, y)),
-                app.pixelColor.rgbaA(img:getPixel(x, y)))
+            local dy = cel.position.y + y
+            if dy >= 0 and dy < spr.height then
+              for x = 0, img.width - 1 do
+                local dx = cel.position.x + x
+                if dx >= 0 and dx < spr.width then
+                  local r, g, b, a = pixel_rgba(spr, img:getPixel(x, y))
+                  if r and a > 0 then full:putPixel(dx, dy, pc.rgba(r, g, b, a)) end
+                end
+              end
             end
-            hex[#hex + 1] = table.concat(row)
           end
-          f.cells[#f.cells + 1] = { w = img.width, h = img.height, x = cel.position.x, y = cel.position.y, pixels = table.concat(hex) }
+          dumpFile:write(full.bytes)
         end
+        f.cells[#f.cells + 1] = { w = spr.width, h = spr.height }
       else
         f.cells[#f.cells + 1] = false
       end
     end
+    out.frames[#out.frames + 1] = f
   end
-  out.frames[#out.frames + 1] = f
-end
-if dumpFile then
-  dumpFile:close()
-  out.dump = "${dumpLua}"
-end
-ok_result(out
-)
+end)
+dumpFile:close()
+if not okDump then error(tostring(errDump), 0) end
+out.dump = "${dumpLua}"
+ok_result(out)
 `;
       const r = await ctx.backend.exec(body);
       if (!r.ok) {
@@ -321,41 +317,39 @@ ok_result(out
         return fail(r.error ?? "BTA collection failed");
       }
       const d = r.data as any;
-      if (!d || !d.ok) return fail("BTA collection returned no data");
-      let dump: Buffer | null = null;
-      if (d.dump) {
-        try {
-          dump = readFileSync(d.dump);
-        } finally {
-          try { unlinkSync(d.dump); } catch { /* already gone */ }
-        }
+      if (!d || !d.ok) {
+        try { unlinkSync(dumpPath); } catch { /* ignore */ }
+        return fail("BTA collection returned no data");
+      }
+      let dump: Buffer;
+      try {
+        if (typeof d.dump !== "string") throw new Error("Lua did not return a dump path");
+        dump = readFileSync(d.dump);
+      } catch (err) {
+        try { unlinkSync(dumpPath); } catch { /* ignore */ }
+        return fail(`BTA binary dump missing or unreadable: ${(err as Error).message}`);
+      } finally {
+        try { unlinkSync(d.dump ?? dumpPath); } catch { /* already gone */ }
       }
       const sprite: BtaSprite = { width: d.width, height: d.height, images: [], layers: d.layers, frames: [], tags: d.tags };
       const imageIndex = new Map<string, number>();
       let offset = 0;
-      if (d.colorMode === 0 && !dump) return fail("RGBA dump file missing");
+      let badDump: string | null = null;
       for (const f of d.frames) {
         const indices: number[] = [];
         f.cells.forEach((cell: any) => {
+          if (badDump) return;
           if (!cell) {
             indices.push(0xffffffff);
             return;
           }
-          let rgba: Buffer;
-          if (cell.pixels !== undefined) {
-            rgba = Buffer.alloc(cell.w * cell.h * 4);
-            for (let i = 0; i < cell.w * cell.h; i++) {
-              const hex = cell.pixels.slice(i * 8, i * 8 + 8);
-              rgba[i * 4] = parseInt(hex.slice(0, 2), 16);
-              rgba[i * 4 + 1] = parseInt(hex.slice(2, 4), 16);
-              rgba[i * 4 + 2] = parseInt(hex.slice(4, 6), 16);
-              rgba[i * 4 + 3] = parseInt(hex.slice(6, 8), 16);
-            }
-          } else {
-            const len = cell.w * cell.h * 4;
-            rgba = dump!.subarray(offset, offset + len);
-            offset += len;
+          const len = cell.w * cell.h * 4;
+          if (offset + len > dump.length) {
+            badDump = `RGBA dump truncated at offset ${offset} (need ${len} bytes)`;
+            return;
           }
+          const rgba = Buffer.from(dump.subarray(offset, offset + len));
+          offset += len;
           const key = `${cell.w}x${cell.h}:${rgba.toString("base64")}`;
           let idx = imageIndex.get(key);
           if (idx === undefined) {
@@ -367,6 +361,9 @@ ok_result(out
         });
         sprite.frames.push({ durationMs: f.duration, imageIndex: indices });
       }
+      if (badDump || offset !== dump.length) {
+        return fail(badDump ?? `RGBA dump size mismatch: read ${offset} of ${dump.length} bytes`);
+      }
       let buf: Buffer;
       try {
         buf = packBta(sprite);
@@ -374,7 +371,12 @@ ok_result(out
         return fail((err as Error).message);
       }
       writeFileSync(output, buf);
-      const verify = parseBta(buf); // self-check: parse-back must match
+      let verify: BtaSprite;
+      try {
+        verify = parseBta(buf); // self-check: parse-back must match
+      } catch (err) {
+        return fail(`BTA written to ${output} but failed parse-back self-check: ${(err as Error).message}`);
+      }
       return json({
         output,
         bytes: buf.length,
@@ -390,9 +392,10 @@ ok_result(out
     name: "export_godot",
     domain: "advanced_export",
     description:
-      "Export as a Godot 4 SpriteFrames resource (.tres) plus a packed spritesheet PNG beside it, ready to " +
-      "drop into a project. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
-      "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame).",
+      "Export as a Godot 4 SpriteFrames resource (.tres) plus a horizontal spritesheet PNG beside it, ready to " +
+      "drop into a Godot project root. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
+      "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame). " +
+      "Uses a horizontal sheet (not packed) so frame order stays deterministic; the PNG path in .tres is res://<basename>.",
     schema: {
       file: fileArg,
       output: z.string().describe("Output .tres path (the sheet PNG is written next to it with the same basename)"),
@@ -419,12 +422,18 @@ ok_result({ frames = #spr.frames, tags = tags })
 
       const sheetPath = output.replace(/\.tres$/i, "") + ".png";
       const dataTmp = output + ".frames.json";
-      const cliArgs = ["-b", file, "--sheet", sheetPath, "--sheet-type", "packed", "--data", dataTmp, "--format", "json-array"];
+      // Horizontal sheet (not packed): packed packing reorders/merges duplicate
+      // frames, breaking the 1:1 source-frame -> rect index mapping below.
+      const cliArgs = ["-b", file, "--sheet", sheetPath, "--sheet-type", "horizontal", "--data", dataTmp, "--format", "json-array"];
       if (scale !== 1) cliArgs.push("--scale", String(scale));
       try {
         await ctx.backend.cli(cliArgs);
       } catch (err) {
         return fail(`Spritesheet export failed: ${(err as Error).message}`);
+      }
+      if (!existsSync(sheetPath)) {
+        try { unlinkSync(dataTmp); } catch { /* ignore */ }
+        return fail(`Spritesheet PNG was not written at ${sheetPath}`);
       }
 
       let rects: GodotRect[];
@@ -486,8 +495,8 @@ ok_result({ frames = #spr.frames, tags = tags })
     domain: "advanced_export",
     description:
       "Export a tilemap layer as an LDtk 1.5.3 project (.ldtk) plus a tileset PNG beside it, ready to open " +
-      "in LDtk or feed an LDtk importer. Tile IDs are index-aligned with the tileset PNG (Aseprite tile 0 " +
-      "is the reserved empty cell). X/Y tile flips map to LDtk flip bits; diagonal flip is dropped.",
+      "in LDtk or feed an LDtk importer. Requires square tiles (LDtk gridSize is a single scalar). Tile IDs are index-aligned " +
+      "with the tileset PNG (Aseprite tile 0 is the reserved empty cell). X/Y tile flips map to LDtk flip bits; diagonal flip is dropped.",
     schema: {
       file: fileArg,
       output: z.string().describe("Output .ldtk path (tileset PNG is written next to it with the same basename)"),
@@ -507,9 +516,14 @@ ok_result({ frames = #spr.frames, tags = tags })
 ${luaOpen(file)}
 local target
 if "${luaEscape(args.layer ?? "")}" == "" then
-  for _, l in ipairs(spr.layers) do
-    if l.isTilemap then target = l break end
+  local function find_tm(ls)
+    for _, l in ipairs(ls) do
+      if l.isTilemap then return l end
+      if l.isGroup then local t = find_tm(l.layers); if t then return t end end
+    end
+    return nil
   end
+  target = find_tm(spr.layers)
 else
   target = find_layer(spr, "${luaEscape(args.layer ?? "")}")
 end
@@ -520,6 +534,7 @@ local cel = target:cel(spr.frames[${frame}])
 if not cel then error("No tilemap data on frame ${frame}") end
 local ts = target.tileset
 local gw, gh = ts.grid.tileSize.width, ts.grid.tileSize.height
+if gw ~= gh then error("LDtk gridSize is a single scalar; non-square tiles (" .. gw .. "x" .. gh .. ") are not supported") end
 local count = #ts
 if count < 1 then error("Tileset has no tiles to export") end
 local cols = math.min(count, 16)
@@ -531,7 +546,8 @@ for i = 0, count - 1 do
     sheet:drawImage(t.image, (i % cols) * gw, math.floor(i / cols) * gh)
   end
 end
-sheet:saveAs("${sheetLua}")
+local okSheet = sheet:saveAs("${sheetLua}")
+if not okSheet or not app.fs.isFile("${sheetLua}") then error("Tileset sheet saveAs failed: ${sheetLua}") end
 local tiles = {}
 local img = cel.image
 for y = 0, img.height - 1 do

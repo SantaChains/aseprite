@@ -7,24 +7,24 @@
 // editor window; headless work falls back to the batch backend.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readdir, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
-import { WebSocketServer, type WebSocket } from "ws";
-import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
+import { WebSocketServer, WebSocket } from "ws";
+import { parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
 import {
   registryDir as resolveRegistryDir, writeEndpointFile, removeEndpointFile,
   listLiveEndpoints, readPreferredPort, writePreferredPort, clearPreferredIfMatches,
 } from "../core/registry.js";
-import type { LiveEndpoint } from "../core/registry.js";
 import { innerScript } from "../lua/snippets.js";
 import { BatchBackend } from "./batch.js";
 import { CAP, type Backend, type ExecOpts } from "./types.js";
 
 export const PROTOCOL = 2;
 const AUTOSAVE_DELAY_MS = 2000;
-const BACKUP_FILE = /^\d{4}-\d{2}-\d{2}-\d{6}\.aseprite$/;
+const BACKUP_FILE = /^\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.aseprite$/;
 
 export const hmac = (token: string, msg: string): string =>
   createHmac("sha256", token).update(msg).digest("hex");
@@ -34,7 +34,7 @@ export function safeEqualHex(a: string, b: string): boolean {
   return timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
 
-interface Pending { resolve: (r: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+interface Pending { resolve: (r: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; ws: WebSocket }
 
 export interface LiveOptions {
   port: number;
@@ -85,11 +85,9 @@ export class LiveBackend implements Backend {
   private dirty = new Map<string, string>(); // spriteId -> name
   private backupTimer: NodeJS.Timeout | null = null;
   private flushing: Promise<void> | null = null;
-  private onStatus?: (msg: string) => void;
 
   constructor(opts: LiveOptions) {
     this.opts = opts;
-    this.onStatus = undefined;
     this.batch = opts.batch ?? new BatchBackend(opts.asepritePath, {});
     this.ownsBatch = !opts.batch;
     // Opt-in publishing (index.ts passes the real dir) so unit tests binding
@@ -143,7 +141,7 @@ export class LiveBackend implements Backend {
   }
 
   get isConnected(): boolean {
-    return this.client !== null && !this.closed;
+    return this.client !== null && this.client.readyState === WebSocket.OPEN && !this.closed;
   }
 
   // Actual bound port (supports port=0 ephemeral in tests).
@@ -156,6 +154,12 @@ export class LiveBackend implements Backend {
 
   private onConnection(ws: WebSocket, req: IncomingMessage): void {
     const peer = req.socket.remoteAddress ?? "?";
+    // A WebSocket without an 'error' listener throws an uncaughtException that
+    // kills the whole MCP server. Always attach one, even before auth finishes.
+    ws.on("error", (err) => {
+      logDebug(`live client socket error (${peer}): ${err.message}`);
+      try { ws.terminate(); } catch { /* already closed */ }
+    });
     const origin = req.headers.origin;
     // Browsers always attach an Origin header; non-browser ws clients normally
     // send none. Block non-local browser origins before any HMAC work.
@@ -187,7 +191,12 @@ export class LiveBackend implements Backend {
         authed = true;
         clearTimeout(authTimer);
         ws.send(JSON.stringify({ type: "welcome", mac: hmac(this.opts.token, `server|${msg.nonce}|${serverNonce}`), autosave: this.opts.autosaveDir ?? undefined }));
-        if (this.client && this.client !== ws) this.client.close(4000, "replaced");
+        if (this.client && this.client !== ws) {
+          // Reject only the replaced connection's pending commands so the new
+          // client never inherits orphaned or cross-wired requests.
+          this.rejectForSocket(this.client, "Connection replaced by a newer Aseprite client.");
+          try { this.client.close(4000, "replaced"); } catch { /* already closing */ }
+        }
         this.client = ws;
         this.extensionVersion = typeof msg.extension === "string" ? msg.extension : null;
         this.target = null; // re-adopt on next command
@@ -196,8 +205,10 @@ export class LiveBackend implements Backend {
         return;
       }
 
+      // Only the currently active, authenticated socket may settle pending ops.
+      if (ws !== this.client) return;
       const p = this.pending.get(msg.id);
-      if (!p) return;
+      if (!p || p.ws !== ws) return;
       this.pending.delete(msg.id);
       clearTimeout(p.timer);
       if (msg.ok) p.resolve(msg.result ?? {});
@@ -206,14 +217,23 @@ export class LiveBackend implements Backend {
 
     ws.on("close", () => {
       clearTimeout(authTimer);
+      this.rejectForSocket(ws, "Connection to Aseprite was lost.");
       if (this.client === ws) {
         this.client = null;
         this.extensionVersion = null;
-        this.rejectAll("Connection to Aseprite was lost.");
         logDebug("Aseprite disconnected from live backend.");
         this.opts.onChange?.();
       }
     });
+  }
+
+  private rejectForSocket(ws: WebSocket, reason: string): void {
+    for (const [id, p] of this.pending) {
+      if (p.ws !== ws) continue;
+      this.pending.delete(id);
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
   }
 
   private rejectAll(reason: string): void {
@@ -225,16 +245,28 @@ export class LiveBackend implements Backend {
   }
 
   private sendOp<T = Record<string, unknown>>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-    if (this.closed || !this.client) return Promise.reject(new Error("LIVE_NOT_CONNECTED: no Aseprite connected on the live backend."));
+    const ws = this.client;
+    if (this.closed || !ws || ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("LIVE_NOT_CONNECTED: no Aseprite connected on the live backend."));
+    }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Live command timed out after ${this.timeoutMs}ms: ${cmd}`));
       }, this.timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, ws });
       try {
-        this.client!.send(JSON.stringify({ id, cmd, args }));
+        // Callback receives async send errors (e.g. socket closed mid-send)
+        // instead of dropping the message silently or emitting unhandled error.
+        ws.send(JSON.stringify({ id, cmd, args }), (err) => {
+          if (!err) return;
+          const p = this.pending.get(id);
+          if (!p) return;
+          this.pending.delete(id);
+          clearTimeout(timer);
+          reject(err);
+        });
       } catch (err) {
         this.pending.delete(id);
         clearTimeout(timer);
@@ -272,11 +304,12 @@ export class LiveBackend implements Backend {
       const args: Record<string, unknown> = { code: innerScript(body), ...(this.target ? { expect: this.target.id } : {}) };
       if (opts.mutating) args.mutating = true;
       if (opts.lua) args.lua = true;
-      let result: { lines?: string[] };
+      if (opts.preserveActive ?? !opts.mutating) args.preserveActive = true;
+      let result: { lines?: string[]; activeSpriteId?: string; activeSpriteName?: string };
       try {
-        result = await this.sendOp<{ lines?: string[] }>("_eval", args);
+        result = await this.sendOp<{ lines?: string[]; activeSpriteId?: string; activeSpriteName?: string }>("_eval", args);
       } catch (err) {
-        const msg = (err as Error).message;
+        const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("ACTIVE_SPRITE_CHANGED")) {
           this.target = null;
           return { ok: false, error: `${msg} Select the sprite again or call status to re-adopt.` };
@@ -284,15 +317,18 @@ export class LiveBackend implements Backend {
         return { ok: false, error: msg };
       }
       const r = parseResult((result.lines ?? []).join("\n"));
-      if (r.ok && opts.mutating) {
-        if (this.opts.autosaveDir) this.noteDirty();
-        // Scripts that switch tabs themselves (luaOpen's `app.activeSprite = spr`,
-        // create_sprite's `Sprite(...)`) legitimately change the active sprite
-        // without the artist touching the UI. Re-adopt on next call so the next
-        // tool doesn't trip ACTIVE_SPRITE_CHANGED on our own focus switch.
-        if (body.includes("app.activeSprite =") || body.includes("Sprite(")) {
-          this.target = null;
-        }
+      if (r.ok && opts.mutating && this.opts.autosaveDir) this.noteDirty();
+      if (typeof result.activeSpriteId === "string") {
+        // Authoritative post-run active tab reported by the bridge. Track it on
+        // BOTH mutating and read-only runs instead of guessing from substrings
+        // in the script body (which wiped `target` on every luaOpen call and
+        // defeated the cross-call `expect` guard).
+        this.target = result.activeSpriteId
+          ? { id: result.activeSpriteId, name: result.activeSpriteName || (this.target?.id === result.activeSpriteId ? this.target.name : "Sprite") }
+          : null;
+      } else if (r.ok && opts.mutating && (body.includes("app.activeSprite =") || body.includes("Sprite("))) {
+        // Compatibility path for bridges/test doubles that do not report activeSpriteId.
+        this.target = null;
       }
       return r;
     });
@@ -400,7 +436,10 @@ export class LiveBackend implements Backend {
         const folder = name && name !== "Sprite" ? safeName(name) : `unsaved ${id}`;
         const full = join(dir, folder);
         await mkdir(full, { recursive: true });
-        const path = join(full, `${stamp()}.aseprite`);
+        // Two mutating ops within the same second must not overwrite each other.
+        const base = stamp();
+        let path = join(full, `${base}.aseprite`);
+        for (let seq = 1; existsSync(path); seq++) path = join(full, `${base}-${seq}.aseprite`);
         // Pass spriteId so the extension backs up THAT sprite specifically (not
         // whatever tab the artist switched to) and restores active tab after.
         const res = await this.run(() => this.sendOp<{ saved?: string; spriteId?: string }>("_backup", { path, spriteId: id })).catch((err) => {

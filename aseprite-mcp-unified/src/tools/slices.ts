@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { luaEscape } from "../core/security.js";
-import { bodyResult, fail, type ToolDef } from "./registry.js";
-import { luaOpen, spritePath } from "./common.js";
+import { bodyResult, fail, json, type ToolDef } from "./registry.js";
+import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 
@@ -106,8 +106,8 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
   {
     name: "get_slice_pixels",
     description:
-      "Read a slice's region of the composited frame as a compact palette + char rows (same format " +
-      "pixel_map accepts). The token-efficient way to grab a named part of the sprite.",
+      "Read a slice's region of the composited frame as rows (rows[y][x]) of 8-char 'rrggbbaa' hex strings, " +
+      "with '.' for transparent cells. Read-only and transported in bounded strips.",
     schema: {
       file: fileArg,
       name: z.string().min(1),
@@ -115,20 +115,21 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const body = `
-${luaOpen(file)}
-if ${args.frame ?? 1} < 1 or ${args.frame ?? 1} > #spr.frames then error("Frame out of range") end
+      const frame = args.frame ?? 1;
+      const setupLua = `${luaOpen(file)}
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range") end
 local r = (function()
   for _, s in ipairs(spr.slices) do
     if s.name == "${luaEscape(args.name)}" then return s.bounds end
   end
   error("Slice not found: ${luaEscape(args.name)}")
 end)()
-local img = render_layers(spr, ${args.frame ?? 1}, "")
-local rows = hex_rows(spr, img, r.x, r.y, r.x + r.width - 1, r.y + r.height - 1, true)
-ok_result({ rows = rows, x = r.x, y = r.y, width = r.width, height = r.height })
-`;
-      return bodyResult(ctx, body);
+local img = render_layers(spr, ${frame}, "")
+local RX, RY, RW, RH = r.x, r.y, r.width, r.height
+local OX, OY = 0, 0`;
+      const r = await readHexRowsChunked(ctx, setupLua, true);
+      if (!r.ok) return fail(r.error);
+      return json({ x: r.value.x, y: r.value.y, width: r.value.w, height: r.value.h, rows: r.value.rows });
     },
   },
 ];

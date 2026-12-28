@@ -171,7 +171,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
       start_scale: z.number().gt(0), end_scale: z.number().gt(0),
       easing: easingArg,
       anchor: z.enum(["center", "topleft"]).default("center"),
-      replace: z.boolean().default(true),
+      replace: z.boolean().default(true).describe("Replace existing target cels; false skips frames that already have a cel (counted in skipped)"),
       source_frame: z.number().int().min(1).optional(),
     },
     handler: async (args, ctx) => {
@@ -192,6 +192,7 @@ local base_img = Image(cw, ch, src.image.colorMode)
 base_img:drawImage(src.image, Point(-sb.x, -sb.y))
 local cx, cy = src.position.x + sb.x + cw / 2, src.position.y + sb.y + ch / 2
 local tlx, tly = src.position.x + sb.x, src.position.y + sb.y
+local written, skipped = 0, 0
 app.transaction(function()
   for fi = start_idx, end_idx do
     local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
@@ -212,11 +213,14 @@ app.transaction(function()
         py = math.floor(cy - h / 2 + 0.5)
       end
       spr:newCel(layer, spr.frames[fi], img, Point(px, py))
+      written = written + 1
+    else
+      skipped = skipped + 1
     end
   end
 end)
 save(spr)
-ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1, easing = "${easing}", anchor = "${anchor}" })
+ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1, written = written, skipped = skipped, easing = "${easing}", anchor = "${anchor}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -226,6 +230,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1
     domain: "anim_ext",
     description:
       "Offset cel positions along a sine wave across a frame range (e.g. bobbing, breathing). " +
+      "Both X and Y use sin(angle) (phase_deg shifts the phase; same phase gives diagonal sway, set phase_deg=90 for circular orbit). " +
       "Applied as a delta on top of each cel's current position.",
     schema: {
       file: fileArg,
@@ -246,7 +251,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1
       local t = end_idx > start_idx and (fi - start_idx) / (end_idx - start_idx) or 0
       local angle = 2 * math.pi * ${args.cycles ?? 1} * t + (${args.phase_deg ?? 0}) * math.pi / 180
       local dx = math.floor(${args.amplitude_x ?? 0} * math.sin(angle) + 0.5)
-      local dy = math.floor(${args.amplitude_y ?? 0} * math.cos(angle) + 0.5)
+      local dy = math.floor(${args.amplitude_y ?? 0} * math.sin(angle) + 0.5)
       cel.position = Point(cel.position.x + dx, cel.position.y + dy)`;
       const body = `
 ${luaOpen(file)}
@@ -314,7 +319,7 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
   },
   {
     name: "copy_frame",
-    description: "Copy all cels from a source frame to a target frame, or append a new frame when target is omitted.",
+    description: "Copy all cels from a source frame to a target frame (or append a new frame when target is omitted). With overwrite=false, existing target cels are kept and reported in skipped.",
     schema: {
       file: fileArg,
       source_frame: z.number().int().min(1),
@@ -328,30 +333,47 @@ ok_result({ deleted = "${luaEscape(args.name)}" })
 ${luaOpen(file)}
 local src_idx = ${args.source_frame}
 if src_idx < 1 or src_idx > #spr.frames then error("Source frame out of range") end
-${hasTarget
-    ? `local dst_frame = spr.frames[${args.target_frame}]
-if ${args.target_frame} < 1 or ${args.target_frame} > #spr.frames then error("Target frame out of range") end`
-    : `local dst_frame = spr:newFrame()`}
+${hasTarget ? `if ${args.target_frame} < 1 or ${args.target_frame} > #spr.frames then error("Target frame out of range") end` : ""}
+-- Snapshot source cels BEFORE deleting/replacing anything (and before newFrame):
+-- self-copy (source == target) and shared source layers stay lossless.
+local src_cels = {}
+for _, layer in ipairs(spr.layers) do
+  if not layer.isGroup then
+    local c = layer:cel(spr.frames[src_idx])
+    if c then src_cels[#src_cels + 1] = { layer = layer, img = c.image:clone(), pos = Point(c.position.x, c.position.y) } end
+  end
+end
+local target_idx, copied, skipped = 0, 0, 0
 app.transaction(function()
-  ${hasTarget && args.overwrite !== false
-    ? `for _, layer in ipairs(spr.layers) do
-    if not layer.isGroup then
-      local cel = layer:cel(dst_frame)
-      if cel then spr:deleteCel(cel) end
-    end
-  end`
-    : ""}
-  for _, layer in ipairs(spr.layers) do
-    if not layer.isGroup then
-      local cel = layer:cel(spr.frames[src_idx])
-      if cel then
-        spr:newCel(layer, dst_frame, cel.image:clone(), cel.position)
+  local dst_frame
+  if ${hasTarget ? "true" : "false"} then
+    dst_frame = spr.frames[${args.target_frame ?? 1}]
+    target_idx = dst_frame.frameNumber
+    if ${args.overwrite !== false ? "true" : "false"} then
+      for _, layer in ipairs(spr.layers) do
+        if not layer.isGroup then
+          local cel = layer:cel(dst_frame)
+          if cel then spr:deleteCel(cel) end
+        end
       end
+    end
+  else
+    dst_frame = spr:newFrame()
+    target_idx = dst_frame.frameNumber
+  end
+  for _, item in ipairs(src_cels) do
+    local existing = item.layer:cel(dst_frame)
+    if existing and ${args.overwrite === false ? "true" : "false"} then
+      skipped = skipped + 1
+    else
+      if existing then spr:deleteCel(existing) end
+      spr:newCel(item.layer, dst_frame, item.img:clone(), item.pos)
+      copied = copied + 1
     end
   end
 end)
 save(spr)
-ok_result({ source = src_idx, target = ${hasTarget ? args.target_frame! : "nil"} })
+ok_result({ source = src_idx, target = target_idx, copied = copied, skipped = skipped })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -372,17 +394,13 @@ ok_result({ source = src_idx, target = ${hasTarget ? args.target_frame! : "nil"}
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const layerRef = args.layer ? `find_layer(spr, "${luaEscape(args.layer)}")` : "spr.layers[1]";
+      const layerRef = args.layer ? `find_layer(spr, "${luaEscape(args.layer)}")` : "resolve_layer(spr, nil)";
       const body = `
 ${luaOpen(file)}
 local layer = ${layerRef}
-if not layer then error("Layer not found${args.layer ? ": " + luaEscape(args.layer) : ""}") end
+if not layer or layer.isGroup then error("Target layer not found or is a group${args.layer ? ": " + luaEscape(args.layer) : ""}") end
 if ${args.frame_a} > #spr.frames or ${args.frame_b} > #spr.frames then error("Frame out of range") end
 local fa, fb = spr.frames[${args.frame_a}], spr.frames[${args.frame_b}]
-normalize_cel(spr, layer, fa, true)
-normalize_cel(spr, layer, fb, true)
-local imgA = layer:cel(fa).image
-local imgB = layer:cel(fb).image
 local w, h, mode = spr.width, spr.height, spr.colorMode
 local pal, palN = nil, 0
 if mode == ColorMode.INDEXED then
@@ -391,6 +409,12 @@ if mode == ColorMode.INDEXED then
 end
 local created = {}
 app.transaction(function()
+  -- Normalize source cels INSIDE the transaction so a single undo reverts
+  -- both the source normalization and the inserted frames together.
+  normalize_cel(spr, layer, fa, true)
+  normalize_cel(spr, layer, fb, true)
+  local imgA = layer:cel(fa).image
+  local imgB = layer:cel(fb).image
   for i = 1, ${args.count} do
     local f = spr:newEmptyFrame(${args.frame_a} + i)
     local t = i / (${args.count} + 1)

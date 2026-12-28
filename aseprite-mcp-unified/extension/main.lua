@@ -30,6 +30,7 @@ local manualPaused = false -- user pressed Disconnect: do not auto-reconnect unt
 local serverNonce, clientNonce
 local backupDir      -- sent by the server in "welcome"
 local statusText = "Not connected"
+local watch          -- per-sprite flattened snapshot table; MUST be local (never leak to _G)
 
 if _VERSION == "Lua 5.3" then
   math.randomseed(os.time() ~ math.floor(os.clock() * 1000000))
@@ -104,17 +105,13 @@ end
 -- ---------------------------------------------------------------------------
 -- Sprite identity: short per-open-sprite id so the server notices tab switches.
 -- ---------------------------------------------------------------------------
-local known, nextId = {}, 1
+-- Stateless id from doc::ObjectId (`sprite.id`, sprite_class.cpp:1123).
+-- Never key a Lua table by sprite/layer userdata: push_docobj allocates a
+-- fresh userdata holding only ObjectId on every access (docobj.h:21-26), and
+-- table hash lookup ignores Sprite.__eq (which compares id()). A userdata-keyed
+-- cache misses on every call and leaks new ids for the same sprite.
 local function idOf(sprite)
-  for i = #known, 1, -1 do
-    local k = known[i]
-    local ok, same = pcall(function() return k.sprite == sprite end)
-    if ok and same then return k.id end
-  end
-  local id = "s" .. nextId
-  nextId = nextId + 1
-  known[#known + 1] = { sprite = sprite, id = id }
-  return id
+  return "s" .. tostring(sprite.id)
 end
 
 local function spriteName(sprite)
@@ -175,7 +172,10 @@ local function doChanges(a)
   local x0, y0, x1, y1, count = math.huge, math.huge, -1, -1, 0
   for y = 0, cur.height - 1 do
     for x = 0, cur.width - 1 do
-      if cur:getPixel(x, y) ~= old:getPixel(x, y) then
+      local cv, ov = cur:getPixel(x, y), old:getPixel(x, y)
+      -- Fully transparent pixels compare equal regardless of hidden RGB bytes.
+      local same = (cv == ov) or (pc.rgbaA(cv) == 0 and pc.rgbaA(ov) == 0)
+      if not same then
         count = count + 1
         if x < x0 then x0 = x end
         if x > x1 then x1 = x end
@@ -188,14 +188,14 @@ local function doChanges(a)
   if count > 0 then
     out.x, out.y, out.width, out.height = x0, y0, x1 - x0 + 1, y1 - y0 + 1
     if out.width * out.height > MAX_READ then
-      out.note = "changed region too large to list; use read_pixels with rect"
+      out.note = "changed region too large to list; use read_pixels with x, y, width, height"
     else
       local fmt, rows = string.format, {}
       for y = y0, y1 do
         local parts = {}
         for x = x0, x1 do
-          local v = cur:getPixel(x, y)
-          if v == old:getPixel(x, y) then
+          local v, ov = cur:getPixel(x, y), old:getPixel(x, y)
+          if v == ov or (pc.rgbaA(v) == 0 and pc.rgbaA(ov) == 0) then
             parts[#parts + 1] = "........"
           else
             parts[#parts + 1] = fmt("%02x%02x%02x%02x", pc.rgbaR(v), pc.rgbaG(v), pc.rgbaB(v), pc.rgbaA(v))
@@ -245,10 +245,29 @@ function OPS._eval(a)
   -- No transaction wrapper on purpose: app.transaction swallows undo records
   -- for in-place pixel edits (verified on 1.3.18); outside one, every script
   -- modification is undoable and history works as expected.
+  local prevActive = app.activeSprite
   local ok, e = pcall(chunk)
   print = oldPrint
+  if a.preserveActive then
+    -- Read-only tools may open/activate a file via luaOpen; put the artist's
+    -- original tab back before reporting the active sprite (also on error).
+    local stillOpen = false
+    if prevActive then
+      for _, s in ipairs(app.sprites) do if s == prevActive then stillOpen = true break end end
+    end
+    if stillOpen and app.activeSprite ~= prevActive then
+      pcall(function() app.activeSprite = prevActive end)
+    end
+  end
   if not ok then error(e, 0) end
-  return { lines = printed }
+  local cur = app.sprite
+  return {
+    lines = printed,
+    -- Empty string = explicitly no active sprite; omitted field only happens
+    -- on older bridges (server then falls back to substring heuristics).
+    activeSpriteId = cur and idOf(cur) or "",
+    activeSpriteName = cur and spriteName(cur) or "",
+  }
 end
 
 function OPS._backup(a)
@@ -268,6 +287,9 @@ function OPS._backup(a)
   local ok, err = pcall(function() s:saveCopyAs(a.path) end)
   if prev and app.activeSprite ~= prev then pcall(function() app.activeSprite = prev end) end
   if not ok then error(tostring(err), 0) end
+  if not app.fs.isFile(a.path) then
+    error("backup saveCopyAs did not produce a file: " .. a.path, 0)
+  end
   return { saved = a.path, name = spriteName(s), spriteId = idOf(s) }
 end
 

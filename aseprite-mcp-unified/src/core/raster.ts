@@ -44,10 +44,20 @@ export type Grid = number[][][]; // [y][x] = [r,g,b,a]
 
 export const MAX_VIEW_PIXELS = 4096 * 4096;
 
+export const PANEL_GAP = 4;
+
+// Output width of a strip rendered at `scale` (critique sheet adds 4 scaled
+// panels + one 1x panel + 6 gaps; a plain view is gw*scale).
+export function stripOutputWidth(gw: number, scale: number, critique = false): number {
+  return critique ? gw * (4 * scale + 1) + 6 * PANEL_GAP : gw * scale;
+}
+
 // Rows per render strip so one strip's OUTPUT stays under MAX_VIEW_PIXELS.
-// Callers slice the grid into chunks of this height when gh exceeds it.
-export function renderRowChunk(gw: number, scale: number): number {
-  return Math.max(1, Math.floor(MAX_VIEW_PIXELS / Math.max(1, gw * scale)));
+// Output height is rows*scale (and W is gw*scale wide), hence the scale² area.
+export function renderRowChunk(gw: number, scale: number, critique = false): number {
+  const outW = Math.max(1, stripOutputWidth(gw, scale, critique));
+  const padPx = critique ? 2 * PANEL_GAP * outW : 0;
+  return Math.max(1, Math.floor((MAX_VIEW_PIXELS - padPx) / Math.max(1, outW * scale)));
 }
 
 export interface ViewOptions { scale: number; checker?: boolean; gridLines?: boolean }
@@ -60,28 +70,30 @@ export function renderView(grid: Grid, { scale, checker = true, gridLines = fals
   const out = Buffer.alloc(W * H * 4);
   const cs = scale >= 4 ? Math.max(2, Math.floor(scale / 2)) : 4;
   for (let y = 0; y < H; y++) {
+    const rowGrid = grid[Math.floor(y / scale)];
     for (let x = 0; x < W; x++) {
-      let [r, g, b, a] = grid[Math.floor(y / scale)][Math.floor(x / scale)];
+      const cell = rowGrid[Math.floor(x / scale)];
+      let r = cell[0], g = cell[1], b = cell[2], a = cell[3];
       if (checker) {
         const bg = (Math.floor(x / cs) + Math.floor(y / cs)) % 2 === 0 ? 204 : 255;
-        const t = a / 255;
-        [r, g, b, a] = [r * t + bg * (1 - t), g * t + bg * (1 - t), b * t + bg * (1 - t), 255];
+        const t = a / 255, u = 1 - t;
+        r = r * t + bg * u; g = g * t + bg * u; b = b * t + bg * u; a = 255;
       }
       // Round, not floor: checker blending produces .5 values (alpha 128 over
       // bg 255 -> 127.5) and floor would bias every edge half a step darker.
-      [r, g, b, a] = [r, g, b, a].map(Math.round);
+      r = Math.round(r); g = Math.round(g); b = Math.round(b); a = Math.round(a);
       if (gridLines && scale >= 4) {
-        for (const onLine of [x % scale === 0, y % scale === 0]) {
-          if (onLine) [r, g, b, a] = [r, g, b].map((v) => Math.floor(v * 0.7)).concat(255);
-        }
+        // Sequential (not combined) checks preserve double-darkening at line crossings.
+        if (x % scale === 0) { r = Math.floor(r * 0.7); g = Math.floor(g * 0.7); b = Math.floor(b * 0.7); a = 255; }
+        if (y % scale === 0) { r = Math.floor(r * 0.7); g = Math.floor(g * 0.7); b = Math.floor(b * 0.7); a = 255; }
       }
-      out.set([r, g, b, a], (y * W + x) * 4);
+      const o = (y * W + x) * 4;
+      out[o] = r; out[o + 1] = g; out[o + 2] = b; out[o + 3] = a;
     }
   }
   return { png: encodePng(W, H, out), width: W, height: H };
 }
 
-const PANEL_GAP = 4;
 const DEUTAN = [
   [0.625, 0.375, 0],
   [0.7, 0.3, 0],
@@ -95,22 +107,35 @@ export function critiqueSheet(grid: Grid, panels: CritiquePanel[], scale: number
   const sizes = panels.map((p) => (p === "1x" ? 1 : scale));
   const W = sizes.reduce((sum, s) => sum + w * s, 0) + PANEL_GAP * (panels.length + 1);
   const H = Math.max(...sizes) * h + PANEL_GAP * 2;
+  if (W * H > MAX_VIEW_PIXELS) throw new Error(`Critique sheet would be ${W}x${H}px; use a smaller scale or rect.`);
   const out = Buffer.alloc(W * H * 4, 0);
-  for (let i = 0; i < W * H; i++) out.set([96, 96, 104, 255], i * 4);
+  for (let o = 0; o < out.length; o += 4) { out[o] = 96; out[o + 1] = 96; out[o + 2] = 104; out[o + 3] = 255; }
   let ox = PANEL_GAP;
   panels.forEach((p, idx) => {
     const s = sizes[idx];
     const cell = Math.max(2, Math.floor(s / 2)) * (s === 1 ? 2 : 1);
+    const kind = p;
     for (let py = 0; py < h * s; py++) {
       for (let px = 0; px < w * s; px++) {
-        let [r, g, b, a] = grid[Math.floor(py / s)][Math.floor(px / s)];
-        let bg = (Math.floor(px / cell) + Math.floor(py / cell)) % 2 ? [204, 204, 204] : [255, 255, 255];
-        if (p === "gray") r = g = b = 0.299 * r + 0.587 * g + 0.114 * b;
-        else if (p === "deutan") [r, g, b] = DEUTAN.map(([x, y, z]) => x * r + y * g + z * b);
-        else if (p === "silhouette") { bg = [255, 255, 255]; r = g = b = 0; }
-        const t = a / 255;
+        const c = grid[Math.floor(py / s)][Math.floor(px / s)];
+        let r = c[0], g = c[1], b = c[2];
+        const a = c[3];
+        let bg = (Math.floor(px / cell) + Math.floor(py / cell)) % 2 ? 204 : 255;
+        if (kind === "gray") {
+          const gr = 0.299 * r + 0.587 * g + 0.114 * b;
+          r = gr; g = gr; b = gr;
+        } else if (kind === "deutan") {
+          const d0 = DEUTAN[0], d1 = DEUTAN[1], d2 = DEUTAN[2];
+          const nr = d0[0] * r + d0[1] * g + d0[2] * b;
+          const ng = d1[0] * r + d1[1] * g + d1[2] * b;
+          const nb = d2[0] * r + d2[1] * g + d2[2] * b;
+          r = nr; g = ng; b = nb;
+        } else if (kind === "silhouette") { bg = 255; r = 0; g = 0; b = 0; }
+        const t = a / 255, u = 1 - t;
         const o = ((PANEL_GAP + py) * W + ox + px) * 4;
-        out.set([r * t + bg[0] * (1 - t), g * t + bg[1] * (1 - t), b * t + bg[2] * (1 - t)].map(Math.round), o);
+        out[o] = Math.round(r * t + bg * u);
+        out[o + 1] = Math.round(g * t + bg * u);
+        out[o + 2] = Math.round(b * t + bg * u);
       }
     }
     ox += w * s + PANEL_GAP;

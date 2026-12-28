@@ -1,16 +1,11 @@
 // Tool-domain gating: keeping rarely-used domains hidden by default keeps the
-// tool schemas light (core only); hidden domains still execute on first direct
-// call and reveal themselves on demand. Protocol basis (researched 2026-12-22):
-//  - 2025-06-18/2025-11-25 spec: listChanged + notifications/tools/list_changed
-//    is the sanctioned mechanism; this server already uses it for backend
-//    capability switches. A list that "MAY change over time" is compliant.
-//  - 2026-07-28 spec tightens this (lists MUST NOT vary per-connection, no
-//    side-effect changes), so ASEPRITE_MCP_TOOLS_LOCK=1 opts into the strict
-//    behaviour: disabled domains are hard errors until the process restarts.
-//  - Client reality: Cursor ignores list_changed entirely, several clients
-//    snapshot the list per session. Therefore the on-demand path does not rely
-//    on the client refreshing: the call that triggers the domain executes
-//    normally regardless, and list_changed is best-effort.
+// tool schemas light (core tools have no `domain` field and are always listed);
+// hidden optional domains still execute on first direct call and reveal
+// themselves on demand via notifications/tools/list_changed (listChanged
+// capability). Because some clients ignore list_changed or snapshot the tool
+// list per session, the triggering call executes normally regardless of whether
+// the client refreshes its list. ASEPRITE_MCP_TOOLS_LOCK=1 opts into strict
+// static lists: disabled domains are hard errors until the process restarts.
 
 export const OPTIONAL_DOMAINS = [
   "quality",          // lint / bounds / frame diff / histogram
@@ -28,13 +23,10 @@ export const OPTIONAL_DOMAINS = [
 
 export type OptionalDomain = (typeof OPTIONAL_DOMAINS)[number];
 
-// Always-on: the core draw/animate/inspect/export loop.
-const CORE_DOMAINS = new Set(["canvas", "drawing", "layers", "palette", "anim", "export", "view", "script"]);
-
-// ASEPRITE_MCP_TOOLS: unset/"core" = core only; "all" = everything; otherwise a
-// comma list of optional domains to enable from the start.
+// ASEPRITE_MCP_TOOLS: unset/"core" = core only (domain-free tools); "all" =
+// everything; otherwise a comma list of optional domains to enable at start.
 export function initialDomains(): Set<string> {
-  const enabled = new Set(CORE_DOMAINS);
+  const enabled = new Set<string>();
   const spec = process.env.ASEPRITE_MCP_TOOLS?.trim();
   if (!spec || spec === "core") return enabled;
   if (spec === "all") {
@@ -50,7 +42,7 @@ export function initialDomains(): Set<string> {
   return enabled;
 }
 
-// Lock mode: 2026-07-28-style strict lists — a disabled domain stays an error
+// Lock mode: strict static tool lists — a disabled domain stays an error
 // for the life of the process instead of auto-enabling on first call.
 export const DOMAIN_LOCK = process.env.ASEPRITE_MCP_TOOLS_LOCK === "1";
 

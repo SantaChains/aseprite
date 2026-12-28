@@ -220,9 +220,12 @@ end
 local function pixel_rgba(spr, v)
   local mode = spr.colorMode
   if mode == ColorMode.INDEXED then
-    if v == spr.transparentColor then return nil end
-    local c = get_palette(spr):getColor(v)
-    return c.red, c.green, c.blue, 255
+    local pal = get_palette(spr)
+    -- Palette:getColor raises luaL_error on v >= #pal (palette_class.cpp:178);
+    -- shrunk palettes can leave pixel indices beyond the new size.
+    if v == spr.transparentColor or v < 0 or v >= #pal then return nil end
+    local c = pal:getColor(v)
+    return c.red, c.green, c.blue, c.alpha
   elseif mode == ColorMode.GRAY then
     local a = pc.grayaA(v)
     if a == 0 then return nil end
@@ -252,11 +255,15 @@ local function hex_rows(spr, img, x0, y0, x1, y1, dotted)
       local inb = px >= 0 and py >= 0 and px < img.width and py < img.height
       local v = inb and img:getPixel(px, py) or 0
       if pal then
-        if not inb or v == tcol then
+        if not inb or v == tcol or v < 0 or v >= #pal then
           cells[#cells + 1] = dotted and "." or "00000000"
         else
           local c = pal:getColor(v)
-          cells[#cells + 1] = string.format("%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+          if c.alpha == 0 then
+            cells[#cells + 1] = dotted and "." or "00000000"
+          else
+            cells[#cells + 1] = string.format("%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
+          end
         end
       elseif img.colorMode == ColorMode.GRAY then
         local a = pc.grayaA(v)
@@ -289,39 +296,58 @@ _G.parse_color, _G.palette_index, _G.pixel_value, _G.pixel_rgba, _G.hex_rows =
 // beyond the toggled-visibility window.
 export const RENDER_HELPERS = `
 local function render_layers(spr, frame_idx, layerName)
-  local flat, parents = {}, {}
-  local function walk(layers, parent)
+  -- Index parent links by numeric position, NEVER by Layer userdata key:
+  -- Aseprite's push_docobj creates fresh userdata wrappers per access and Lua
+  -- table lookup ignores Layer.__eq, so parents[find_layer(...)] would be nil.
+  local flat = {}
+  local function walk(layers, parentIdx)
     for _, l in ipairs(layers) do
-      parents[l] = parent
-      flat[#flat + 1] = l
-      if l.isGroup then walk(l.layers, l) end
+      flat[#flat + 1] = { l = l, parent = parentIdx }
+      if l.isGroup then walk(l.layers, #flat) end
     end
   end
   walk(spr.layers, nil)
-  local target = nil
+  local targetIdx = nil
   if layerName and layerName ~= "" then
-    target = find_layer(spr, layerName)
+    local target = find_layer(spr, layerName)
     if not target then error("Layer not found: " .. layerName) end
+    for i, entry in ipairs(flat) do
+      if entry.l == target then targetIdx = i break end
+    end
+    if not targetIdx then error("Layer not found in tree: " .. layerName) end
   end
   local saved = {}
-  if target then
-    local function is_related(l)
-      if l == target then return true end
-      local p = parents[l]
+  if targetIdx then
+    -- Keep BOTH descendants (their pixels belong to the target subtree) AND
+    -- ancestors: hiding a parent group in Aseprite suppresses all its children,
+    -- so hiding the target's parent produced a blank render.
+    local function is_related(i)
+      if i == targetIdx then return true end
+      local p = flat[i].parent
       while p do
-        if p == target then return true end
-        p = parents[p]
+        if p == targetIdx then return true end
+        p = flat[p].parent
+      end
+      local tp = flat[targetIdx].parent
+      while tp do
+        if tp == i then return true end
+        tp = flat[tp].parent
       end
       return false
     end
-    for _, l in ipairs(flat) do
+    for i, entry in ipairs(flat) do
+      local l = entry.l
       saved[#saved + 1] = { l = l, v = l.isVisible }
-      l.isVisible = is_related(l)
+      local want = is_related(i)
+      if l.isVisible ~= want then l.isVisible = want end
     end
   end
   local img = Image(spr.width, spr.height, ColorMode.RGB)
-  img:drawSprite(spr, frame_idx)
-  for _, s in ipairs(saved) do s.l.isVisible = s.v end
+  local ok, err = pcall(function() img:drawSprite(spr, frame_idx) end)
+  for _, s in ipairs(saved) do
+    if s.l.isVisible ~= s.v then s.l.isVisible = s.v end
+  end
+  if not ok then error(err, 0) end
   return img
 end
 _G.render_layers = render_layers

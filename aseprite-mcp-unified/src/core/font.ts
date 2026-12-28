@@ -151,10 +151,12 @@ export class BitmapFont {
       });
       const sheetIdx = this.sheets.length - 1;
       (sheet.chars as string[] | undefined)?.forEach((line, row) => {
-        for (let col = 0; col < line.length; col++) {
-          const cp = line.charCodeAt(col);
+        // Array.from iterates by Unicode code point (layout() uses codePointAt
+        // on code points too; charCodeAt broke on surrogate pairs and shifted cols).
+        Array.from(line).forEach((ch, col) => {
+          const cp = ch.codePointAt(0)!;
           if (cp && !this.index.has(cp)) this.index.set(cp, [sheetIdx, row, col]);
-        }
+        });
       });
     }
     for (const [key, entry] of Object.entries(spec.overrides ?? {})) {
@@ -213,7 +215,7 @@ export class BitmapFont {
         }
       }
     }
-    const advance = s.advance === "box" ? (boxW || this.spaceWidth) : (inkWidth || this.spaceWidth) + this.letterGap;
+    const advance = (s.advance === "box" ? (boxW || this.spaceWidth) : (inkWidth || this.spaceWidth)) + this.letterGap;
     return { ink, advance, ascent: s.ascent, height: boxH };
   }
 
@@ -254,7 +256,8 @@ function glyphFromRows(rows: string[], ascent: number | undefined, letterGap: nu
   return { ink, advance: (width || spaceWidth) + letterGap, ascent: ascent ?? rows.length, height: rows.length };
 }
 
-// Faux bold: grow right and down, keeping counters open.
+// Faux bold: grow ink right and down on each pass. Large bold values on tight
+// 1-2px counters can close them, which is why schema/shape bound bold <= 8.
 function dilate(ink: Set<string>, passes: number): Set<string> {
   let cur = ink;
   for (let i = 0; i < passes; i++) {
@@ -296,6 +299,9 @@ export function resolveFont(spec: string): BitmapFont {
   );
 }
 
+const MAX_GLYPH_INK = 80_000; // pre-outline ink cells cap (keeps Lua blit script well under WS limits)
+const MAX_STAMP_PIXELS = 100_000;
+
 export function shape(
   text: string,
   font: BitmapFont,
@@ -303,9 +309,19 @@ export function shape(
   letterSpacing = 0,
   bold = 0,
 ): { ink: Set<string>; metrics: TextMetrics } {
-  if (bold < 0) throw new FontError("bold must be >= 0");
-  if (size < 1) throw new FontError("size is an integer scale factor for bitmap fonts; must be >= 1");
+  if (!Number.isInteger(bold) || bold < 0 || bold > 8) throw new FontError("bold must be an integer between 0 and 8");
+  if (!Number.isInteger(size) || size < 1 || size > 32) throw new FontError("size is an integer scale factor for bitmap fonts between 1 and 32");
+  if (!Number.isFinite(letterSpacing) || letterSpacing < -32 || letterSpacing > 64) throw new FontError("letter_spacing must be between -32 and 64");
+  const codePoints = Array.from(text);
+  if (!codePoints.length || codePoints.length > 200) throw new FontError("text must contain between 1 and 200 characters");
+  // Pre-layout area estimate stops OOM before allocating Set entries.
+  if (codePoints.length * 40 * size * size > MAX_GLYPH_INK * 2) {
+    throw new FontError(`Text raster would be too large (length=${codePoints.length}, size=${size}); reduce text length or size.`);
+  }
   const { ink: laid, advance } = font.layout(text, size, letterSpacing);
+  if (laid.size > MAX_GLYPH_INK) {
+    throw new FontError(`Text ink exceeds the ${MAX_GLYPH_INK}-pixel safety limit; reduce size or letter count.`);
+  }
   const ink = bold ? dilate(laid, bold) : laid;
   if (!ink.size) {
     return { ink, metrics: { advance_width: advance, width: 0, height: 0, left: 0, top: 0, bottom: 0 } };
@@ -366,6 +382,9 @@ export interface StampOptions {
 // reference implementation where the anchor resolves against the glyph box
 // alone so outlines/shadows never shift the letters.
 export function composeStamp({ ink, fill, outline, shadow }: StampOptions): { pixels: [number, number, string][]; minX: number; minY: number } {
+  if (outline && (!Number.isInteger(outline.width) || outline.width < 1 || outline.width > 16)) {
+    throw new FontError("outline width must be an integer between 1 and 16");
+  }
   let outlineInk = new Set<string>();
   if (outline) {
     outlineInk = new Set(ink);
@@ -394,6 +413,10 @@ export function composeStamp({ ink, fill, outline, shadow }: StampOptions): { pi
     if (outline) for (const key of outlineInk) shadowInk.delete(key);
   }
 
+  const totalCount = ink.size + outlineInk.size + shadowInk.size;
+  if (totalCount > MAX_STAMP_PIXELS) {
+    throw new FontError(`Text stamp would exceed ${MAX_STAMP_PIXELS} pixels; reduce size, bold or outline_width.`);
+  }
   const all = [...ink, ...outlineInk, ...shadowInk];
   if (!all.length) return { pixels: [], minX: 0, minY: 0 };
   let minX = Infinity, minY = Infinity;

@@ -21,6 +21,8 @@ export const CAP = {
 export interface ExecOpts {
   mutating?: boolean;
   lua?: boolean;
+  /** Restore the pre-run active sprite after a non-mutating live script. Defaults to !mutating. */
+  preserveActive?: boolean;
 }
 
 export interface LiveOnly {

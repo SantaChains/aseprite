@@ -89,7 +89,10 @@ export function composePixelMap(input: PixelMapInput): Pixel[] {
 
 // Readback: a grid of #rrggbbaa rows -> compact palette + char rows (inverse of draw).
 // Reuses frequent colors as single-char keys; '.' for fully transparent.
-export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: string[] } {
+// `omittedColors` reports distinct opaque colors beyond the 62 single-char keys:
+// callers MUST surface a lossy warning when it is > 0 ('.' means keep-in-place
+// in pixel_map, so replaying a lossy map with offsets silently drops those colors).
+export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: string[]; omittedColors: number } {
   const freq = new Map<string, number>();
   for (const row of grid) for (const h of row) if (!h.endsWith("00")) freq.set(h, (freq.get(h) ?? 0) + 1);
   const keys = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -105,5 +108,5 @@ export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: stri
   const rows = grid.map((row) =>
     row.map((h) => (h.endsWith("00") ? "." : colorToKey.get(h) ?? ".")).join("")
   );
-  return { palette, rows };
+  return { palette, rows, omittedColors: Math.max(0, freq.size - colorToKey.size) };
 }

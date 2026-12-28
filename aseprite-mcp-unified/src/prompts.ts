@@ -72,7 +72,7 @@ export const PROMPTS: PromptDef[] = [
       txt(
         a.engine?.toLowerCase() === "ldtk"
           ? `Export ${a.file} for LDtk: call export_ldtk${a.output ? ` with output ${a.output}` : ""}. It writes a .ldtk project plus an index-aligned tileset PNG. Then report: level size, tile grid size, tileset layout, and the number of placed tiles. If the sprite has no tilemap layer, say so and suggest create_tilemap_layer first.`
-          : `Export ${a.file} for Godot: call export_godot${a.output ? ` with output ${a.output}` : ""}. It writes a Godot 4 SpriteFrames .tres plus a packed spritesheet PNG (drop both into the project). Then report: the animations (names, frame counts, fps) and remind that the .tres references the PNG by relative path, so keep them together. If tags are missing, suggest set_tag first.`,
+          : `Export ${a.file} for Godot: call export_godot${a.output ? ` with output ${a.output}` : ""}. It writes a Godot 4 SpriteFrames .tres plus a horizontal spritesheet PNG (drop both into the Godot project root directory, or adjust res:// path if placed in a subdirectory). Then report: the animations (names, frame counts, fps) and remind that the .tres references the PNG as res://<basename> (resolved relative to the Godot project root). If tags are missing, suggest set_tag first.`,
       ),
     ],
   },

@@ -34,20 +34,37 @@ const MAX_SESSIONS = 16;
 const SESSION_IDLE_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
+export function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1") return true;
+  const v4 = h.startsWith("::ffff:") ? h.slice(7) : h;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
+// Collect Buffer chunks (not string concatenation per chunk, which corrupts
+// multi-byte UTF-8 characters split across TCP packets). On overflow stop
+// buffering further data (memory stays bounded) and reject at end-of-stream
+// WITHOUT destroying the socket so the caller can still deliver HTTP 413.
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
-    let data = "";
+    const chunks: Buffer[] = [];
     let size = 0;
-    req.on("data", (c) => {
-      size += c.length;
+    let tooBig = false;
+    req.on("data", (c: Buffer | string) => {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.length;
       if (size > MAX_BODY_BYTES) {
-        reject(new Error("body too large"));
-        req.destroy();
+        tooBig = true;
+        chunks.length = 0;
         return;
       }
-      data += c;
+      if (!tooBig) chunks.push(buf);
     });
-    req.on("end", () => resolve(data));
+    req.on("end", () => {
+      if (tooBig) reject(new Error("body too large"));
+      else resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("aborted", () => reject(new Error("request aborted")));
     req.on("error", reject);
   });
 }
@@ -63,7 +80,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
   const host = opts.host ?? "127.0.0.1";
   // Token is mandatory whenever the bind is not loopback: a LAN-visible MCP
   // endpoint without auth would let anyone drive the editor.
-  const requireToken = !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(host);
+  const requireToken = !isLoopbackHost(host);
   if (requireToken && !opts.authToken) {
     throw new Error(`Non-loopback host "${host}" requires an auth token`);
   }
@@ -95,7 +112,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         if (origin) {
           let host = "";
           try { host = new URL(origin).hostname; } catch { /* malformed origin */ }
-          if (!/^(localhost|127\.0\.0\.1|\[::1\]|\[::ffff:127\.0\.0\.1\])$/i.test(host)) {
+          if (!isLoopbackHost(host)) {
             return rpcError(res, 403, -32000, "Cross-origin requests are not allowed");
           }
         }
@@ -160,7 +177,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         await session.transport.handleRequest(req, res);
         return;
       }
-      rpcError(res, 405, -32603, "Method not allowed");
+      rpcError(res, 405, -32600, "Method not allowed");
     } catch (err) {
       log(`request error: ${(err as Error).message}`);
       if (!res.headersSent) rpcError(res, 500, -32603, "Internal error");
@@ -191,7 +208,13 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
     close: async () => {
       clearInterval(sweeper);
       for (const id of [...sessions.keys()]) await closeSession(id);
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 2000);
+        timer.unref?.();
+        httpServer.close(() => { clearTimeout(timer); resolve(); });
+        // Drop keep-alive sockets that would otherwise prevent server.close().
+        httpServer.closeAllConnections();
+      });
     },
   };
 }

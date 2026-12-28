@@ -1,7 +1,9 @@
 import { z } from "zod";
-import { critiqueSheet, parseHexGrid, renderRowChunk, renderView } from "../core/raster.js";
-import { fail, image, runBody, type Content, type ToolDef } from "./registry.js";
-import { luaOpen, spritePath } from "./common.js";
+import { critiqueSheet, parseHexGrid, renderRowChunk, renderView, stripOutputWidth } from "../core/raster.js";
+import { fail, image, type Content, type ToolDef } from "./registry.js";
+import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
+
+const MAX_STRIPS = 16;
 
 // Visual feedback: render the composite of a frame and return it as MCP image
 // content so the model can see its work. critique=true gives a review sheet.
@@ -9,12 +11,14 @@ export const viewTools: ToolDef[] = [
   {
     name: "view_sprite",
     description:
-      "Return an image of the sprite so you can see your work. Upscaled with a checkerboard and optional pixel grid. " +
+      "Return an image of the sprite so you can see your work (reads the live in-memory sprite when already open in Aseprite). " +
+      "Upscaled with a checkerboard and optional pixel grid. Explicit scale is honored (sliced into row strips when tall); " +
+      "omitted scale auto-picks a sharp scale capped to ~1568px width. " +
       "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x) for judging value and readability.",
     schema: {
       file: z.string().describe("Sprite .aseprite file path"),
-      frame: z.number().int().min(1).default(1),
-      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; auto-capped to keep the sheet at 1568px)"),
+      frame: z.number().int().min(1).default(1).describe("1-based frame number (range-checked against the sprite)"),
+      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; explicit scale is never silently reduced)"),
       grid: z.boolean().default(false).describe("Draw pixel grid lines"),
       critique: z.boolean().default(false),
       x: z.number().int().optional(), y: z.number().int().optional(),
@@ -22,42 +26,61 @@ export const viewTools: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      const frame = args.frame ?? 1;
       const x = args.x ?? 0, y = args.y ?? 0;
-      const w = args.width ?? "spr.width", h = args.height ?? "spr.height";
-      const body = `
-${luaOpen(file)}
+      const w = args.width !== undefined ? String(args.width) : `(spr.width - ${x})`;
+      const h = args.height !== undefined ? String(args.height) : `(spr.height - ${y})`;
+      const setupLua = `${luaOpen(file)}
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame} (sprite has " .. #spr.frames .. " frames)") end
 -- Image(spr) always renders frame 1; drawSprite on an RGB canvas honours the
 -- requested frame and keeps getPixel output as true RGBA for every color mode.
 local img = Image(spr.width, spr.height, ColorMode.RGB)
-img:drawSprite(spr, ${args.frame ?? 1})
-local rows = hex_rows(spr, img, ${x}, ${y}, ${x} + (${w}) - 1, ${y} + (${h}) - 1, false)
-local hexrows = {}
-for _, c in ipairs(rows) do hexrows[#hexrows + 1] = table.concat(c) end
-ok_result({ rows = hexrows, width = ${w}, height = ${h} })
-`;
-      const r = await runBody(ctx, body);
-      if (!r.ok) return fail(r.error ?? "view failed");
-      const grid = parseHexGrid((r.data?.rows as string[]) ?? []);
+img:drawSprite(spr, ${frame})
+local RX, RY, RW, RH = ${x}, ${y}, ${w}, ${h}
+local OX, OY = 0, 0`;
+      const r = await readHexRowsChunked(ctx, setupLua, false);
+      if (!r.ok) return fail(r.error);
+      const hexLines = r.value.rows.map((row) => row.join(""));
+      if (!hexLines.length || !hexLines[0]) return fail("Requested view rectangle produced 0 rows; adjust x/y/width/height.");
+      const grid = parseHexGrid(hexLines);
       const gw = grid[0]?.length ?? 0, gh = grid.length;
-      // Auto scale: aim for ~384px frames, at least 6x, capped so the sheet stays sharp.
-      let scale = args.scale ?? Math.max(6, Math.min(32, Math.floor(384 / Math.max(gw, gh, 1))));
-      if (gw * scale > 1568 || gh * scale > 1568) scale = Math.max(1, Math.floor(1568 / Math.max(gw, gh, 1)));
+      const critique = args.critique ?? false;
+      if (!gw) return fail("Requested view rectangle produced 0 columns; adjust x/y/width.");
+
+      let scale: number;
+      if (args.scale !== undefined) {
+        // Explicit scale is part of the user's contract: never silently shrink it.
+        scale = args.scale;
+      } else {
+        // Auto scale: aim for ~384px frames, at least 6x, capped so the sheet stays within 1568px wide.
+        scale = Math.max(6, Math.min(32, Math.floor(384 / Math.max(gw, gh, 1))));
+        while (scale > 1 && stripOutputWidth(gw, scale, critique) > 1568) scale--;
+      }
+
       try {
         const renderStrip = (strip: typeof grid) =>
-          args.critique
+          critique
             ? critiqueSheet(strip, ["color", "gray", "silhouette", "deutan", "1x"], scale).png
             : renderView(strip, { scale, checker: true, gridLines: args.grid ?? false }).png;
 
-        // Strip canvases taller/wider than the renderer's output budget instead
-        // of failing: UI tables are exactly the oversized case, so chunk rows
-        // client-side and return one image per strip.
-        const rowsPerStrip = renderRowChunk(gw, scale);
+        const rowsPerStrip = renderRowChunk(gw, scale, critique);
         if (gh <= rowsPerStrip) {
-          return image(renderStrip(grid), `Frame ${args.frame ?? 1}, ${gw}x${gh} at ${scale}x`);
+          return image(renderStrip(grid), `Frame ${frame}, ${gw}x${gh} at ${scale}x`);
         }
+        const stripCount = Math.ceil(gh / rowsPerStrip);
+        if (stripCount > MAX_STRIPS) {
+          if (args.scale !== undefined) {
+            return fail(`Explicit scale ${scale}x on ${gw}x${gh} would split into ${stripCount} images (max ${MAX_STRIPS}). Reduce scale or pass a smaller height/width crop.`);
+          }
+          // Auto mode: pick a smaller scale that fits MAX_STRIPS instead of dumping dozens of images.
+          let s2 = scale;
+          while (s2 > 1 && Math.ceil(gh / renderRowChunk(gw, s2, critique)) > MAX_STRIPS) s2--;
+          scale = s2;
+        }
+        const finalRowsPerStrip = renderRowChunk(gw, scale, critique);
         const content: Content[] = [];
-        for (let y0 = 0; y0 < gh; y0 += rowsPerStrip) {
-          const strip = grid.slice(y0, y0 + rowsPerStrip);
+        for (let y0 = 0; y0 < gh && content.length < MAX_STRIPS * 2; y0 += finalRowsPerStrip) {
+          const strip = grid.slice(y0, y0 + finalRowsPerStrip);
           content.push({
             type: "image",
             data: renderStrip(strip).toString("base64"),
@@ -65,12 +88,12 @@ ok_result({ rows = hexrows, width = ${w}, height = ${h} })
           });
           content.push({
             type: "text",
-            text: `rows ${y0}-${Math.min(y0 + rowsPerStrip - 1, gh - 1)} of ${gh} at ${scale}x`,
+            text: `rows ${y0}-${Math.min(y0 + finalRowsPerStrip - 1, gh - 1)} of ${gh} at ${scale}x`,
           });
         }
         return { content };
       } catch (err) {
-        return fail((err as Error).message);
+        return fail(`${(err as Error).message} (requested scale=${scale}, ${gw}x${gh}; pass a smaller scale or a tighter rect)`);
       }
     },
   },

@@ -1,21 +1,17 @@
 #!/usr/bin/env node
-import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { BatchBackend } from "./backend/batch.js";
 import { LiveBackend } from "./backend/live.js";
 import { BackendRouter } from "./backend/router.js";
 import { detectAsepritePath, logDebug } from "./core/security.js";
-import { startHttpServer } from "./http.js";
+import { getOrCreateToken, tokenFilePath } from "./core/token.js";
+import { startHttpServer, isLoopbackHost } from "./http.js";
 import { buildServer, notifyToolsChanged, VERSION } from "./server.js";
 import { runCliCommand, updateInstalledBridgeToken } from "./cli-setup.js";
 import { defaultRegistryDir } from "./core/registry.js";
-
-const TOKEN_FILE = process.env.ASEPRITE_MCP_TOKEN_FILE?.trim() || join(homedir(), ".aseprite-mcp-unified", "token");
 const HELP = `aseprite-mcp-unified ${VERSION}
 
   aseprite-mcp-unified               start the MCP server (stdio)
@@ -31,7 +27,7 @@ Environment:
   ASEPRITE_MCP_HTTP_PORT     HTTP transport port with --http (default 6290)
   ASEPRITE_MCP_PORT          live WebSocket port (default 9123)
   ASEPRITE_MCP_TOKEN         live pairing token (else token file)
-  ASEPRITE_MCP_TOKEN_FILE    token file location (default ${TOKEN_FILE})
+  ASEPRITE_MCP_TOKEN_FILE    token file location (default ${defaultTokenFileDescription()})
   ASEPRITE_MCP_AUTOSAVE      backup copies folder, or "off" (default under os tmp)
   ASEPRITE_MCP_AUTOSAVE_KEEP backup copies kept per sprite (default 5)
   ASEPRITE_MCP_AUTOSAVE_DAYS delete backup copies older than this (default 14)
@@ -44,18 +40,13 @@ Environment:
                              advanced_export palette_ext anim_ext live_ext
   ASEPRITE_MCP_TOOLS_LOCK=1  never auto-enable hidden domains on call (strict lists)`;
 
+function defaultTokenFileDescription(): string {
+  const custom = process.env.ASEPRITE_MCP_TOKEN_FILE?.trim();
+  return custom || join(homedir(), ".aseprite-mcp-unified", "token");
+}
+
 async function token(renew: boolean): Promise<string> {
-  const env = process.env.ASEPRITE_MCP_TOKEN?.trim();
-  if (env && !renew) return env;
-  try {
-    const existing = (await readFile(TOKEN_FILE, "utf-8")).trim();
-    if (existing && !renew) return existing;
-  } catch { /* first run */ }
-  const token = randomBytes(24).toString("hex");
-  await mkdir(join(TOKEN_FILE, ".."), { recursive: true });
-  await writeFile(TOKEN_FILE, token + "\n", { mode: 0o600 });
-  await chmod(TOKEN_FILE, 0o600).catch(() => {});
-  return token;
+  return getOrCreateToken(renew);
 }
 
 // Numeric env: NaN from garbage input would silently poison timeouts/ports.
@@ -77,7 +68,7 @@ async function main(): Promise<void> {
     }
     console.log(t);
     if (renew) {
-      console.error(`New token written to ${TOKEN_FILE}.`);
+      console.error(`New token written to ${tokenFilePath()}.`);
       if (synced.length) {
         console.error(`Also updated bridge prefs: ${synced.join(", ")}`);
         console.error(`If Aseprite is currently running, RESTART it so in-memory prefs do not overwrite __pref.lua on exit (or paste the new token in File > MCP Unified Bridge...).`);
@@ -85,7 +76,7 @@ async function main(): Promise<void> {
         console.error(`No installed bridge __pref.lua found to update. Paste it into Aseprite (File > MCP Unified Bridge...).`);
       }
     } else {
-      console.error(`Token file: ${TOKEN_FILE}`);
+      console.error(`Token file: ${tokenFilePath()}`);
     }
     return;
   }
@@ -117,7 +108,7 @@ async function main(): Promise<void> {
   if (process.argv.includes("--http")) {
     const httpPort = envInt("ASEPRITE_MCP_HTTP_PORT", 6290);
     const httpHost = process.env.ASEPRITE_MCP_HTTP_HOST ?? "127.0.0.1";
-    const nonLoopback = !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(httpHost);
+    const nonLoopback = !isLoopbackHost(httpHost);
     // Non-loopback binds are LAN-visible and must be token-protected.
     const authToken = await token(false);
     if (nonLoopback && !authToken) {
@@ -132,9 +123,12 @@ async function main(): Promise<void> {
       onLog: (m) => logDebug(m),
     });
     console.error(`[aseprite-mcp-unified ${VERSION}] pid=${process.pid} http=http://${httpHost}:${httpServer.port}/mcp worker=${worker} aseprite=${aseprite}`);
-    const shutdown = async () => {
-      await httpServer.close();
-      process.exit(0);
+    let stopping = false;
+    const shutdown = () => {
+      if (stopping) return;
+      stopping = true;
+      const forceTimer = setTimeout(() => process.exit(0), 3000);
+      void httpServer.close().finally(() => { clearTimeout(forceTimer); process.exit(0); });
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);

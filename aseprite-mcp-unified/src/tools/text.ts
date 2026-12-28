@@ -43,12 +43,12 @@ export const textTools: ToolDef[] = [
     name: "measure_text",
     description: "Measure text with a bitmap font without drawing it — width/height/advance plus ink extents.",
     schema: {
-      text: z.string().min(1),
+      text: z.string().min(1).max(200),
       font: z.string().optional().default("builtin5x7")
         .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
-      size: z.number().int().min(1).default(1).describe("Integer scale factor for bitmap fonts"),
-      letter_spacing: z.number().int().default(0),
-      bold: z.number().int().min(0).default(0),
+      size: z.number().int().min(1).max(32).default(1).describe("Integer scale factor for bitmap fonts (1..32)"),
+      letter_spacing: z.number().int().min(-32).max(64).default(0),
+      bold: z.number().int().min(0).max(8).default(0),
     },
     handler: async (args) => {
       try {
@@ -67,21 +67,21 @@ export const textTools: ToolDef[] = [
       "Supports 12 anchors, faux bold, 1px outline and drop shadow.",
     schema: {
       file: fileArg,
-      text: z.string().min(1),
+      text: z.string().min(1).max(200),
       x: z.number().int(), y: z.number().int(),
       font: z.string().optional().default("builtin5x7")
         .describe("Font name from list_text_fonts, or a path to a bitmap font directory (default: built-in 5x7)"),
-      size: z.number().int().min(1).default(1),
+      size: z.number().int().min(1).max(32).default(1),
       color: z.string().default("#ffffff"),
       anchor: z.enum(TEXT_ANCHORS).default("topleft"),
-      letter_spacing: z.number().int().default(0),
-      bold: z.number().int().min(0).default(0),
+      letter_spacing: z.number().int().min(-32).max(64).default(0),
+      bold: z.number().int().min(0).max(8).default(0),
       outline_color: z.string().optional(),
-      outline_width: z.number().int().min(1).default(1),
+      outline_width: z.number().int().min(1).max(16).default(1),
       outline_diagonal: z.boolean().default(true),
       shadow_color: z.string().optional(),
-      shadow_dx: z.number().int().default(1),
-      shadow_dy: z.number().int().default(1),
+      shadow_dx: z.number().int().min(-32).max(32).default(1),
+      shadow_dy: z.number().int().min(-32).max(32).default(1),
       max_width: z.number().int().min(1).optional()
         .describe("Container width: warn when the rendered text is wider instead of clipping silently"),
       layer: layerArg,
@@ -148,7 +148,7 @@ app.transaction(function()
   commit_img()
 end)
 save(spr)
-ok_result({ drawn = #pts, out_of_bounds = oob, blit = { bx, by }, font = "${luaEscape(font.name)}"${overflow ? `, warning = "${luaEscape(overflow)}"` : ""} })
+ok_result({ drawn = #pts - oob, out_of_bounds = oob, blit = { bx, by }, font = "${luaEscape(font.name)}"${overflow ? `, warning = "${luaEscape(overflow)}"` : ""} })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

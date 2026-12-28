@@ -8,12 +8,12 @@ import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams
 import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { RESULT_MARKER, RESULT_DONE, parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
 import { innerScript, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
-import { CAP, type Backend } from "./types.js";
+import { CAP, type Backend, type ExecOpts } from "./types.js";
 
 export interface BatchOptions {
   worker?: boolean;
@@ -44,7 +44,8 @@ export class BatchBackend implements Backend {
   private readonly profileDir: string;
 
   private worker: ChildProcessWithoutNullStreams | null = null;
-  private inFlight: ChildProcess | null = null;
+  private workerInit: Promise<void> | null = null;
+  private readonly inFlight = new Set<ChildProcess>();
   private workerScriptPath: string | null = null;
   private queue: Job[] = [];
   private current: Job | null = null;
@@ -68,7 +69,7 @@ export class BatchBackend implements Backend {
     return { ...process.env, ASEPRITE_USER_FOLDER: this.profileDir };
   }
 
-  async exec(body: string, _opts?: import("./types.js").ExecOpts): Promise<ScriptResult> {
+  async exec(body: string, _opts?: ExecOpts): Promise<ScriptResult> {
     if (this.closed) return { ok: false, error: "backend closed" };
     if (this.useWorker) {
       try {
@@ -81,8 +82,10 @@ export class BatchBackend implements Backend {
         if (!e.preDispatch) {
           return { ok: false, error: `${e.message} (refusing automatic process replay of a dispatched job to avoid duplicate edits)` };
         }
+        // Do NOT kill this.worker here: a pre-dispatch failure can be a single
+        // queued job timing out while the worker is healthy on another script.
+        // Dead workers already cleared this.worker in their exit handler.
         logDebug(`worker pre-dispatch failure (${e.message}); falling back to process`);
-        this.teardownWorker();
       }
     }
     return this.execProcess(wrapScript(body));
@@ -91,10 +94,11 @@ export class BatchBackend implements Backend {
   // ---- per-call process mode ----------------------------------------------
 
   private async execProcess(script: string): Promise<ScriptResult> {
+    if (this.closed) return { ok: false, error: "backend closed" };
     const tmp = join(tmpdir(), `aseprite-mcp-${randomUUID()}.lua`);
     try {
       await writeFile(tmp, script, "utf-8");
-      const { stdout } = await this.run([...["-b"], "--script", tmp]);
+      const { stdout } = await this.run(["-b", "--script", tmp]);
       return parseResult(stdout);
     } catch (err) {
       return { ok: false, error: (err as Error).message };
@@ -106,12 +110,13 @@ export class BatchBackend implements Backend {
   private run(args: string[]): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       const child = execFile(this.aseprite, args, { timeout: this.timeoutMs, maxBuffer: 64 * 1024 * 1024, env: this.childEnv() }, (err, stdout, stderr) => {
-        this.inFlight = null;
-        if (err && !stdout.includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
+        this.inFlight.delete(child);
+        if (err && !(stdout ?? "").includes(RESULT_MARKER)) return reject(new Error(`${err.message}\n${stderr}`.trim()));
         resolve({ stdout: stdout ?? "", stderr: stderr ?? "" });
       });
-      // Tracked so close() can terminate a long export instead of orphaning it.
-      this.inFlight = child;
+      // Tracked so close() can terminate long exports (multiple concurrent
+      // CLI calls each keep their own handle instead of overwriting one slot).
+      this.inFlight.add(child);
     });
   }
 
@@ -121,34 +126,51 @@ export class BatchBackend implements Backend {
 
   // ---- persistent worker mode ---------------------------------------------
 
-  private async ensureWorker(): Promise<void> {
-    if (this.worker) return;
+  private ensureWorker(): Promise<void> {
+    if (this.worker) return Promise.resolve();
+    // Single-flight initialization: concurrent exec() calls during mkdtemp /
+    // writeFile must share ONE worker spawn instead of leaking extra processes.
+    if (!this.workerInit) {
+      this.workerInit = this.spawnWorker().finally(() => { this.workerInit = null; });
+    }
+    return this.workerInit;
+  }
+
+  private async spawnWorker(): Promise<void> {
     const dir = await mkdtemp(join(tmpdir(), "aseprite-mcp-worker-"));
-    this.workerScriptPath = join(dir, "worker.lua");
-    await writeFile(this.workerScriptPath, WORKER_SCRIPT, "utf-8");
-    const child = this.spawnFn(this.aseprite, ["-b", "--script", this.workerScriptPath], {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: this.childEnv(),
-    }) as ChildProcessWithoutNullStreams;
-    this.worker = child;
-    this.buf = "";
-    // A worker crash mid-write emits EPIPE on stdin; without a listener that
-    // surfaces as an uncaught 'error' event and kills the whole MCP process.
-    child.stdin.on("error", (err) => logDebug(`worker stdin: ${err.message}`));
-    child.stdout.setEncoding("utf-8");
-    child.stdout.on("data", (chunk: string) => this.onData(chunk));
-    child.stderr.on("data", (d: Buffer) => logDebug(`worker stderr: ${d.toString().slice(0, 300)}`));
-    child.on("exit", (code) => {
-      logDebug(`worker exited (${code})`);
-      // Drop the worker first: failCurrent pumps the next queued job, which
-      // must not be written into a dead worker's stdin.
-      this.worker = null;
-      this.failCurrent(`worker exited (${code})`);
-    });
-    child.on("error", (err) => {
-      this.worker = null;
-      this.failCurrent(`worker error: ${err.message}`);
-    });
+    const scriptPath = join(dir, "worker.lua");
+    try {
+      await writeFile(scriptPath, WORKER_SCRIPT, "utf-8");
+      if (this.closed) throw new Error("backend closed");
+      const child = this.spawnFn(this.aseprite, ["-b", "--script", scriptPath], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: this.childEnv(),
+      }) as ChildProcessWithoutNullStreams;
+      this.worker = child;
+      this.workerScriptPath = scriptPath;
+      this.buf = "";
+      // A worker crash mid-write emits EPIPE on stdin; without a listener that
+      // surfaces as an uncaught 'error' event and kills the whole MCP process.
+      child.stdin.on("error", (err) => logDebug(`worker stdin: ${err.message}`));
+      child.stdout.setEncoding("utf-8");
+      child.stdout.on("data", (chunk: string) => { if (this.worker === child) this.onData(chunk); });
+      child.stderr.on("data", (d: Buffer) => logDebug(`worker stderr: ${d.toString().slice(0, 300)}`));
+      child.on("exit", (code) => {
+        logDebug(`worker exited (${code})`);
+        if (this.worker !== child) return;
+        // Drop the worker first so failCurrent never writes into a dead stdin.
+        this.worker = null;
+        this.failCurrent(`worker exited (${code})`);
+      });
+      child.on("error", (err) => {
+        if (this.worker !== child) return;
+        this.worker = null;
+        this.failCurrent(`worker error: ${err.message}`);
+      });
+    } catch (err) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
   }
 
   private onData(chunk: string): void {
@@ -211,7 +233,7 @@ export class BatchBackend implements Backend {
   }
 
   private pump(): void {
-    if (this.current || !this.worker || this.queue.length === 0) return;
+    if (this.closed || this.current || !this.worker || this.queue.length === 0) return;
     const job = this.queue.shift()!;
     this.current = job;
     job.dispatched = true;
@@ -224,17 +246,22 @@ export class BatchBackend implements Backend {
       this.current = null;
       clearTimeout(job.timer);
       job.resolve({ ok: false, error: reason });
-      this.pump();
     }
+    // Queued jobs were never dispatched to the dead worker. Settle them now
+    // instead of stranding them in this.queue until each per-job timeout fires.
+    for (const job of this.queue) {
+      clearTimeout(job.timer);
+      job.resolve({ ok: false, error: `${reason} (queued, not executed)` });
+    }
+    this.queue = [];
   }
 
   private teardownWorker(): void {
-    if (this.worker) {
-      this.worker.kill();
-      this.worker = null;
-    }
+    const child = this.worker;
+    this.worker = null;
+    if (child) child.kill();
     if (this.workerScriptPath) {
-      const dir = join(this.workerScriptPath, "..");
+      const dir = dirname(this.workerScriptPath);
       rm(dir, { recursive: true, force: true }).catch(() => {});
       this.workerScriptPath = null;
     }
@@ -243,8 +270,8 @@ export class BatchBackend implements Backend {
   async close(): Promise<void> {
     this.closed = true;
     this.teardownWorker();
-    this.inFlight?.kill();
-    this.inFlight = null;
+    for (const child of this.inFlight) child.kill();
+    this.inFlight.clear();
     for (const j of this.queue) {
       clearTimeout(j.timer);
       j.resolve({ ok: false, error: "backend closed" });

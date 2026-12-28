@@ -4,7 +4,7 @@
 //   aseprite-mcp.exe setup --client workbuddy,zcode,minimax,cursor | --all | --print
 //   aseprite-mcp.exe doctor [--json]
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, cpSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import net from "node:net";
 import { listLiveEndpoints } from "./core/registry.js";
 import { detectAsepritePath } from "./core/security.js";
+import { getOrCreateToken, tokenFilePath } from "./core/token.js";
 
 const BRIDGE_NAME = "aseprite-mcp-unified-bridge";
 const BRIDGE_FILES = ["main.lua", "sha256.lua", "package.json"] as const;
@@ -119,16 +120,7 @@ export function updateInstalledBridgeToken(newToken: string, asepriteExe?: strin
 }
 
 async function ensureToken(): Promise<{ token: string; tokenFile: string }> {
-  const tokenFile = process.env.ASEPRITE_MCP_TOKEN_FILE || join(homedir(), ".aseprite-mcp-unified", "token");
-  if (process.env.ASEPRITE_MCP_TOKEN?.trim()) return { token: process.env.ASEPRITE_MCP_TOKEN.trim(), tokenFile };
-  try {
-    const t = readFileSync(tokenFile, "utf8").trim();
-    if (t) return { token: t, tokenFile };
-  } catch { /* first run */ }
-  const t = randomBytes(24).toString("hex");
-  mkdirSync(dirname(tokenFile), { recursive: true });
-  writeFileSync(tokenFile, t + "\n", { mode: 0o600 });
-  return { token: t, tokenFile };
+  return { token: await getOrCreateToken(false), tokenFile: tokenFilePath() };
 }
 
 // Seed [script_access] so even unmodified upstream Aseprite grants Full(31)
@@ -291,11 +283,17 @@ export async function runCliCommand(argv: string[], version: string): Promise<vo
     const targets = has("--all") ? Object.keys(specs) : (argVal("--client")?.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) ?? []);
     // Under Bun --compile process.execPath is aseprite-mcp.exe itself; under plain
     // `node dist/index.js` we must pass dist/index.js as argv[1] to node.exe.
-    const isNode = /(^|[\\/])node(\.exe)?$/i.test(process.execPath);
+    // node/bun interpreters need the entry script as argv[1]; a compiled
+    // aseprite-mcp(.exe) self-contained binary does not.
+    const isRuntime = /(^|[\\/])(node|bun)(\.exe)?$/i.test(process.execPath);
+    const here = dirname(fileURLToPath(import.meta.url));
+    const entryJs = resolve(here, "index.js");
+    const entryTs = resolve(here, "index.ts");
+    const scriptArg = existsSync(entryJs) ? entryJs : entryTs;
     const serverEntry = {
       type: "stdio",
       command: process.execPath,
-      args: isNode ? [resolve(dirname(fileURLToPath(import.meta.url)), "index.js")] : [],
+      args: isRuntime ? [scriptArg] : [],
       env: { ASEPRITE_PATH: asepriteExe, ASEPRITE_MCP_TOOLS: "core" },
     };
     if (has("--print")) {
@@ -306,7 +304,19 @@ export async function runCliCommand(argv: string[], version: string): Promise<vo
       if (!spec) { clientsOut[t] = { error: `unknown client '${t}' (supported: ${Object.keys(specs).join(", ")})` }; continue; }
       let jsonObj: Record<string, any> = {};
       if (existsSync(spec.path)) {
-        try { jsonObj = JSON.parse(readFileSync(spec.path, "utf8")); } catch { jsonObj = {}; }
+        const rawCfg = readFileSync(spec.path, "utf8");
+        try {
+          jsonObj = JSON.parse(rawCfg);
+        } catch (err) {
+          // NEVER wipe a config with syntax errors (or JSONC comments) to {}:
+          // that would silently delete every other MCP server the user has.
+          clientsOut[t] = { error: `skipped ${spec.path}: invalid JSON (${(err as Error).message}); file left untouched` };
+          continue;
+        }
+        if (!jsonObj || typeof jsonObj !== "object" || Array.isArray(jsonObj)) {
+          clientsOut[t] = { error: `skipped ${spec.path}: top-level JSON value is not an object; file left untouched` };
+          continue;
+        }
         const stamp = new Date().toISOString().replace(/[:T]/g, "").slice(0, 14);
         copyFileSync(spec.path, `${spec.path}.bak-${stamp}`);
       }

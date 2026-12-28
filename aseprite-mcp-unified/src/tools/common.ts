@@ -1,4 +1,5 @@
-import { luaPath, luaEscape, resolveUserPath } from "../core/security.js";
+import { luaPath, resolveUserPath } from "../core/security.js";
+import { runBody, type ToolContext } from "./registry.js";
 
 // Resolve a user-supplied sprite path to an absolute path (cwd-relative allowed).
 export function spritePath(file: string): string {
@@ -35,3 +36,59 @@ export const MODE_MAP: Record<string, string> = {
   grayscale: "ColorMode.GRAYSCALE",
   indexed: "ColorMode.INDEXED",
 };
+
+// Total read budget per tool call and per internal hex transport strip. A full
+// 1024x1024 hex dump is ~8.6MB of JSON, which would blow through the live WS
+// 8MB maxPayload and drop the bridge; strips stay ~3.2MB of JSON each.
+export const MAX_READ_PIXELS = 4 * 1024 * 1024;
+const CHUNK_PIXELS = 400_000;
+
+export interface HexReadResult {
+  rows: string[][]; // token rows from hex_rows (8-char RRGGBBAA, or "." when dotted)
+  x: number; y: number; w: number; h: number;
+}
+
+// setupLua must define `img` (Image or nil for an all-transparent cel), and
+// numeric locals RX, RY, RW, RH (sprite-space rect) and OX, OY (image-local
+// offset added to sprite coordinates: OX = -cel.position.x, OY = -cel.position.y
+// for a cel's own image, or 0, 0 for a full-canvas image).
+export async function readHexRowsChunked(
+  ctx: ToolContext, setupLua: string, dotted: boolean,
+): Promise<{ ok: true; value: HexReadResult } | { ok: false; error: string }> {
+  const probe = await runBody(ctx, `${setupLua}\nok_result({ x = RX, y = RY, w = RW, h = RH, empty = (img == nil) })`);
+  if (!probe.ok) return { ok: false, error: probe.error ?? "read failed" };
+  const x = Number(probe.data?.x ?? 0), y = Number(probe.data?.y ?? 0);
+  const w = Math.trunc(Number(probe.data?.w ?? 0)), h = Math.trunc(Number(probe.data?.h ?? 0));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 0 || h < 0) {
+    return { ok: false, error: `Invalid read dimensions ${String(probe.data?.w)}x${String(probe.data?.h)}` };
+  }
+  if (w === 0 || h === 0) return { ok: true, value: { rows: [], x, y, w, h } };
+  if (w * h > MAX_READ_PIXELS) {
+    return { ok: false, error: `Region ${w}x${h} (${w * h} pixels) exceeds the ${MAX_READ_PIXELS}-pixel read limit; narrow width/height to a smaller crop.` };
+  }
+  if (probe.data?.empty) {
+    const token = dotted ? "." : "00000000";
+    const row = Array.from({ length: w }, () => token);
+    return { ok: true, value: { rows: Array.from({ length: h }, () => [...row]), x, y, w, h } };
+  }
+  const rowsPerChunk = Math.max(1, Math.floor(CHUNK_PIXELS / w));
+  const rows: string[][] = [];
+  const dottedLua = dotted ? "true" : "false";
+  for (let y0 = y; y0 < y + h; y0 += rowsPerChunk) {
+    const yEnd = Math.min(y + h - 1, y0 + rowsPerChunk - 1);
+    const script = `${setupLua}
+ok_result({ rows = hex_rows(spr, img, OX + ${x}, OY + ${y0}, OX + ${x + w - 1}, OY + ${yEnd}, ${dottedLua}) })`;
+    const r = await runBody(ctx, script);
+    if (!r.ok) return { ok: false, error: r.error ?? "read failed" };
+    for (const row of (r.data?.rows as (string[] | string)[]) ?? []) {
+      if (Array.isArray(row)) rows.push(row);
+      else {
+        // Tolerant fallback if a future hex_rows returns concatenated strings.
+        const cells: string[] = [];
+        for (let i = 0; i + 8 <= String(row).length; i += 8) cells.push(String(row).slice(i, i + 8));
+        rows.push(cells);
+      }
+    }
+  }
+  return { ok: true, value: { rows, x, y, w, h } };
+}

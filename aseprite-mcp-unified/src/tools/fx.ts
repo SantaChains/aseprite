@@ -16,19 +16,38 @@ const regionArg = z.object({
 // to its tab in the live editor; that is inherent to the native commands.
 function nativeBody(file: string, layer: string, frame: number, region: { x: number; y: number; width: number; height: number } | undefined, cmd: string, result: string): string {
   const hasRegion = !!region;
+  // Note: spr.selection getter returns a LIVE view of the document mask (C++
+  // SelectionObj with maskId=0), NOT a snapshot — saving `local prev = spr.selection`
+  // would alias the new selection. Snapshot bounds/origin/isEmpty by value and
+  // restore via a standalone Selection (SetMask deep-copies masks).
   const body = `
 ${luaOpen(file)}
-app.activeSprite = spr
 if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame}") end
 app.activeFrame = spr.frames[${frame}]
 ${layer ? `local target = find_layer(spr, "${luaEscape(layer)}")
 if not target then error("Layer not found: ${luaEscape(layer)}") end
+if target.isGroup then error("Layer is a group: ${luaEscape(layer)}") end
 app.activeLayer = target` : ""}
-${hasRegion ? `spr.selection = Selection(Rectangle(${region!.x}, ${region!.y}, ${region!.width}, ${region!.height}))` : ""}
-app.transaction(function()
-  ${cmd}
+${hasRegion ? `local __sb = spr.selection.bounds
+local __so = spr.selection.origin
+local __se = spr.selection.isEmpty
+spr.selection = Selection(Rectangle(${region!.x}, ${region!.y}, ${region!.width}, ${region!.height}))` : ""}
+local __ok, __err = pcall(function()
+  app.transaction(function()
+    ${cmd}
+  end)
 end)
-${hasRegion ? "spr.selection:deselect()" : ""}
+${hasRegion ? `local __rok = pcall(function()
+  if __se then
+    spr.selection:deselect()
+  else
+    local __rs = Selection(Rectangle(__sb.x, __sb.y, __sb.width, __sb.height))
+    __rs.origin = __so
+    spr.selection = __rs
+  end
+end)` : "local __rok = true"}
+if not __ok then error(__err, 0) end
+if not __rok then error("Filter succeeded but restoring the previous selection failed") end
 save(spr)
 ok_result(${result})
 `;
