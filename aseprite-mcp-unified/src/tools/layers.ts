@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { luaEscape } from "../core/security.js";
-import { bodyResult, type ToolDef } from "./registry.js";
+import { bodyResult, fail, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
@@ -89,7 +89,7 @@ ${luaOpen(file)}
 local out = {}
 local function walk(layers, depth, prefix)
   for _, l in ipairs(layers) do
-    out[#out + 1] = { name = prefix .. l.name, isGroup = l.isGroup, visible = l.isVisible, opacity = l.opacity, blendMode = tostring(l.blendMode), depth = depth }
+    out[#out + 1] = { name = prefix .. l.name, isGroup = l.isGroup, visible = l.isVisible, opacity = l.opacity, blendMode = blend_mode_name(l.blendMode), blendModeId = l.blendMode, depth = depth }
     if l.isGroup then walk(l.layers, depth + 1, prefix .. l.name .. "/") end
   end
 end
@@ -104,18 +104,61 @@ ok_result({ layers = out })
 export const frameTools: ToolDef[] = [
   {
     name: "add_frame",
-    description: "Append a new frame (copies the last frame by default; empty=true for a blank frame).",
-    schema: { file: fileArg, empty: z.boolean().default(false), duration: z.number().positive().optional().describe("Seconds") },
+    description:
+      "Append ONE frame (copies the last frame by default; empty=true for a blank frame). " +
+      "UNITS: prefer `durationMs` in MILLISECONDS (e.g. 83). Legacy `duration` is in SECONDS (0.083); do not pass both. " +
+      "For multiple frames in one call use add_frames. Use set_frame_duration (milliseconds) to change existing frames.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: {
+      file: fileArg,
+      empty: z.boolean().default(false).describe("Create a blank empty frame (true) or copy the last frame (false, default)"),
+      duration: z.number().positive().optional().describe("LEGACY duration in SECONDS (e.g. 0.083). Prefer durationMs (milliseconds); never pass both."),
+      durationMs: z.number().positive().optional().describe("New frame duration in MILLISECONDS (e.g. 83 for 83ms). Preferred over legacy seconds field `duration`."),
+    },
     handler: async (args, ctx) => {
+      if (args.duration !== undefined && args.durationMs !== undefined) {
+        return fail("add_frame: pass either durationMs (milliseconds) or legacy duration (seconds), not both.");
+      }
       const file = spritePath(args.file);
+      const secs = args.durationMs !== undefined ? args.durationMs / 1000 : args.duration;
       const body = `
 ${luaOpen(file)}
 app.transaction(function()
   local f = ${args.empty ? "spr:newEmptyFrame()" : "spr:newFrame()"}
-  ${args.duration ? `f.duration = ${args.duration}` : ""}
+  ${secs !== undefined ? `f.duration = ${secs}` : ""}
 end)
 save(spr)
-ok_result({ frames = #spr.frames })
+ok_result({ frames = #spr.frames, durationMs = math.floor(spr.frames[#spr.frames].duration * 1000 + 0.5) })
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "add_frames",
+    description:
+      "Append `count` frames in ONE transaction and ONE save (much faster than N add_frame calls). " +
+      "Duration is strictly in MILLISECONDS (`durationMs`, e.g. 83). Combine with pixel_map({frames:[...]}) to build multi-frame animations in two calls.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: {
+      file: fileArg,
+      count: z.number().int().min(1).max(256).default(1).describe("Number of frames to append (1-256)"),
+      empty: z.boolean().default(false).describe("Append blank empty frames (true) or copy the last frame (false, default)"),
+      durationMs: z.number().positive().optional().describe("Duration in MILLISECONDS for every appended frame (e.g. 83 for 83ms). Default: inherit copied/default duration."),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const secs = args.durationMs !== undefined ? args.durationMs / 1000 : undefined;
+      const count = args.count ?? 1;
+      const body = `
+${luaOpen(file)}
+app.transaction(function()
+  for i = 1, ${count} do
+    local f = ${args.empty ? "spr:newEmptyFrame()" : "spr:newFrame()"}
+    ${secs !== undefined ? `f.duration = ${secs}` : ""}
+  end
+end)
+save(spr)
+ok_result({ added = ${count}, frames = #spr.frames, durationMs = math.floor(spr.frames[#spr.frames].duration * 1000 + 0.5) })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -123,7 +166,7 @@ ok_result({ frames = #spr.frames })
   {
     name: "remove_frame",
     description: "Delete a frame by 1-based index.",
-    schema: { file: fileArg, frame: z.number().int().min(1) },
+    schema: { file: fileArg, frame: z.number().int().min(1).describe("1-based frame number to delete") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -139,8 +182,15 @@ ok_result({ frames = #spr.frames })
   },
   {
     name: "set_frame_duration",
-    description: "Set a frame's duration in milliseconds (or all frames with all=true).",
-    schema: { file: fileArg, frame: z.number().int().min(1).optional(), duration: z.number().positive().describe("Milliseconds"), all: z.boolean().default(false) },
+    description:
+      "Set existing frame duration in MILLISECONDS (e.g. 83 = 83ms), or all frames with all=true. " +
+      "WARNING: unlike add_frame's legacy `duration` (seconds), this tool's `duration` is MILLISECONDS. When adding new frames prefer add_frame(durationMs) / add_frames(durationMs).",
+    schema: {
+      file: fileArg,
+      frame: z.number().int().min(1).optional().describe("1-based target frame index (default 1; ignored when all=true)"),
+      duration: z.number().positive().describe("Duration in MILLISECONDS (e.g. 83, NOT 0.083 seconds)"),
+      all: z.boolean().default(false).describe("Apply duration to all frames instead of only `frame` (default false)"),
+    },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const secs = args.duration / 1000;
@@ -156,7 +206,7 @@ app.transaction(function()
   end
 end)
 save(spr)
-ok_result({ frames = #spr.frames })
+ok_result({ frames = #spr.frames, durationMs = ${args.all} and ${args.duration} or math.floor(spr.frames[${args.frame ?? 1}].duration * 1000 + 0.5) })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -164,14 +214,17 @@ ok_result({ frames = #spr.frames })
   {
     name: "list_frames",
     domain: "quality",
-    description: "List frames with their durations (seconds).",
+    description: "List frames with durations in both seconds (`duration`) and milliseconds (`durationMs`). Use set_frame_duration/add_frames to write ms.",
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
 ${luaOpen(file)}
 local out = {}
-for i = 1, #spr.frames do out[i] = { index = i, duration = spr.frames[i].duration } end
+for i = 1, #spr.frames do
+  local d = spr.frames[i].duration
+  out[i] = { index = i, duration = d, durationMs = math.floor(d * 1000 + 0.5) }
+end
 ok_result({ frames = out })
 `;
       return bodyResult(ctx, body);

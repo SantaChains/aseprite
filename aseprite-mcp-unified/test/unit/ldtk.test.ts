@@ -66,6 +66,6 @@ describe("buildLdtkProject", () => {
   it("rejects out-of-layout tiles", () => {
     expect(() => buildLdtkProject(base({ tiles: [{ cx: 0, cy: 0, tileId: 4, flips: 0 }] }))).toThrow(/outside tileset/);
     expect(() => buildLdtkProject(base({ tiles: [{ cx: 9, cy: 0, tileId: 1, flips: 0 }] }))).toThrow(/outside level grid/);
-    expect(() => buildLdtkProject(base({ tiles: [{ cx: 0, cy: 0, tileId: 1, flips: 7 }] }))).toThrow(/flips/);
+    expect(() => buildLdtkProject(base({ tiles: [{ cx: 0, cy: 0, tileId: 1, flips: 7 as 0 }] }))).toThrow(/flips/);
   });
 });

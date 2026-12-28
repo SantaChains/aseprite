@@ -10,10 +10,19 @@ export type Content =
 
 export interface ToolResult { content: Content[]; isError?: boolean }
 
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface ToolDef {
   name: string;
   description: string;
   schema: z.ZodRawShape;
+  annotations?: ToolAnnotations;
   capability?: string;
   /** Optional feature domain (quality/fx/slices/...): hidden from tools/list unless enabled. Core tools have no domain. */
   domain?: string;

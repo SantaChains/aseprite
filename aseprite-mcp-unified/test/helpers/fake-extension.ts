@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { LiveBackend, PROTOCOL, hmac } from "../../src/backend/live.js";
+import { PROTOCOL, hmac } from "../../src/backend/live.js";
 import { RESULT_MARKER } from "../../src/core/result.js";
 
 // Fake extension: speaks the bridge protocol like the Aseprite side, but

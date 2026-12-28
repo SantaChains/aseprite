@@ -15,6 +15,7 @@ export const viewTools: ToolDef[] = [
       "Upscaled with a checkerboard and optional pixel grid. Explicit scale is honored (sliced into row strips when tall); " +
       "omitted scale auto-picks a sharp scale capped to ~1568px width. " +
       "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x) for judging value and readability.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Sprite .aseprite file path"),
       frame: z.number().int().min(1).default(1).describe("1-based frame number (range-checked against the sprite)"),
@@ -52,8 +53,12 @@ local OX, OY = 0, 0`;
         // Explicit scale is part of the user's contract: never silently shrink it.
         scale = args.scale;
       } else {
-        // Auto scale: aim for ~384px frames, at least 6x, capped so the sheet stays within 1568px wide.
-        scale = Math.max(6, Math.min(32, Math.floor(384 / Math.max(gw, gh, 1))));
+        // Auto scale: normal view aims for ~384px frames; critique aims for ~256px
+        // panels so small sprites don't blow up to a ~1512px mostly-checkerboard
+        // sheet with a tiny 1x strip. Both capped to ~1568px sheet width.
+        scale = critique
+          ? Math.max(6, Math.min(20, Math.floor(256 / Math.max(gw, gh, 1))))
+          : Math.max(6, Math.min(32, Math.floor(384 / Math.max(gw, gh, 1))));
         while (scale > 1 && stripOutputWidth(gw, scale, critique) > 1568) scale--;
       }
 

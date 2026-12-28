@@ -129,6 +129,20 @@ error("intentional read failure")
     expect(String(probe.data?.fn).replace(/\\/g, "/").toLowerCase()).toBe(fileA.toLowerCase());
   });
 
+  it("B57: bridge _eval xpcall maps Lua runtime errors to tool body line with source excerpt", async () => {
+    const r = await live.exec("local __b57_a = 1\nlocal __b57_b = 2\nerror('live_boom_b57')");
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("body line 3");
+    expect(r.error).toContain("live_boom_b57");
+    expect(r.error).toContain("> error('live_boom_b57')");
+    // Helper error raised inside PRELUDE (chunk line < bodyStartLine) still maps via traceback caller frame.
+    const h = await live.exec("local __a = 1\nlocal __b = 2\ntarget_cel(app.sprite, nil, 999, true)");
+    expect(h.ok).toBe(false);
+    expect(h.error).toContain("body line 3");
+    expect(h.error).toContain("Frame out of range: 999");
+    expect(h.error).toContain("> target_cel(app.sprite, nil, 999, true)");
+  });
+
   it("keeps active switch on mutating ops (preserveActive=false) and reports authoritative activeSpriteId", async () => {
     const r = await live.exec(`
 local sb = assert(app.open("${fileB}"))

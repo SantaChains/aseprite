@@ -69,7 +69,7 @@ export const fxTools: ToolDef[] = [
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = nativeBody(file, args.layer ?? "", args.frame ?? 1, undefined,
-        `app.command.Outline{ui=false, color=${luaColor(args.color ?? "#000000")}, place="${args.place ?? "outside"}", matrix="${args.matrix ?? "circle"}"}`,
+        `app.command.Outline{ui=false, color=${luaColor(args.color ?? "#000000")}, place="${luaEscape(args.place ?? "outside")}", matrix="${luaEscape(args.matrix ?? "circle")}"}`,
         `{ outlined = true }`);
       return bodyResult(ctx, body, { mutating: true });
     },

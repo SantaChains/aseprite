@@ -11,7 +11,7 @@ local S = require "sha256"
 
 local PROTOCOL = 2
 local DEFAULT_PORT = 9123
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 local MAX_WATCH = 16 * 1024 * 1024  -- watched pixels over all frames
 local MAX_READ = 16384              -- max changed cells listed by _changes
 -- Use main.lua's real file path as chunk name for _eval scripts so Lua file/socket
@@ -246,7 +246,18 @@ function OPS._eval(a)
   -- for in-place pixel edits (verified on 1.3.18); outside one, every script
   -- modification is undoable and history works as expected.
   local prevActive = app.activeSprite
-  local ok, e = pcall(chunk)
+  local function errHandler(err)
+    local msg = tostring(err)
+    local tb = debug.traceback("", 2)
+    local ln = tonumber(msg:match("^.-:(%d+):"))
+    if ln and type(a.bodyStartLine) == "number" and ln >= a.bodyStartLine then
+      local bodyLine = ln - a.bodyStartLine + 1
+      msg = msg:gsub("^.-:%d+:%s*", "", 1)
+      msg = string.format("mcp body line %d: %s", bodyLine, msg)
+    end
+    return msg .. "\n" .. tb
+  end
+  local ok, e = xpcall(chunk, errHandler)
   print = oldPrint
   if a.preserveActive then
     -- Read-only tools may open/activate a file via luaOpen; put the artist's

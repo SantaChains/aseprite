@@ -123,13 +123,77 @@ end
 -- by the extension): the editor keeps the sprite in memory and saving would
 -- clear the undo history — in-place pixel edits after saveAs stop being
 -- undoable (verified on 1.3.18). Live persistence = user save + autosave.
+local function path_key(path)
+  local s = tostring(path or ""):gsub("\\\\", "/")
+  if package.config:sub(1, 1) == "\\\\" then s = s:lower() end
+  return s
+end
+-- Binary fingerprint (size + 4 x 4KB samples across the file). .aseprite is a zip
+-- container with CRC32s in the central directory near EOF, so external edits
+-- change this even within one mtime tick. Returns nil on IO failure so callers
+-- degrade to the previous reuse behavior instead of looping reloads.
+local function file_fingerprint(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local ok, sig = pcall(function()
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local size = f:seek("end")
+    if type(size) ~= "number" or size <= 0 then f:close() return nil end
+    local parts = { tostring(size) }
+    local offs = { 0, math.floor(size / 4), math.floor(size / 2), math.max(0, size - 4096) }
+    for _, o in ipairs(offs) do
+      f:seek("set", o)
+      parts[#parts + 1] = f:read(math.min(4096, size - o)) or ""
+    end
+    f:close()
+    return table.concat(parts, "|")
+  end)
+  if ok and type(sig) == "string" then return sig end
+  return nil
+end
+local function mark_sprite_synced(spr)
+  if SAVE_FILE == false then return end
+  if not spr or type(spr.filename) ~= "string" or spr.filename == "" then return end
+  local fp = file_fingerprint(spr.filename)
+  if fp then
+    _G.__mcp_disk_fp = _G.__mcp_disk_fp or {}
+    _G.__mcp_disk_fp[path_key(spr.filename)] = fp
+  end
+end
 local function save(spr)
   if SAVE_FILE == false then return end
   if not spr or type(spr.filename) ~= "string" or spr.filename == "" then
     error("save: sprite has no filename — call spr:saveAs(path) first")
   end
   spr:saveAs(spr.filename)
+  mark_sprite_synced(spr)
 end
+local COLOR_MODE_NAME = {
+  [ColorMode.RGB] = "rgb", [ColorMode.GRAYSCALE] = "grayscale",
+  [ColorMode.INDEXED] = "indexed", [ColorMode.TILEMAP] = "tilemap",
+}
+local function color_mode_name(m) return COLOR_MODE_NAME[m] or tostring(m) end
+local ANI_DIR_NAME = {
+  [AniDir.FORWARD] = "forward", [AniDir.REVERSE] = "reverse",
+  [AniDir.PING_PONG] = "pingpong", [AniDir.PING_PONG_REVERSE] = "pingpong_reverse",
+}
+local function ani_dir_name(d) return ANI_DIR_NAME[d] or tostring(d) end
+-- Canonical keys only (no NORMAL / HSL_* aliases) so pairs() order never matters.
+local BLEND_MODE_KEYS = {
+  "SRC_OVER", "DST_OVER", "SRC_IN", "DST_IN", "SRC_OUT", "DST_OUT", "SRC_ATOP", "DST_ATOP",
+  "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "COLOR_DODGE", "COLOR_BURN",
+  "HARD_LIGHT", "SOFT_LIGHT", "DIFFERENCE", "EXCLUSION", "HUE", "SATURATION", "COLOR",
+  "LUMINOSITY", "ADDITION", "SUBTRACT", "DIVIDE", "CLEAR", "SRC", "DST", "XOR", "PLUS", "MODULATE",
+}
+local BLEND_MODE_NAME = {}
+for _, k in ipairs(BLEND_MODE_KEYS) do
+  local v = BlendMode[k]
+  if type(v) == "number" and BLEND_MODE_NAME[v] == nil then
+    -- Map SRC_OVER to "normal" so the result round-trips into set_layer_properties.blendMode.
+    BLEND_MODE_NAME[v] = (k == "SRC_OVER") and "normal" or k:lower()
+  end
+end
+local function blend_mode_name(b) return BLEND_MODE_NAME[b] or tostring(b) end
 -- Cross-version palette access: older Aseprite exposes spr.palette; 1.3.18+
 -- exposes spr.palettes (a per-frame list). Try the singular, fall back to [1].
 local function get_palette(spr)
@@ -166,6 +230,10 @@ _G.find_layer, _G.normalize_cel, _G.cel_img, _G.pset =
   find_layer, normalize_cel, cel_img, pset
 _G.resolve_layer, _G.target_cel, _G.ok_result, _G.save, _G.get_palette, _G.new_tag =
   resolve_layer, target_cel, ok_result, save, get_palette, new_tag
+_G.path_key, _G.file_fingerprint, _G.mark_sprite_synced =
+  path_key, file_fingerprint, mark_sprite_synced
+_G.color_mode_name, _G.blend_mode_name, _G.ani_dir_name =
+  color_mode_name, blend_mode_name, ani_dir_name
 `;
 
 // Color entry points, absorbed from sloplink handlers.lua so every pixel write
@@ -583,8 +651,14 @@ export function innerScript(body: string, marker: string = RESULT_MARKER): strin
 
 // Wrap an operation body so any Lua error becomes a structured failure result.
 export function wrapScript(body: string, marker: string = RESULT_MARKER): string {
-  return `local __ok, __err = pcall(function()\n${innerScript(body, marker)}end)\nif not __ok then print(${JSON.stringify(marker)} .. json.encode({ ok = false, error = tostring(__err) })) end\n`;
+  return `local __ok, __err = xpcall(function()\n${innerScript(body, marker)}end, function(e) return tostring(e) .. "\\n" .. debug.traceback("", 2) end)\nif not __ok then print(${JSON.stringify(marker)} .. json.encode({ ok = false, error = tostring(__err) })) end\n`;
 }
+
+// 1-based line number of body[0] inside innerScript()/LiveBackend._eval scripts.
+// Computed from the exact prefix text so PRELUDE edits never cause off-by-one drift.
+export const INNER_BODY_START_LINE = `local __mcp_marker = x\n${PRELUDE}\n`.split("\n").length;
+// wrapScript() puts innerScript one line below `xpcall(function()`.
+export const PROCESS_BODY_START_LINE = INNER_BODY_START_LINE + 1;
 
 // The persistent worker: read JSON {script, marker, done} commands from stdin,
 // load+pcall each self-contained script (which prints its own result line).
@@ -611,7 +685,9 @@ while true do
       if not fn then
         print(m .. json.encode({ ok = false, error = tostring(lerr) }))
       else
-        local pok, perr = pcall(fn)
+        local pok, perr = xpcall(fn, function(e)
+          return tostring(e) .. "\\n" .. debug.traceback("", 2)
+        end)
         if not pok then print(m .. json.encode({ ok = false, error = tostring(perr) })) end
       end
     end

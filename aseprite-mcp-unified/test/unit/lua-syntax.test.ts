@@ -87,7 +87,12 @@ end
 print("ALL_LUA_OK " .. #cases)
 `;
       writeFileSync(scriptPath, lua, "utf-8");
-      const out = execFileSync(ASEPRITE!, ["-b", "--script", scriptPath], { encoding: "utf8", timeout: 60000 });
+      const out = execFileSync(ASEPRITE!, ["-b", "--script", scriptPath], {
+        encoding: "utf8",
+        timeout: 60000,
+        // Isolate Aseprite profile so parallel unit runs never touch the user's GUI config.
+        env: { ...process.env, ASEPRITE_USER_FOLDER: dir },
+      });
       expect(out).toContain(`ALL_LUA_OK ${entries.length}`);
       expect(unique.size).toBeGreaterThan(40);
     } catch (e: any) {

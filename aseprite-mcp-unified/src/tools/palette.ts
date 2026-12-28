@@ -9,7 +9,7 @@ const fileArg = z.string().describe("Sprite .aseprite file path");
 
 // Shared Lua tail: resize the sprite palette and fill it with hex colors.
 // extraResult appends extra ok_result fields (e.g. preset name).
-function applyPaletteLua(file: string, colors: string[], extraResult = ""): string {
+function applyPaletteLua(file: string, colors: string[], extraResult = "", transparentIndex?: number): string {
   const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
   return `
 ${luaOpen(file)}
@@ -17,15 +17,24 @@ local p = get_palette(spr)
 p:resize(${colors.length})
 ${sets}
 spr:setPalette(p)
+${transparentIndex !== undefined ? `spr.transparentColor = ${transparentIndex}\n` : ""}local tcol = spr.transparentColor
+local warn = nil
+if spr.colorMode == ColorMode.INDEXED and tcol >= 0 and tcol < #p then
+  local tc = p:getColor(tcol)
+  if tc.alpha > 0 then
+    warn = "INDEXED transparentColor slot " .. tostring(tcol) .. " holds an opaque color; pixels at that palette index render transparent. Pass transparentIndex or place #00000000 at that slot."
+  end
+end
 save(spr)
-ok_result({ size = ${colors.length}${extraResult} })
+ok_result({ size = ${colors.length}, transparentColor = tcol, warning = warn${extraResult} })
 `;
 }
 
 export const paletteTools: ToolDef[] = [
   {
     name: "get_palette",
-    description: "Read the sprite palette as a list of hex colors.",
+    description: "Read the sprite palette as a list of hex colors, plus transparentColor (0-based transparent index, relevant for INDEXED sprites).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -34,17 +43,28 @@ ${luaOpen(file)}
 local p = get_palette(spr)
 local out = {}
 for i = 0, #p - 1 do local c = p:getColor(i); out[#out + 1] = string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha) end
-ok_result({ palette = out, size = #p })
+ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, colorMode = color_mode_name(spr.colorMode) })
 `;
       return bodyResult(ctx, body);
     },
   },
   {
     name: "set_palette",
-    description: "Replace the sprite palette with a list of hex colors.",
-    schema: { file: fileArg, colors: z.array(z.string()).min(1) },
+    description:
+      "Replace the sprite palette with a list of hex colors. On INDEXED sprites, slot index 0 is normally the transparent slot " +
+      "(transparentColor defaults to 0, which is 0-based); putting an opaque color in the transparent slot makes pixels with that index render transparent " +
+      "and triggers a `warning` in the result. Pass transparentIndex to also set which palette slot is transparent.",
+    schema: {
+      file: fileArg,
+      colors: z.array(z.string()).min(1).describe("Palette colors as hex strings (#rrggbb or #rrggbbaa), ordered from slot 0"),
+      transparentIndex: z.number().int().min(0).optional().describe("Optional 0-based index of the transparent slot to set via spr.transparentColor (INDEXED sprites)"),
+    },
     handler: async (args, ctx) => {
-      return bodyResult(ctx, applyPaletteLua(spritePath(args.file), args.colors as string[]), { mutating: true });
+      const ti = args.transparentIndex;
+      if (ti !== undefined && ti >= (args.colors as string[]).length) {
+        return fail(`transparentIndex (${ti}) is out of range for ${(args.colors as string[]).length}-color palette`);
+      }
+      return bodyResult(ctx, applyPaletteLua(spritePath(args.file), args.colors as string[], "", ti), { mutating: true });
     },
   },
   {

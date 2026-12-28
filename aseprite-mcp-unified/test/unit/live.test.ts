@@ -6,7 +6,6 @@ import { LiveBackend, PROTOCOL, hmac, safeEqualHex } from "../../src/backend/liv
 import { BackendRouter } from "../../src/backend/router.js";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { CAP } from "../../src/backend/types.js";
-import { RESULT_MARKER } from "../../src/core/result.js";
 import { FakeExtension } from "../helpers/fake-extension.js";
 
 describe("live protocol", () => {

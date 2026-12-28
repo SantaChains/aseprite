@@ -247,7 +247,7 @@ describe("B36 HTTP transport: loopback hosts, UTF-8 chunk boundaries, bounded 41
       // close() must still terminate promptly thanks to closeAllConnections().
       const bigSize = 10 * 1024 * 1024 + 4096;
       const big = Buffer.alloc(bigSize, 0x61);
-      const bigRes = await new Promise<{ status: string; body: string; reset: boolean }>((resolve, reject) => {
+      const bigRes = await new Promise<{ status: string; body: string; reset: boolean }>((resolve) => {
         const sock = net.createConnection({ host: "127.0.0.1", port: srv.port }, () => {
           sock.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${big.length}\r\n\r\n`);
           sock.write(big, () => sock.end());

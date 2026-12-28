@@ -149,7 +149,12 @@ export function buildServer(backend: Backend): Server {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: TOOLS
       .filter((t) => capabilityVisible(t) && domainVisible(t))
-      .map((t) => ({ name: t.name, description: t.description, inputSchema: jsonSchema(t) })),
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: jsonSchema(t),
+        ...(t.annotations ? { annotations: t.annotations } : {}),
+      })),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {

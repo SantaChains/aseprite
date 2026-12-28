@@ -10,6 +10,7 @@ export const canvasTools: ToolDef[] = [
     name: "create_sprite",
     description: "Create a new .aseprite sprite with one layer. Optionally fill the background. " +
       "WARNING: silently overwrites an existing file at that path — batch rebuild pipelines rely on this; check before pointing it at source files.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Output .aseprite path"),
       width: z.number().int().min(1).max(4096).default(32),
@@ -33,6 +34,7 @@ end
 local spr = Sprite(${args.width ?? 32}, ${args.height ?? 32}, ${mode})
 ${bg}
 spr:saveAs("${luaPath(file)}")
+mark_sprite_synced(spr)
 ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, colorMode = "${args.colorMode ?? "rgb"}", layers = #spr.layers, frames = #spr.frames })
 `;
       return bodyResult(ctx, body, { mutating: true });
@@ -40,7 +42,8 @@ ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, c
   },
   {
     name: "get_sprite_info",
-    description: "Read sprite metadata: size, color mode, layers (with groups), frames, durations, tags, palette.",
+    description: "Read sprite metadata: size, colorMode (e.g. 'indexed' plus numeric colorModeId), transparentColor, layers (blendMode name + blendModeId), frames (duration seconds + durationMs), tags (aniDir + aniDirId), palette.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: { file: fileArg },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -48,20 +51,23 @@ ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, c
 ${luaOpen(file)}
 local function layerInfo(layers, depth, out)
   for _, l in ipairs(layers) do
-    local info = { name = l.name, isGroup = l.isGroup, visible = l.isVisible, opacity = l.opacity, blendMode = tostring(l.blendMode), depth = depth }
+    local info = { name = l.name, isGroup = l.isGroup, visible = l.isVisible, opacity = l.opacity, blendMode = blend_mode_name(l.blendMode), blendModeId = l.blendMode, depth = depth }
     out[#out + 1] = info
     if l.isGroup then layerInfo(l.layers, depth + 1, out) end
   end
   return out
 end
 local frames = {}
-for i = 1, #spr.frames do frames[i] = { index = i, duration = spr.frames[i].duration } end
+for i = 1, #spr.frames do
+  local d = spr.frames[i].duration
+  frames[i] = { index = i, duration = d, durationMs = math.floor(d * 1000 + 0.5) }
+end
 local tags = {}
-for i = 1, #spr.tags do local t = spr.tags[i]; tags[i] = { name = t.name, from = t.fromFrame.frameNumber, to = t.toFrame.frameNumber, aniDir = tostring(t.aniDir) } end
+for i = 1, #spr.tags do local t = spr.tags[i]; tags[i] = { name = t.name, from = t.fromFrame.frameNumber, to = t.toFrame.frameNumber, aniDir = ani_dir_name(t.aniDir), aniDirId = t.aniDir } end
 local pal = {}
 local p = get_palette(spr)
 for i = 0, #p - 1 do local c = p:getColor(i); pal[#pal + 1] = string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha) end
-ok_result({ width = spr.width, height = spr.height, colorMode = tostring(spr.colorMode), filename = spr.filename, layers = layerInfo(spr.layers, 0, {}), frames = frames, tags = tags, palette = pal })
+ok_result({ width = spr.width, height = spr.height, colorMode = color_mode_name(spr.colorMode), colorModeId = spr.colorMode, transparentColor = spr.transparentColor, filename = spr.filename, layers = layerInfo(spr.layers, 0, {}), frames = frames, tags = tags, palette = pal })
 `;
       return bodyResult(ctx, body);
     },

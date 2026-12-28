@@ -304,13 +304,17 @@ maybe("batch e2e (real Aseprite)", () => {
       });
 
       it("converts color mode to indexed and back", async () => {
-        // get_sprite_info reports spr.colorMode as the raw enum int (RGB=0, INDEXED=2)
+        // get_sprite_info reports readable colorMode plus numeric colorModeId (RGB=0, INDEXED=2).
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
         expect(r.isError, JSON.stringify(r)).toBeFalsy();
-        expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("2");
+        const idxInfo = parseText(await call(mode, "get_sprite_info", { file: file() }));
+        expect(idxInfo.colorMode).toBe("indexed");
+        expect(idxInfo.colorModeId).toBe(2);
         const back = await call(mode, "set_color_mode", { file: file(), mode: "rgb" });
         expect(back.isError, JSON.stringify(back)).toBeFalsy();
-        expect(parseText(await call(mode, "get_sprite_info", { file: file() })).colorMode).toBe("0");
+        const rgbInfo = parseText(await call(mode, "get_sprite_info", { file: file() }));
+        expect(rgbInfo.colorMode).toBe("rgb");
+        expect(rgbInfo.colorModeId).toBe(0);
       });
 
       it("adds frames and sets duration", async () => {
@@ -570,7 +574,7 @@ maybe("batch e2e (real Aseprite)", () => {
           // Attribute a mismatch before failing: a different Aseprite binary
           // (ASEPRITE_PATH or the CANDIDATES fallback chain) changes the Lua
           // dump output without any BTA format change.
-          const ver = parseText(await call(mode, "aseprite_version"));
+          const ver = parseText(await call(mode, "aseprite_version", {}));
           throw new Error(
             `BTA golden sha256 mismatch — aseprite reports "${ver.text ?? ver}". ` +
             `If only the Aseprite binary changed, re-baseline the hash; ` +

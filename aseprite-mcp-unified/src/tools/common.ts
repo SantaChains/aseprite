@@ -18,12 +18,31 @@ export function luaPathEquals(luaExpr: string, absPath: string): string {
 }
 
 export function luaOpen(absPath: string): string {
-  return `local spr = nil
+  const key = process.platform === "win32"
+    ? absPath.replace(/\\/g, "/").toLowerCase()
+    : absPath.replace(/\\/g, "/");
+  return `local __lua_path = "${luaPath(absPath)}"
+local __path_key = "${luaPath(key)}"
+local __disk_fp = file_fingerprint(__lua_path)
+local spr = nil
 for _, s in ipairs(app.sprites) do
   -- Normalize backslashes: s.filename on Windows uses backslashes while
   -- luaPath produces forward slashes. Comparing raw strings missed open
   -- sprites and re-opened stale copies from disk on every call.
   if ${luaPathEquals('(s.filename or ""):gsub("\\\\", "/")', absPath)} then spr = s break end
+end
+-- B56: in batch mode (SAVE_FILE ~= false) another process may have rewritten
+-- the file on disk. If the worker's in-memory copy no longer matches the disk
+-- fingerprint recorded at last open/save, drop the stale copy and reopen.
+-- Live mode (SAVE_FILE == false) NEVER auto-closes artist tabs.
+if spr and SAVE_FILE ~= false and __disk_fp then
+  local __prev_fp = _G.__mcp_disk_fp and _G.__mcp_disk_fp[__path_key]
+  if __prev_fp and __prev_fp ~= __disk_fp then
+    local ok_close = pcall(function() spr:close() end)
+    local still_open = false
+    for _, s in ipairs(app.sprites) do if s == spr then still_open = true break end end
+    if ok_close and not still_open then spr = nil end
+  end
 end
 if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprite file") end
 -- Ops like ChangePixelFormat target the active sprite; the reused copy may not
@@ -31,7 +50,9 @@ if not spr then spr = assert(app.open("${luaPath(absPath)}"), "Cannot open sprit
 app.activeSprite = spr
 -- Expose target sprite to pset() (declared in PRELUDE before local spr exists)
 -- so putPixel receives native pixel values for INDEXED/GRAY images.
-_G.__mcp_spr = spr`;
+_G.__mcp_spr = spr
+_G.__mcp_disk_fp = _G.__mcp_disk_fp or {}
+if __disk_fp and SAVE_FILE ~= false then _G.__mcp_disk_fp[__path_key] = __disk_fp end`;
 }
 
 export const MODE_MAP: Record<string, string> = {

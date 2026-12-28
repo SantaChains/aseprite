@@ -36,7 +36,7 @@ function decodeLuaQuoted(lit: string): string {
 }
 
 const charArb = fc.oneof(
-  { weight: 4, arbitrary: fc.constantFrom("\0", "\1", "\r", "\n", "0", "1", "7", "9", "\\", "\"", "\t", ".", "a", "中", "🌑", "]]") },
+  { weight: 4, arbitrary: fc.constantFrom("\u0000", "\u0001", "\r", "\n", "0", "1", "7", "9", "\\", "\"", "\t", ".", "a", "中", "🌑", "]]") },
   { weight: 1, arbitrary: fc.integer({ min: 1, max: 0x10ffff }).filter((c) => c < 0xd800 || c > 0xdfff).map((c) => String.fromCodePoint(c)) },
 );
 const validUnicodeStr = fc.array(charArb, { maxLength: 40 }).map((arr) => arr.join(""));

@@ -1,10 +1,42 @@
 import { z } from "zod";
-import { existsSync, mkdirSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, copyFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { fail, json, type ToolDef } from "./registry.js";
 import { findBridgeSourceDir, resolveAsepriteUserDir } from "../cli-setup.js";
+
+// Report which code this running MCP process is actually executing: the #1
+// cause of "I rebuilt dist but nothing changed" is an old long-lived server
+// process or an unrebuilt exe locked by a client connector.
+function runtimeBuildInfo(): Record<string, unknown> {
+  const entry = process.argv[1] ? resolve(process.argv[1]) : "";
+  let entryMtimeMs: number | null = null;
+  let entrySize: number | null = null;
+  try {
+    if (entry && existsSync(entry)) {
+      const st = statSync(entry);
+      entryMtimeMs = st.mtimeMs;
+      entrySize = st.size;
+    }
+  } catch { /* ignore */ }
+  const selfPath = fileURLToPath(import.meta.url);
+  const info: Record<string, unknown> = {
+    pid: process.pid,
+    runtime: (process.versions as Record<string, string | undefined>).bun ? "bun" : "node",
+    nodeVersion: process.version,
+    entry,
+    entryMtimeMs,
+    entrySize,
+    moduleFile: selfPath,
+    startedAt: new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString(),
+    uptimeSec: Math.round(process.uptime()),
+  };
+  if ((process.versions as Record<string, string | undefined>).bun) {
+    info.bunVersion = process.versions.bun;
+  }
+  return info;
+}
 
 // live_status is intentionally always visible (no domain, no capability gate):
 // it is the universal entry point for any agent/harness to diagnose why live
@@ -21,12 +53,13 @@ export const statusTools: ToolDef[] = [
     handler: async (args, ctx) => {
       if (typeof ctx.backend.liveStatus === "function") {
         const out = await ctx.backend.liveStatus({ claim: args.claim });
-        return json(out);
+        return json({ ...out, runtime: runtimeBuildInfo() });
       }
       // Pure batch backend (e.g. tests or HTTP batch-only): still report endpoints
       // from the shared registry so agents get actionable diagnostics.
       return json({
         ready: false,
+        runtime: runtimeBuildInfo(),
         backend: ctx.backend.kind,
         liveConnected: false,
         directive: "This MCP session runs the headless batch backend only (edits files on disk, not an open GUI canvas).",
@@ -63,7 +96,7 @@ export const statusTools: ToolDef[] = [
         // Also sync repo build-ui portable bridge when present next to exe.
         const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
         candidates.push(join(repoRoot, "build-ui", "bin", "extensions", "aseprite-mcp-unified-bridge"));
-        for (const dir of candidates) {
+        for (const dir of [...new Set(candidates)]) {
           if (!existsSync(dir)) continue;
           try {
             mkdirSync(dir, { recursive: true });

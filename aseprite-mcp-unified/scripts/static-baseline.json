@@ -1,0 +1,5 @@
+{
+  "comment": "Static quality ratchet: numbers may only improve (missing descriptions down, core bytes capped). Update deliberately in the same PR when shrinking the baseline.",
+  "maxUndescribedParams": 252,
+  "maxCoreListBytes": 35000
+}

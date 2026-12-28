@@ -4,13 +4,12 @@
 
 import type { Backend, BackendKind, ExecOpts, LiveOnly } from "./types.js";
 import type { ScriptResult } from "../core/result.js";
-import type { BatchBackend } from "./batch.js";
 import type { LiveBackend } from "./live.js";
 
 export class BackendRouter implements Backend, LiveOnly {
   constructor(
     private readonly live: LiveBackend,
-    private readonly batch: BatchBackend,
+    private readonly batch: Backend,
   ) {}
 
   get active(): Backend {

@@ -24,8 +24,8 @@ maybe("protocol integrity on real Aseprite (B50 escape roundtrip, B52 nonce isol
       const backend = new BatchBackend(ASEPRITE!, { worker: workerMode, timeoutMs: 30_000 });
       backends.push(backend);
       const samples = [
-        "a\012", "\099", "\07", "\000", "\0", "plain", "q\"\\r\n\\n",
-        "中文🌑\0尾", "]]", "--comment", "\0\0\0", "9\0001",
+        "a\u000012", "\u000099", "\u0007", "\u0000", "plain", "q\"\\r\n\\n",
+        "中文🌑\u0000尾", "]]", "--comment", "\u0000\u0000\u0000", "9\u00001", "\\012",
       ];
       const luaArray = samples.map((s) => `"${luaEscape(s)}"`).join(", ");
       const script = `local arr = { ${luaArray} }\n` +

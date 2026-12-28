@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LiveBackend } from "../../src/backend/live.js";
 import { BackendRouter } from "../../src/backend/router.js";
+import { seedScriptAccess } from "../../src/cli-setup.js";
 import { BatchBackend } from "../../src/backend/batch.js";
-import { RESULT_MARKER } from "../../src/core/result.js";
 import type { ScriptResult } from "../../src/core/result.js";
 
 // Real-Aseprite live e2e: spawns a GUI Aseprite running a scripted fake
@@ -154,8 +154,18 @@ maybe("live e2e (real GUI Aseprite)", () => {
 
     const clientPath = join(clientDir, "live_client.lua");
     await (await import("node:fs/promises")).writeFile(clientPath, clientLua(clientDir, live.boundPort), "utf-8");
+    // Run the scripted GUI client in an isolated profile (ASEPRITE_USER_FOLDER
+    // overrides both portable and %APPDATA% dirs per resource_finder.cpp:174),
+    // pre-seeding script_access = 31 for clientPath's SHA1 so WebSocket/io.open
+    // never trigger a permission dialog or read/write the real user ini.
+    const guiProfile = join(dir, "gui-profile");
+    mkdirSync(guiProfile, { recursive: true });
+    seedScriptAccess(join(guiProfile, "aseprite.ini"), clientPath);
     const { spawn } = await import("node:child_process");
-    ase = spawn(ASEPRITE_GUI!, ["--script", clientPath], { cwd: clientDir });
+    ase = spawn(ASEPRITE_GUI!, ["--script", clientPath], {
+      cwd: clientDir,
+      env: { ...process.env, ASEPRITE_USER_FOLDER: guiProfile },
+    });
     ase.stdout?.on("data", (d) => { out.push(d.toString()); });
     ase.stderr?.on("data", (d) => { out.push(d.toString()); });
     ase.on("exit", (code) => { out.push(`[aseprite exited code=${code}]`); ase = null; });
@@ -369,7 +379,7 @@ ok_result({ p = app.pixelColor.rgba(img:getPixel(3, 5)), q = app.pixelColor.rgba
     expect(ln.ok, ln.error).toBe(true);
 
     // Clean up the noise test side effect if any and verify batch noise returns identical pixels.
-    const bn = await router.batch.exec(`local s = Sprite(16, 16, ColorMode.RGB)
+    const bn = await batch.exec(`local s = Sprite(16, 16, ColorMode.RGB)
 local img = fxd.noise({ width = 16, height = 16, seed = 42, scale = 4, octaves = 3, colorA = "#000000", colorB = "#ffffff" })
 ok_result({ p = app.pixelColor.rgba(img:getPixel(3, 5)), q = app.pixelColor.rgba(img:getPixel(11, 9)) })`);
     expect(bn.ok, bn.error).toBe(true);

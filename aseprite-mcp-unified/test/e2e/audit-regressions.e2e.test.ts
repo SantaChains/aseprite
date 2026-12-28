@@ -49,7 +49,7 @@ maybe("audit regressions e2e (real Aseprite, worker)", () => {
 
   async function call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
     const tool = tools.get(name);
-    expect(tool, `tool ${name} exists`).toBeTruthy();
+    if (!tool) throw new Error(`tool ${name} does not exist`);
     return tool.handler(args, { backend });
   }
 

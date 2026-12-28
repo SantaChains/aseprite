@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
@@ -69,13 +70,22 @@ end
       // frame and silently exports a blank image.
       if (ext !== "gif" || args.frame !== undefined) cliArgs.push("--frame-range", `${frame - 1},${frame - 1}`);
       cliArgs.push("--save-as", output);
-      const prevMtime = existsSync(output) ? statSync(output).mtimeMs : 0;
+      // B58: never rely on mtimeMs increasing to detect overwrite (coarse fs
+      // timestamps or same-tick overwrites false-fail). Remove stale output
+      // first and verify a fresh non-empty file exists afterwards.
+      if (resolve(output) === resolve(file)) {
+        return fail("Export output path must differ from the source sprite file.");
+      }
+      try {
+        if (existsSync(output)) unlinkSync(output);
+      } catch (err) {
+        return fail(`Cannot remove previous export output at ${output}: ${(err as Error).message}`);
+      }
       try {
         await ctx.backend.cli(cliArgs);
-        // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame
-        // range); verify the artifact was actually (re)written, not just left over.
-        if (!existsSync(output) || statSync(output).mtimeMs <= prevMtime) {
-          return fail(`Export produced no new output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
+        // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame range).
+        if (!existsSync(output) || statSync(output).size <= 0) {
+          return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
         }
         return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }) });
       } catch (err) {

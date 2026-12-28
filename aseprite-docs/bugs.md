@@ -1237,7 +1237,7 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
         修复后通过 MCP stdio 工具重画成品 8 帧，逐像素读回比对 **11,482 个不透明像素 100% 匹配、0 误差**；GIF/PNG `scale:4` 输出 256×256。
   注意: 本轮重编了 `dist/`，未重编根目录 `aseprite-mcp.exe`（WorkBuddy 当前 MCP 进程 PID 28408 正在占用锁文件，强杀会断本会话连接）。
         存量 `aseprite-mcp.exe` 要吃到 B54/B55 修复，需在释放连接器后跑 `npm run compile` 并重连。
-- B56 | 高 | 未修复（登记） | batch 常驻 worker 的 `luaOpen` 跨进程复用旧内存 Sprite，读不到磁盘新内容且可能回写覆盖他人修改
+- B56 | 高 | 已修复（源码 + `dist` + 真机 e2e；根目录 exe 待解锁重编） | batch 常驻 worker 的 `luaOpen` 跨进程复用旧内存 Sprite，读不到磁盘新内容且可能回写覆盖他人修改
   复现: 进程 A（本会话 WorkBuddy 常驻 MCP worker）打开并绘制 `X.aseprite` 后保持 `app.sprites` 打开状态；另一个 MCP 客户端进程 B
         修改 `X.aseprite`（画 8 帧、`remove_frame`）并 `save` 落盘。回到进程 A 调 `read_pixels(frame:1)` / `view_sprite(frame:1)`
         返回**旧内存里的空白第 1 帧**（全透明），而磁盘文件第 1 帧实际有内容（新进程 `app.open` 验证有内容）。
@@ -1247,26 +1247,100 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
         batch worker 也会缓存内存副本导致与磁盘不一致。
   建议修复方向: worker 内记录每路径上次读/写时的文件 mtime（Node 侧 `statSync` 或桥接侧记录），`luaOpen` 发现磁盘 mtime 比
         缓存新且本副本无未保存改动时 `spr:close()` 后重新 `app.open`；或 batch 写工具操作完成后主动关闭非缓存 sprite 并文档化。
-- U21 | 易用性 | 登记 | 帧时长单位在相邻工具间不一致：`add_frame` 用秒（0.083），`set_frame_duration` 用毫秒（83）
+  实际修复（2026-12-28 第二轮）: 不用 mtime（同毫秒连续写入会漏判），改用 Lua 侧 `file_fingerprint`（文件 size + 头/1/4/1/2/尾 4 段各 4KB
+        采样，`.aseprite` zip 中央目录 CRC 在尾部故必变）。`_G.__mcp_disk_fp` 以规范化 `path_key`（正斜杠、Windows 小写）为键，在 `luaOpen`
+        复用命中或打开后记录、`save(spr)` 成功后刷新（防自我保存误判）。仅当 `SAVE_FILE ~= false`（batch）且磁盘指纹与记录不一致时
+        `pcall` 关闭旧 `spr` 并复查 `app.sprites` 已移除后重开；live 模式（`SAVE_FILE == false`）绝不自动关画师标签页。
+        自抓险情：`path_key` 内 `gsub` 反斜杠在 TS 模板中少转义一层，被 `lua-syntax.test.ts` 真机 `load()` 当场拦下（`unfinished string`），已修正。
+  验证: 反向补丁（临时去掉指纹重开判断）后新测试恰在读到旧红色像素处失败；恢复后 `worker-cache-and-ergonomics.e2e.test.ts` 验证
+        跨 worker A/B 与 process 三种写入者交替改同一文件，A 立即读到新颜色且不覆盖 B 新增的帧（帧数、帧时长保持）。
+- U21 | 易用性 | 已修复（源码 + `dist` + 测试） | 帧时长单位在相邻工具间不一致：`add_frame` 用秒（0.083），`set_frame_duration` 用毫秒（83）
   详情: 两者都在 core 域。`add_frame` 描述 `Seconds`（0.083 秒），`set_frame_duration` 描述 `Milliseconds`（`layers.ts:143`，
         内部除以 1000）；`list_frames`（quality 域）又返回秒。模型极易把 83 传给 `add_frame`（每帧 83 秒）或把 0.083 传给
         `set_frame_duration`（0.083 毫秒）。建议统一为毫秒或在参数名/描述首行显著标注单位，并互相在描述里点名对方单位。
-- U22 | 易用性 | 登记 | `pixel_map` 与 `read_pixels` 键名语义不通用、`drawn` 计数包含擦除像素
+  修复: `add_frame` 新增首选 `durationMs`（毫秒），旧 `duration` 保留兼容并标注 LEGACY（两者同传报错），返回补 `durationMs`；
+        `set_frame_duration` 强化毫秒警示与参数描述；`list_frames` 保留 `duration` 同时新增 `durationMs`（保留其 quality 域不挤占 core）。
+        新增 core 工具 `add_frames({count:1-256, empty, durationMs})` 单事务单保存批量加帧（core 工具数随之 +1，默认 batch 工具数现为 27）。
+        `instructions.ts`/`prompts.ts`/`README.md` 已同步毫秒约定。
+- U22 | 易用性 | 已修复（源码 + `dist` + 测试） | `pixel_map` 与 `read_pixels` 键名语义不通用、`drawn` 计数包含擦除像素
   详情: ① `pixel_map` 输入键（如 `k`）画完再 `read_pixels` 读回时，后者按自己出现顺序重排紧凑键（`a/b/c`），模型若按原键名
         理解读回结果会误判颜色——按 hex 值理解才对。② 传 `palette:{"x":"#00000000"}` 整帧 64×64（含透明格）覆盖时，透明擦除格
         也计入返回值 `drawn`（64×64 全量返回 `drawn:4096`）。工具描述未说明 `drawn` 是"非 `.`/空格条目数（含擦除）"。
   建议: `pixel_map` 描述补一句 `drawn` 口径；`read_pixels` 返回中可附 `keyNote` 提示键名局部有效。
-- U23 | 易用性 | 登记 | 大像素矩阵 `rows` 由模型逐行手抄极易掉行；`pixel_map` 无整批多帧入口
+  修复: `pixel_map` 描述首段明确 `drawn` 含擦除格（`.`/空格不计），返回值同时给 `drawn, erased, matrixRows, matrixCols, spriteWidth, spriteHeight, spriteFrames, writtenFrames`（多帧另附 `perFrame`）；
+        `read_pixels` 描述强调键名每次按频率重排并返回 `keyNote`。顺带修复 `x`/`y` 的 `.default(0)` 覆盖 `jsonFile` 内偏移的问题。
+- U23 | 易用性 | 已修复（源码 + `dist` + 测试） | 大像素矩阵 `rows` 由模型逐行手抄极易掉行；`pixel_map` 无整批多帧入口
   详情: 8 帧动画每帧 64×64=4096 字符矩阵，模型直接抄进工具参数两次出现漏 1 行（`drawn:4032 = 63×64`）导致整帧错行与旧像素残留。
         同时 `pixel_map` 的 `frame` 只收单个整数（无 `frames` 数组），`add_frame` 一次只能加 1 帧，画 N 帧要 N+ 次往返，
         每次 `pixel_map` 都整文件 `save(spr)`（batch 常驻 worker 下单次 20ms 左右尚可接受）。本次最终改用本地脚本直接通过 MCP
         stdio JSON-RPC `tools/call` 传精确数组解决（零转写误差）。建议后续给 `pixel_map` 增 `rowsFile`/`jsonFile` 输入（从本地文件
         读 palette+rows，像 Claude Code 读文件一样避免 token 膨胀与手抄错），并支持 `add_frames({count, empty, duration})`。
-- U24 | 易用性 | 登记 | 其他小摩擦汇总（枚举数字字符串、indexed 色板外颜色静默吸附、critique 小画布留白过大）
+  修复: `pixel_map` 新增 `rowsFile`（去 BOM、兼容 CRLF）、`jsonFile`（支持 `{palette, rows...}` 或 `{palette, frames:[...]}`）、`frames` 数组
+        与 `createFrames:true` 自动补空帧（事务内 `spr:newEmptyFrame()`）。全部非空帧在**同一个 `app.transaction` + 一次 `save(spr)`** 内落盘；
+        越界帧未开 `createFrames` 在事务前报错零部分写入。互斥输入（`rowsFile`/`rows`/`frames`/`jsonFile` 冲突、重复 frame 号）前端拒绝且不执行脚本；
+        文件上限 8MB、`resolveUserPath` 防穿越、总像素上限 131072。颜色编码去重为共享 `cols` 表，像素只传 `{x,y,colorIndex}` 三元组压缩体积。
+- U24 | 易用性 | 已修复（源码 + `dist` + 测试） | 其他小摩擦汇总（枚举数字字符串、indexed 色板外颜色静默吸附、critique 小画布留白过大）
   详情: ① `get_sprite_info` 的 `colorMode:"2"`、`blendMode:"3"`、`aniDir:"0"` 是字符串化枚举值，首次使用要背映射。
         ② INDEXED 模式下画色板外的 hex 会静默取最近色吸附（实测 `#ff00ff` 画成品红邻近色仍返回 ok，无 warning）；色板第 0 槽为
         默认 `transparentColor` 透明槽，`set_palette` 直接覆写第 0 槽颜色但不改 `transparentColor`，用户若把主色放第 0 槽虽经
         B55 修复后由 `palette_index` 跳过透明槽改为近似色，但色板设计本身仍是坑——建议 `set_palette` 对 indexed sprite 提示
         `transparentColor` 槽位或在描述中说明。③ `view_sprite({critique:true})` 在 16×16 小图上输出约 1512×368 大面板，sprite
         只占每格左上角一小块，大量空白棋盘格浪费视觉面积（64×64 正常）。
+  修复: ① `get_sprite_info`/`list_layers`/`get_palette` 返回可读字符串（`colorMode:"indexed"`、`blendMode:"normal"`、`aniDir:"forward"`、
+        `frames[i].durationMs`），并保留 `*Id` 数值字段兼容；`blend_mode_name` 以显式 32 个 canonical 键反查保证 `SRC_OVER→"normal"` 且不受 `pairs` 顺序影响。
+        ② `pixel_map` 在 INDEXED 下检测非透明输入色是否精确存在于色板（跳过 `transparentColor`），吸附时在返回值附 `snappedColors`（前 12 个 hex）
+        与 `paletteWarning`；`set_palette` 检测 `transparentColor` 槽 alpha>0 返回 `warning`，新增 `transparentIndex` 参数可直接设定透明槽；
+        `get_palette` 返回 `transparentColor` 与 `colorMode`。③ `view_sprite({critique:true})` 自动缩放改为 `max(6, min(20, floor(256/max(gw,gh))))`，
+        16×16 评审表宽度从约 1512px 降至约 1064px（64×64 仍保持 scale=6 不变）。
+  附带改进: `ToolDef` 支持 MCP `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）并在 `tools/list` 透传（核心读写/创建工具已标注）；
+        `static-check.mjs` 实测 `readOnlyHint:true` 工具不产生 `{mutating:true}` exec 或 `save(spr)`。
+
+### 静态质量、Debug 链路与测试体系整改（2026-12-28 第二轮，方案文档 `aseprite-docs/mcp-debugging-static-quality-and-testing.md`）
+
+- B57 | 高 | 已修复（worker/process/live 三链路 + 真机 e2e） | Lua 运行时报错只有 PRELUDE 后的 chunk 行号或裸 `main.lua:NNN`，无法定位到工具入参体第几行，且缺 traceback
+  复现: 任一 Lua 工具 body 第 3 行报错，或 `target_cel` 等 helper 在 `PRELUDE`（第 100+ 行）内部 `error()`，返回的错误只有 chunk 内部行号；
+        live 桥报错则显示 `main.lua:598`（实际是工具脚本行号却被当成桥文件行号），排查靠肉眼数行。
+  根因: ① `wrapScript`/`WORKER_SCRIPT` 用裸 `pcall` 只返回 `tostring(e)`，丢弃 traceback；② chunk 内行号包含 ~590 行 `PRELUDE` 偏移；
+        ③ live `_eval` 用 `chunkname = "@"..SELF_PATH`（为匹配 `security.cpp` `get_script_filename` 的 SHA1 权限白名单，**不能改这个 chunkname**），
+        错误路径显示为桥自身路径；④ `live.ts` 中 `_eval` Lua 异常经 `sendOp` 抛出后走 `catch` 分支直接 `return error: msg`，绕过了放在正常返回路径后的 `mapLuaError`
+        ——这一点是真机 `bridge-main` e2e 抓出来的，mock 单测没覆盖 `sendOp` reject 路径。
+  修复: ① `wrapScript` 与 `WORKER_SCRIPT` 改用 `xpcall(..., function(e) return tostring(e).."\n"..debug.traceback("", 2) end)`。
+        ② 导出由 `PRELUDE` 实际文本长度计算的 `INNER_BODY_START_LINE`（当前 596）与 `PROCESS_BODY_START_LINE`（597），`result.ts` 新增
+        `mapLuaError(rawError, body, bodyStartLine)`：优先匹配桥预映射头 `mcp body line N`，否则从 traceback 的 `:行号:` 中找第一个落在 body 行区间的
+        行（天然处理 PRELUDE helper 内抛错定位到最内层 body 调用行），输出 `body line N (chunk line M): 消息\n  > 出错源码行\n  called from body line(s): ...`。
+        非脚本错误（`LIVE_NOT_CONNECTED`、超时等）原样返回。③ `main.lua` `_eval` 改用 `xpcall` + `errHandler` 在桥内预映射 `bodyStartLine` 并保留完整 traceback，
+        `if not ok then error(e, 0) end`（level=0 防止前缀被剥）；桥版本与 `package.json` 升至 **0.2.1**。④ `live.ts` 在 `catch` 与 `parseResult` 两处都调用 `mapLuaError`。
+  验证: `bridge-main.e2e.test.ts` 新增真实扩展宿主 B57 用例（body 第 3 行抛错与 `PRELUDE` `target_cel` 越界抛错均精确返回 body line 3 与源码行），7/7 通过；
+        worker/process 双模式 e2e 验证行号、源码摘录、helper 调用栈与 `ASEPRITE_MCP_DUMP_LUA=1` 落盘脚本文件；`mapLuaError` 纯函数单测覆盖非脚本错误透传。
+        反向补丁把 `mapLuaError` 改为直接 `return rawError` 后相关测试 3 条断言全部变红。
+- B58 | 中 | 已修复（源码 + `dist` + 真机 e2e） | `export_image` CLI 分支用 `mtimeMs` 是否变新判断导出成功，粗粒度时间戳或同 tick 覆盖下误判失败
+  复现: 目标 PNG 已存在时立即再次导出覆盖，若文件系统 mtime 精度较粗（或导出前后处于同一 mtime 粒度窗口），新文件已写出但
+        `statSync(output).mtimeMs > prevMtime` 为 false，旧校验据此误判 `Export produced no output` 失败。
+  根因: `export.ts` 旧逻辑比较导出前后 `statSync(output).mtimeMs > prevMtime`，依赖文件系统时间戳精度与墙上时钟。
+  修复: 先校验 `resolve(output) !== resolve(file)`（禁止覆盖源 sprite 本身），导出前删除已存在的 `output` 旧文件，导出后只检查 `existsSync(output) && statSync(output).size > 0`。
+  验证: e2e 预写 `"STALE_GARBAGE_BYTES"` 并 `utimesSync` 调成固定时间后覆盖导出，成功产出 32×32 PNG 且内容更新；`output===file` 返回 `isError:true`。
+- B59 | 中 | 已修复（typecheck 门禁 + 测试 profile 隔离） | 测试目录长期游离在 `tsc` 之外掩盖 6 处严格模式非法八进制转义及多处类型错误；部分 e2e/unit 裸起 Aseprite 未隔离 `ASEPRITE_USER_FOLDER`
+  详情: `tsconfig.json` 原先 `exclude:["test"]`，vitest 走 esbuild 只剥类型不检查。补建 `tsconfig.typecheck.json`（`include:["src","test"]`）后一次暴露：
+        `protocol-integrity`/`property-fuzz` 中 `"\012"` 风格八进制转义在 ESM 严格模式非法（TS1487，原本意在测控制字节/NUL 协议边界，语义还被 `\012` 八进制偏移悄悄改变）；
+        `BatchOptions.spawnFn` 绑死 `typeof spawn` 重载导致测试桩不兼容；`BackendRouter` 构造参数绑死具体类 `BatchBackend` 而非 `Backend` 接口（违反 DIP）；
+        以及未用 import、访问 private `router.batch`、字面量 `7 as 0` 等约 25 处错误。
+        另外 `live.e2e.test.ts` 裸 spawn GUI 不带 `ASEPRITE_USER_FOLDER` 会读写用户真实 ini 并可能弹权限框；`lua-syntax.test.ts` 调 `aseprite -b` 同样未注入。
+  修复: ① 八进制字符串全部改为显式 `"\u0000"`/`"\u0012"`/`"\u0007"` 并补字面反斜杠 `"\\012"` 样本；② 新增 `SpawnLike` 最小签名类型、
+        `BackendRouter` 构造参数放宽为 `Backend` 接口，其余类型问题逐点修清，`noUnusedLocals`/`noUnusedParameters` 等 5 个 tsconfig 严格开关开启后 `src+test` **0 错误**；
+        ③ `live.e2e.test.ts` 创建隔离 `guiProfile` 并用 `seedScriptAccess(ini, clientPath)` 预写 `script_access=31` 后 spawn（实测通过、不弹窗、不碰真实 ini）；
+        `lua-syntax.test.ts` 注入临时 `ASEPRITE_USER_FOLDER`；④ `package.json` 新增 `typecheck`、`check:static`、`lint:fast`、`check` 与分层 `test`/`test:e2e`/`test:all`。
+  验证与门禁实绩（2026-12-28）:
+        - `npm run check`（`typecheck` + `check:static` + `lint:fast` + `test:all`）一次全绿：**35/35 测试文件、269/269 测试项通过，总耗时 63.18s**。
+          其中 Vitest `projects` 分层：unit 26 文件 **166 项 4 workers 并行约 10.4s**（原串行 30.76s），e2e 单 worker 串行。
+        - `scripts/static-check.mjs`（零新增依赖）8 组规则全过：87 工具名唯一、schema 全 `type:object`+`additionalProperties:false`、
+          参数 `.describe()` 缺失基线棘轮（261 → **252**，446 参数覆盖率 **43.5%**，只减不增，配置在 `scripts/static-baseline.json`）、时间参数单位显式、
+          默认 core `tools/list` 字节预算（batch 27 工具 **25,908B** < 35KB 预算）、Lua AST 模板规则（禁裸字符串 `:method()`、禁 `onTick`、禁裸 `pcall(io.open, ...)`、
+          字符串参数禁无转义插值 Lua——顺手给 `fx.ts` `outline` 的 `place/matrix` 补上 `luaEscape` 纵深防御）、`_G` 导出白名单、`readOnlyHint` 运行时不变异实测、`INNER_BODY_START_LINE` 不变量。
+        - 新增排错 CLI：`node scripts/mcp-call.mjs --tool <name> --args '{}' [--args-file x.json] [--save-images dir] [--bin aseprite-mcp.exe] [--list-tools]`，
+          默认自动回退仓库 `ASEPRITE_PATH` 并在子进程启动失败时附带 stderr 末尾诊断；单次调用 `live_status` 实测 1.28s 正常返回。
+        - `live_status` 新增 `runtime` 运行时构建指纹（pid、runtime、nodeVersion、entry、entryMtimeMs、entrySize、startedAt、uptimeSec），可立即识别旧 dist/exe 进程。
+        - 正在运行的 GUI 桥通过 `scripts/verify-live-bridge-021.mjs` 热重载从 0.2.0 升至 **0.2.1**，便携目录 `bridgeFilesInSync:true`、token 匹配、权限已授。
+        - **未完成的唯一动作**：根目录 `aseprite-mcp-unified/aseprite-mcp.exe` 被当前 WorkBuddy 会话运行中的 MCP 进程（pid 24832，监听 12378）锁定，
+          `npm run compile` 报 `failed to move ... EPERM`，按纪律不强杀本会话进程。`dist/` 与安装目录桥 Lua 已是最新；exe 内含的 TS 侧改动（B56/B57/B58/U21–U24）需在
+          WorkBuddy 断开/重连 `aseprite` 连接器（或关闭占用进程）后执行 `npm run compile` 并重新连接生效。
 

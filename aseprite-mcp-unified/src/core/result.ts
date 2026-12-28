@@ -46,3 +46,38 @@ export function parseResult(stdout: string, marker: string = RESULT_MARKER): Scr
   const first = parsed[0];
   return { ok: true, data: (first as Record<string, unknown>), stdout };
 }
+
+// Map a Lua chunk error (which counts lines including the shared PRELUDE) back
+// to the tool body line, attaching the failing source line and inner body callers.
+// Returns non-script errors (timeouts, LIVE_NOT_CONNECTED, etc.) unchanged.
+export function mapLuaError(rawError: string, body: string, bodyStartLine: number): string {
+  if (!rawError || !body || !Number.isFinite(bodyStartLine)) return rawError;
+  const lines = body.split(/\r?\n/);
+  const fmt = (bodyLine: number, chunkLine: number | null, msgText: string): string => {
+    if (bodyLine < 1 || bodyLine > lines.length) return rawError;
+    const src = (lines[bodyLine - 1] ?? "").trim();
+    let out = `body line ${bodyLine}${chunkLine ? ` (chunk line ${chunkLine})` : ""}: ${msgText}`;
+    if (src) out += `\n  > ${src.length > 160 ? src.slice(0, 157) + "..." : src}`;
+    const callers: number[] = [];
+    for (const m of rawError.matchAll(/:(\d+):\s+in\s/g)) {
+      const bl = Number(m[1]) - bodyStartLine + 1;
+      if (bl >= 1 && bl <= lines.length && bl !== bodyLine && !callers.includes(bl)) callers.push(bl);
+    }
+    if (callers.length) out += `\n  called from body line(s): ${callers.slice(0, 4).join(", ")}`;
+    return out;
+  };
+
+  const mLive = /^mcp body line (\d+):\s*([^\n]*)/m.exec(rawError);
+  if (mLive) return fmt(Number(mLive[1]), null, mLive[2].trim());
+
+  const firstLine = rawError.split("\n", 1)[0];
+  const hm = /^([^\n]+?):(\d+):\s*([\s\S]*)$/.exec(firstLine);
+  const msgText = (hm ? hm[3] : firstLine).trim();
+  for (const m of rawError.matchAll(/:(\d+):/g)) {
+    const ln = Number(m[1]);
+    if (ln >= bodyStartLine && ln < bodyStartLine + lines.length) {
+      return fmt(ln - bodyStartLine + 1, ln, msgText);
+    }
+  }
+  return rawError;
+}

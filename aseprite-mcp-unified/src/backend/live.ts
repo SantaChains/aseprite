@@ -12,13 +12,13 @@ import { mkdir, readdir, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { parseResult, type ScriptResult } from "../core/result.js";
+import { mapLuaError, parseResult, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
 import {
   registryDir as resolveRegistryDir, writeEndpointFile, removeEndpointFile,
   listLiveEndpoints, readPreferredPort, writePreferredPort, clearPreferredIfMatches,
 } from "../core/registry.js";
-import { innerScript } from "../lua/snippets.js";
+import { INNER_BODY_START_LINE, innerScript } from "../lua/snippets.js";
 import { BatchBackend } from "./batch.js";
 import { CAP, type Backend, type ExecOpts } from "./types.js";
 
@@ -301,7 +301,7 @@ export class LiveBackend implements Backend {
       // luaOpen (app.open fallback) and create_sprite calls Sprite(...), so they
       // can bootstrap the first tab themselves. checkExpect skips a nil expect;
       // post-run re-adoption below adopts the newly opened/created tab.
-      const args: Record<string, unknown> = { code: innerScript(body), ...(this.target ? { expect: this.target.id } : {}) };
+      const args: Record<string, unknown> = { code: innerScript(body), bodyStartLine: INNER_BODY_START_LINE, ...(this.target ? { expect: this.target.id } : {}) };
       if (opts.mutating) args.mutating = true;
       if (opts.lua) args.lua = true;
       if (opts.preserveActive ?? !opts.mutating) args.preserveActive = true;
@@ -314,9 +314,10 @@ export class LiveBackend implements Backend {
           this.target = null;
           return { ok: false, error: `${msg} Select the sprite again or call status to re-adopt.` };
         }
-        return { ok: false, error: msg };
+        return { ok: false, error: mapLuaError(msg, body, INNER_BODY_START_LINE) };
       }
       const r = parseResult((result.lines ?? []).join("\n"));
+      if (!r.ok && r.error) r.error = mapLuaError(r.error, body, INNER_BODY_START_LINE);
       if (r.ok && opts.mutating && this.opts.autosaveDir) this.noteDirty();
       if (typeof result.activeSpriteId === "string") {
         // Authoritative post-run active tab reported by the bridge. Track it on

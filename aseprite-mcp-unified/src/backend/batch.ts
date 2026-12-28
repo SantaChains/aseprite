@@ -4,22 +4,24 @@
 //             over stdin (eliminates per-call cold start). Validated on 1.3.18.
 // execFile argument arrays only — never a shell string (avoids ts-mcp injection).
 
-import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams, type SpawnOptions } from "node:child_process";
 import { writeFile, unlink, mkdtemp, rm } from "node:fs/promises";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { RESULT_MARKER, parseResult, type ScriptResult } from "../core/result.js";
+import { RESULT_MARKER, parseResult, mapLuaError, type ScriptResult } from "../core/result.js";
 import { logDebug } from "../core/security.js";
-import { innerScript, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
+import { INNER_BODY_START_LINE, innerScript, PROCESS_BODY_START_LINE, wrapScript, WORKER_SCRIPT } from "../lua/snippets.js";
 import { CAP, type Backend, type ExecOpts } from "./types.js";
+
+export type SpawnLike = (command: string, args: readonly string[], options?: SpawnOptions) => ChildProcessWithoutNullStreams;
 
 export interface BatchOptions {
   worker?: boolean;
   timeoutMs?: number;
-  /** Injectable spawn for unit tests (fake worker process). */
-  spawnFn?: typeof spawn;
+  /** Injectable spawn for unit tests (fake worker process). Non-overloaded minimal signature. */
+  spawnFn?: SpawnLike;
   /** Isolated user profile dir for headless children (ASEPRITE_USER_FOLDER). */
   profileDir?: string;
 }
@@ -46,7 +48,7 @@ export class BatchBackend implements Backend {
   private readonly aseprite: string;
   private readonly useWorker: boolean;
   private readonly timeoutMs: number;
-  private readonly spawnFn: typeof spawn;
+  private readonly spawnFn: SpawnLike;
   private readonly profileDir: string;
 
   private worker: ChildProcessWithoutNullStreams | null = null;
@@ -62,7 +64,7 @@ export class BatchBackend implements Backend {
     this.aseprite = asepritePath;
     this.useWorker = opts.worker ?? true;
     this.timeoutMs = opts.timeoutMs ?? 60000;
-    this.spawnFn = opts.spawnFn ?? spawn;
+    this.spawnFn = opts.spawnFn ?? (spawn as SpawnLike);
     this.profileDir = opts.profileDir || process.env.ASEPRITE_MCP_HEADLESS_PROFILE
       || join(homedir(), ".aseprite-mcp-unified", "headless-profile");
   }
@@ -75,11 +77,25 @@ export class BatchBackend implements Backend {
     return { ...process.env, ASEPRITE_USER_FOLDER: this.profileDir };
   }
 
+  // Opt-in failed-script dump (ASEPRITE_MCP_DUMP_LUA=1) so a failure can be
+  // replayed directly with `aseprite -b --script <file>` outside MCP.
+  private withDump(r: ScriptResult, body: string): ScriptResult {
+    if (r.ok || !r.error || process.env.ASEPRITE_MCP_DUMP_LUA !== "1") return r;
+    try {
+      const p = join(tmpdir(), `aseprite-mcp-dump-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.lua`);
+      writeFileSync(p, wrapScript(body, RESULT_MARKER), "utf-8");
+      return { ...r, error: `${r.error}\n (script dump: ${p})` };
+    } catch {
+      return r;
+    }
+  }
+
   async exec(body: string, _opts?: ExecOpts): Promise<ScriptResult> {
     if (this.closed) return { ok: false, error: "backend closed" };
     if (this.useWorker) {
       try {
-        return await this.execWorker(body);
+        const rw = await this.execWorker(body);
+        return this.withDump(rw.ok || !rw.error ? rw : { ...rw, error: mapLuaError(rw.error, body, INNER_BODY_START_LINE) }, body);
       } catch (err) {
         const e = err as Error & { preDispatch?: boolean };
         // Only jobs proven never dispatched to the worker may be replayed in a
@@ -95,7 +111,8 @@ export class BatchBackend implements Backend {
       }
     }
     const marker = newMarker("__MCP_R_");
-    return this.execProcess(wrapScript(body, marker), marker);
+    const rp = await this.execProcess(wrapScript(body, marker), marker);
+    return this.withDump(rp.ok || !rp.error ? rp : { ...rp, error: mapLuaError(rp.error, body, PROCESS_BODY_START_LINE) }, body);
   }
 
   // ---- per-call process mode ----------------------------------------------

@@ -8,7 +8,7 @@
 
 ## 状态
 
-M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（GUI 构建实测）。M3a 调色板域 5 工具（预设/量化/重映射/颜色模式，颜色入口函数自 handlers.lua 吸收进 Lua 单源）；M3b 质量域 4 工具（lint/边界/帧对比/颜色直方图，连通性分析在 TS core 可单测）；M3d 动画域 8 工具（内容锚定 tween 位置/透明度/缩放、正弦摆动、cel 定位、tag CRUD、帧复制，easing 曲线入单源）+ 帧插值；M3e 原生滤镜域 7 工具（描边/HSL/亮度对比度/反色/卷积/最优调色板提取，激活目标 + 选区作用域）；M3f slices 域 4 工具（CRUD + 9-patch/pivot/data + slice 区域像素读取）；M3g 导出域 2 工具（export_layer 引擎内单层渲染导出、export_tag 按 tag 导出帧序列/sheet）。M3 收尾批 16 工具：transform 域 4（翻转/旋转/平移环绕/层重排）、tilemap 域 5（tilemap 层/tileset 编辑/铺格/读取/信息，引擎绑定逐一核实）、scene 1（跨 sprite 层拷贝）、text 域 3（位图字体 TS 光栅化，内置 5×7 ASCII 字体 `builtin5x7` 开箱即用 + font.json 引擎零依赖 + node:zlib PNG 解码）、drawing 域 3（Bayer 4x4 抖动渐变、draw_pixels 对称绘画）。billybasso 升级：export_bta——BTA v2 运行时二进制导出（magic/版本/段表/deflate RGBA/层元数据/帧层索引去重/tag/CRC32 尾，见 docs/../BTA-EXPORT-GUIDE.md §6 与 aseprite-docs/BTA-EXPORT-GUIDE.md §10），自研引擎资产管线的运行时格式。共 73 工具，默认只暴露 core 域，冷门域按需自动启用（`ASEPRITE_MCP_TOOLS`，见环境变量表）。Godot/LDtk 导出等见路线图。
+M1（batch 后端 + 核心工具）与 M2（live 桥接 + 能力协商 + undo/autosave/watch）已落地，对真实 Aseprite 1.3.18 通过 e2e（GUI 构建实测）。M3a 调色板域 5 工具（预设/量化/重映射/颜色模式，颜色入口函数自 handlers.lua 吸收进 Lua 单源）；M3b 质量域 4 工具（lint/边界/帧对比/颜色直方图，连通性分析在 TS core 可单测）；M3d 动画域 8 工具（内容锚定 tween 位置/透明度/缩放、正弦摆动、cel 定位、tag CRUD、帧复制，easing 曲线入单源）+ 帧插值；M3e 原生滤镜域 7 工具（描边/HSL/亮度对比度/反色/卷积/最优调色板提取，激活目标 + 选区作用域）；M3f slices 域 4 工具（CRUD + 9-patch/pivot/data + slice 区域像素读取）；M3g 导出域 2 工具（export_layer 引擎内单层渲染导出、export_tag 按 tag 导出帧序列/sheet）。M3 收尾批 16 工具：transform 域 4（翻转/旋转/平移环绕/层重排）、tilemap 域 5（tilemap 层/tileset 编辑/铺格/读取/信息，引擎绑定逐一核实）、scene 1（跨 sprite 层拷贝）、text 域 3（位图字体 TS 光栅化，内置 5×7 ASCII 字体 `builtin5x7` 开箱即用 + font.json 引擎零依赖 + node:zlib PNG 解码）、drawing 域 3（Bayer 4x4 抖动渐变、draw_pixels 对称绘画）。billybasso 升级：export_bta——BTA v2 运行时二进制导出（magic/版本/段表/deflate RGBA/层元数据/帧层索引去重/tag/CRC32 尾，见 docs/../BTA-EXPORT-GUIDE.md §6 与 aseprite-docs/BTA-EXPORT-GUIDE.md §10），自研引擎资产管线的运行时格式。共 87 个内建工具（启用 `ASEPRITE_MCP_ALLOW_LUA=1` 时另注册 `run_lua`），默认只暴露 core 域（batch `tools/list` 实测 27 个工具、约 25.9KB JSON），冷门域按需自动启用（`ASEPRITE_MCP_TOOLS`，见环境变量表）。Godot/LDtk 导出等见路线图。
 
 ## 快速开始
 
@@ -60,8 +60,18 @@ MCP 客户端配置（Claude Desktop / Cursor / VS Code 等）：
 | `ASEPRITE_MCP_TOOLS` | `core` | 初始工具域：`core`（canvas/drawing/layers/palette/anim/export/view/script） / `all` / 逗号列表（quality fx slices transform tilemap scene text advanced_export）；隐藏域首次调用时自动启用 |
 | `ASEPRITE_MCP_TOOLS_LOCK` | unset | `1` 锁死自动启用：隐藏域调用返回错误与启用指引，需重启才生效 |
 | `DEBUG` | unset | `true` 输出 stderr 调试日志 |
+| `ASEPRITE_MCP_DUMP_LUA` | unset | `1` 时 batch 脚本执行失败自动把生成的完整 Lua 写到系统临时目录 `aseprite-mcp-dump-*.lua`，并在错误尾部附路径 |
 
 `aseprite-mcp-unified token [--new]` 子命令打印/轮换配对令牌。
+
+### 排查错误与质量门禁
+
+- **报错行号直接定位到工具参数体**：batch worker / 单次进程 / live 桥的 Lua 运行时报错都会映射回工具 body 的第 N 行并附源码摘录（含 `PRELUDE` helper 内部抛错时从 traceback 找最内层调用行），同时保留 traceback。
+- **批处理缓存不读脏**：常驻 worker 用 `size + 4×4KB` 内容指纹跟踪磁盘文件；外部进程改写 `.aseprite` 后下一次工具调用自动关闭旧内存副本并重开，绝不覆盖别人新增的帧（live 模式永不自动关闭画师标签页）。
+- **运行时构建指纹**：`live_status` 返回 `runtime`（pid、node/bun 版本、入口路径、`entryMtimeMs`、`entrySize`、启动时间），排查“改了代码但进程还在跑旧 dist/exe”一眼可辨。
+- **一键门禁**：`npm run check` = `typecheck`（含 `test/`，抓 vitest esbuild 掩盖的类型错误）+ `check:static`（`scripts/static-check.mjs` 8 组规则：参数 `.describe()` 只减不增、单位参数显式单位、core JSON 字节预算、Lua 模板反模式与 `_G` 白名单、`readOnlyHint` 实测不变异等）+ `lint:fast`（oxlint）+ `test:all`（Vitest projects：unit 4 worker 并行 ~10s，e2e 单 worker 串行，全量约 60s）。
+- **单次排错调用**：不启动 IDE、不长期占用连接即可调任意工具：
+  `node scripts/mcp-call.mjs --tool pixel_map --args-file payload.json --save-images tmp/`（或用 `--bin ./aseprite-mcp.exe` 测编译产物，`--list-tools` 列工具）。
 
 ## 架构
 
