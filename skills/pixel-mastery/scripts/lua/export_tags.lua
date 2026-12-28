@@ -43,10 +43,11 @@ if lfStr and lfStr ~= "" then
   for _, nm in ipairs(lib.split(lfStr, ",")) do layerFilter[nm] = true end
 end
 
--- Collect visible leaf image layers from BOTTOM to TOP so compositing (over) paints bottom first
+-- Collect visible leaf image layers from BOTTOM to TOP so compositing (over) paints bottom first.
+-- Aseprite Lua lists (sprite.layers and group.layers) already order index 1 = BOTTOM (stackIndex 1 = bottom).
 local leafLayers = {}
 local function collectLeaf(layers, parentVisible)
-  for i = #layers, 1, -1 do
+  for i = 1, #layers do
     local l = layers[i]
     local vis = parentVisible and l.isVisible
     if l.isGroup then
@@ -59,7 +60,6 @@ local function collectLeaf(layers, parentVisible)
   end
 end
 collectLeaf(sprite.layers, true)
-collectLeaf(sprite.layers)
 
 -- Composite specific source frame(s) of source sprite into an RGB canvas of size W*scale x H*scale
 local function renderFrameToCanvas(srcFrameNums, dstX, dstY, canvas, frameDurSecondsOut)

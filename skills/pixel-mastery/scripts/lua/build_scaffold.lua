@@ -56,7 +56,8 @@ local groupCount = 0
 for _, gname in ipairs(lib.split(lib.param("groups", ""), ",")) do
   local g = sprite:newGroup()
   g.name = gname
-  g.stackIndex = 1 -- stackIndex 1 = top of stack; placing each new group at top keeps list order bottom-to-top
+  -- sprite.layers is ordered bottom-to-top (stackIndex 1 = BOTTOM) and newGroup/newLayer
+  -- append to the top by default; keep creation order untouched so list order = bottom-to-top.
   groups[gname] = g
   groupCount = groupCount + 1
 end
@@ -72,7 +73,7 @@ for _, item in ipairs(lib.split(layerSpec, ",")) do
   if gname and groups[gname] then
     l.parent = groups[gname]
   end
-  l.stackIndex = 1 -- top of stack: first-listed layer stays bottom, later layers paint over it
+  -- Do NOT set stackIndex=1 here: stackIndex 1 is the BOTTOM layer in Aseprite.
   createdAny = true
 end
 if not createdAny and next(groups) == nil then

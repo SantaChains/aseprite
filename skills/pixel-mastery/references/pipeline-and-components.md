@@ -15,7 +15,7 @@
 - **Slice `center` 与 `pivot` 坐标均相对 slice 自身 `bounds` 左上角**（C++ `slice.h` 与 `doc_exporter.cpp` 已核实）：
   - 例：slice `bounds = {x=2,y=2,w=20,h=20}`，`center = Rectangle(4,4,12,12)`，`pivot = Point(10,10)`。
   - 无 center 时 `s.center` 返回 `nil`（`slice_class.cpp:63`）；写入时 `s.center = Rectangle(...)`、`s.pivot = Point(...)`。JSON 里 `center` 为 `{x,y,w,h}`，`pivot` 为 `{x,y}`，slice key 的 `"frame"` 为 **0-based**。
-- **图层顺序**：`sprite:newLayer()` 默认把新层加在父组末尾（Lua 表尾部，视觉更靠下）；把新层放到栈顶用 `l.stackIndex = 1`（`stackIndex` 1 = 最上层）。`build_scaffold.lua` 已按“参数列表顺序 = 从底到顶”排好层叠顺序。
+- **图层顺序（真机原生渲染实证，勿写反）**：`sprite.layers`（以及组内 `group.layers`）的 **index 1 / `stackIndex = 1` 是视觉最底层**，`stackIndex` 递增往上叠（索引 `#layers` 为顶层）。`sprite:newLayer()` / `newGroup()` 默认把新对象追加到顶部（表尾），所以按从底到顶的顺序依次创建即可，**不要画蛇添足设 `stackIndex = 1` 去“置顶”**。手动合成可见叶层时按 `1 → #layers` 正序绘制。`reorder_layer` 的 `position=1` 同理表示移到最底层。
 - **`saveCopyAs` 与活动标签**：`saveAs`/`saveCopyAs` 可能切换 `app.activeSprite`；保存导出用 `saveCopyAs` 后恢复 `app.activeSprite` 并 `app.fs.isFile(path)` 复核文件落盘（`pixel_lib.safeSaveCopy` 已封装）。不改绑源 `filename`、不弄脏 saved 状态。
 - **`app.fs.makeAllDirectories(path)` 收目录路径**（不要传文件路径）；`--script-param key=value` 只在第一个 `=` 处分割，值里逗号安全。
 
