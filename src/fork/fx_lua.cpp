@@ -189,8 +189,9 @@ int Fx_noise(lua_State* L)
   fxd::NoiseParams p;
   p.width = optInt(L, 1, "width", 64);
   p.height = optInt(L, 1, "height", p.width);
-  p.periodX = optInt(L, 1, "periodX", optInt(L, 1, "scale", 8));
-  p.periodY = optInt(L, 1, "periodY", optInt(L, 1, "scale", 8));
+  const int scale = optInt(L, 1, "scale", 8);
+  p.periodX = optInt(L, 1, "periodX", scale);
+  p.periodY = optInt(L, 1, "periodY", scale);
   p.seed = optSeed(L, 1, "seed", 1);
   p.octaves = optInt(L, 1, "octaves", 1);
   p.gain = optNum(L, 1, "gain", 0.5);
@@ -401,19 +402,24 @@ int Fx_listOps(lua_State* L)
 int Fx_pixelate(lua_State* L)
 {
   doc::Image* srcImg = get_image_from_arg(L, 1);
-  int sw, sh;
-  const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
+  const bool hasOpts = lua_istable(L, 2);
+  if (!hasOpts && !lua_isnil(L, 2)) luaL_error(L, "fxd.pixelate opts must be a table");
 
   fxd::PixelateParams p;
-  if (lua_istable(L, 2)) {
+  if (hasOpts) {
     p.gw = optInt(L, 2, "gw", 32);
     p.gh = optInt(L, 2, "gh", 32);
     const std::string algo = optStr(L, 2, "algo", "box");
-    if (algo == "nearest") p.algorithm = fxd::PixelateAlgorithm::Nearest;
+    if (algo == "box") p.algorithm = fxd::PixelateAlgorithm::Box;
+    else if (algo == "nearest") p.algorithm = fxd::PixelateAlgorithm::Nearest;
     else if (algo == "kcentroid") p.algorithm = fxd::PixelateAlgorithm::KCentroid;
-    else p.algorithm = fxd::PixelateAlgorithm::Box;
+    else return luaL_error(L, "fxd.pixelate: unknown algo '%s' (expected box, nearest, or kcentroid)", algo.c_str());
   }
+  if (p.gw < 1 || p.gw > 8192 || p.gh < 1 || p.gh > 8192)
+    return luaL_error(L, "fxd.pixelate: gw and gh must be in 1..8192");
 
+  int sw, sh;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
   const fxd::PixelBuf out = fxd::pixelateRgba(src, sw, sh, p);
   pushRgbaImage(L, out, p.gw, p.gh);
   return 1;
@@ -437,21 +443,36 @@ int Fx_errdiffuse(lua_State* L)
         lua_pop(L, 1);
         break;
       }
-      if (lua_isinteger(L, -1)) {
-        const uint32_t v = uint32_t(luaL_checkinteger(L, -1));
-        palette.push_back(fxd::Color{ uint8_t(v & 0xff), uint8_t((v >> 8) & 0xff),
-                                      uint8_t((v >> 16) & 0xff), uint8_t((v >> 24) & 0xff) });
+      if (!lua_isinteger(L, -1)) {
+        lua_pop(L, 1);
+        return luaL_error(L,
+                          "fxd.errdiffuse: palette entries must be 0xRRGGBBAA integers (entry %d)",
+                          int(i));
       }
+      const lua_Integer iv = luaL_checkinteger(L, -1);
+      if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u) {
+        lua_pop(L, 1);
+        return luaL_error(L, "fxd.errdiffuse: palette entries must be in 0..4294967295");
+      }
+      const uint32_t v = static_cast<uint32_t>(iv);
+      palette.push_back(fxd::Color{ uint8_t(v & 0xff), uint8_t((v >> 8) & 0xff),
+                                    uint8_t((v >> 16) & 0xff), uint8_t((v >> 24) & 0xff) });
       lua_pop(L, 1);
     }
   }
+  if (palette.empty())
+    return luaL_error(L, "fxd.errdiffuse: palette must not be empty");
+  if (palette.size() > 1024)
+    return luaL_error(L, "fxd.errdiffuse: palette must hold at most 1024 entries");
 
   fxd::DiffusionKernel kernel = fxd::DiffusionKernel::FloydSteinberg;
   bool serpentine = true;
   if (lua_istable(L, 3)) {
     const std::string k = optStr(L, 3, "kernel", "fs");
-    if (k == "jjn") kernel = fxd::DiffusionKernel::JarvisJudiceNinke;
+    if (k == "fs") kernel = fxd::DiffusionKernel::FloydSteinberg;
+    else if (k == "jjn") kernel = fxd::DiffusionKernel::JarvisJudiceNinke;
     else if (k == "atkinson") kernel = fxd::DiffusionKernel::Atkinson;
+    else return luaL_error(L, "fxd.errdiffuse: unknown kernel '%s' (expected fs, jjn, or atkinson)", k.c_str());
     serpentine = !optBool(L, 3, "noserpentine", false);
   }
 
@@ -468,67 +489,95 @@ int Fx_errdiffuse(lua_State* L)
 // returns the painted IntGrid cells as an array.
 int Fx_autotile(lua_State* L)
 {
+  luaL_checktype(L, 1, LUA_TTABLE);
+  luaL_checktype(L, 2, LUA_TTABLE);
   fxd::IntGrid g;
-  if (lua_istable(L, 1)) {
-    g.w = optInt(L, 1, "w", 0);
-    g.h = optInt(L, 1, "h", 0);
-    lua_getfield(L, 1, "cells");
-    if (lua_istable(L, -1)) {
-      const lua_Integer n = lua_rawlen(L, -1);
-      g.cells.reserve(size_t(n));
-      for (lua_Integer i = 1; i <= n; ++i) {
-        lua_rawgeti(L, -1, i);
-        g.cells.push_back(int(luaL_optinteger(L, -1, 0)));
-        lua_pop(L, 1);
-      }
-    }
+  g.w = optInt(L, 1, "w", 0);
+  g.h = optInt(L, 1, "h", 0);
+  if (g.w < 1 || g.w > 8192 || g.h < 1 || g.h > 8192)
+    return luaL_error(L, "fxd.autotile: w and h must be in 1..8192");
+  if (int64_t(g.w) * int64_t(g.h) > (1 << 22))
+    return luaL_error(L, "fxd.autotile: w*h must be at most %d cells", (1 << 22));
+  lua_getfield(L, 1, "cells");
+  if (!lua_istable(L, -1)) {
     lua_pop(L, 1);
+    return luaL_error(L, "fxd.autotile: grid expects a cells array");
   }
+  {
+    const lua_Integer n = lua_rawlen(L, -1);
+    if (n != lua_Integer(g.w) * lua_Integer(g.h))
+      return luaL_error(L,
+                        "fxd.autotile: cells length (%d) must equal w*h (%d)",
+                        int(n), g.w * g.h);
+    g.cells.reserve(size_t(n));
+    for (lua_Integer i = 1; i <= n; ++i) {
+      lua_rawgeti(L, -1, i);
+      g.cells.push_back(int(luaL_optinteger(L, -1, 0)));
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
 
   std::vector<fxd::AutoTileRule> rules;
-  if (lua_istable(L, 2)) {
+  {
     const lua_Integer nr = lua_rawlen(L, 2);
     rules.reserve(size_t(nr));
     for (lua_Integer i = 1; i <= nr; ++i) {
       lua_rawgeti(L, 2, i);
-      if (lua_istable(L, -1)) {
-        fxd::AutoTileRule r;
-        r.pw = optInt(L, -1, "pw", 3);
-        r.ph = optInt(L, -1, "ph", 3);
-        r.matchValue = optInt(L, -1, "matchValue", 1);
-        r.outValue = optInt(L, -1, "outValue", 1);
-        r.chance = optNum(L, -1, "chance", 1.0);
-        r.checker = optInt(L, -1, "checker", 0);
-        r.modX = optInt(L, -1, "modX", 1);
-        r.modY = optInt(L, -1, "modY", 1);
-        r.modOffsetX = optInt(L, -1, "modOffsetX", 0);
-        r.modOffsetY = optInt(L, -1, "modOffsetY", 0);
-        r.groupId = optInt(L, -1, "groupId", 0);
-        lua_getfield(L, -1, "pattern");
-        if (lua_istable(L, -1)) {
-          const lua_Integer np = lua_rawlen(L, -1);
-          r.pattern.reserve(size_t(np));
-          for (lua_Integer j = 1; j <= np; ++j) {
-            lua_rawgeti(L, -1, j);
-            r.pattern.push_back(int(luaL_optinteger(L, -1, 0)));
-            lua_pop(L, 1);
-          }
-        } else {
-          // 规则未带 pattern => 默认通配 3x3 环(仅中心值门控)
-          r.pattern.assign(9, 0);
-          r.pw = 3;
-          r.ph = 3;
-        }
-        rules.push_back(r); // game-fx: B8 教训——读完全部字段必须入列
+      if (!lua_istable(L, -1)) {
         lua_pop(L, 1);
+        return luaL_error(L, "fxd.autotile: rules[%d] must be a table", int(i));
       }
+      fxd::AutoTileRule r;
+      r.pw = optInt(L, -1, "pw", 3);
+      r.ph = optInt(L, -1, "ph", 3);
+      r.matchValue = optInt(L, -1, "matchValue", 1);
+      r.outValue = optInt(L, -1, "outValue", 1);
+      r.chance = optNum(L, -1, "chance", 1.0);
+      r.checker = optInt(L, -1, "checker", 0);
+      r.modX = optInt(L, -1, "modX", 1);
+      r.modY = optInt(L, -1, "modY", 1);
+      r.modOffsetX = optInt(L, -1, "modOffsetX", 0);
+      r.modOffsetY = optInt(L, -1, "modOffsetY", 0);
+      r.groupId = optInt(L, -1, "groupId", 0);
+      if (r.chance < 0.0 || r.chance > 1.0)
+        return luaL_error(L, "fxd.autotile: chance must be in 0..1");
+      if (r.pw < 1 || r.pw > 31 || r.ph < 1 || r.ph > 31 ||
+          int64_t(r.pw) * r.ph > 961)
+        return luaL_error(L, "fxd.autotile: pw and ph must be in 1..31 (pattern at most 31x31)");
+      lua_getfield(L, -1, "pattern");
+      if (lua_istable(L, -1)) {
+        const lua_Integer np = lua_rawlen(L, -1);
+        if (np != lua_Integer(r.pw) * r.ph)
+          return luaL_error(L,
+                            "fxd.autotile: rules[%d] pattern length (%d) must equal pw*ph (%d)",
+                            int(i), int(np), r.pw * r.ph);
+        r.pattern.reserve(size_t(np));
+        for (lua_Integer j = 1; j <= np; ++j) {
+          lua_rawgeti(L, -1, j);
+          r.pattern.push_back(int(luaL_optinteger(L, -1, 0)));
+          lua_pop(L, 1);
+        }
+      } else {
+        // Rule without a pattern: default wildcard 3x3 ring (center gate only).
+        r.pattern.assign(9, 0);
+        r.pw = 3;
+        r.ph = 3;
+      }
+      lua_pop(L, 1);
+      rules.push_back(r); // game-fx: B8 lesson - push only after every field is read
       lua_pop(L, 1);
     }
   }
 
-  // arg 3 is a plain number (seed), not a table — read positionally.
+  // arg 3 is a plain number (seed), not a table - read positionally.
   uint32_t seed = 1;
-  if (lua_isnumber(L, 3)) seed = uint32_t(luaL_checkinteger(L, 3));
+  if (!lua_isnil(L, 3)) {
+    const lua_Integer iv = luaL_checkinteger(L, 3);
+    if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u)
+      return luaL_error(L, "fxd.autotile: seed must be in 0..4294967295");
+    seed = static_cast<uint32_t>(iv);
+  }
   const std::vector<int> out = fxd::autotileApply(g, rules, seed);
 
   lua_newtable(L);

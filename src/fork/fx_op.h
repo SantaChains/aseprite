@@ -61,7 +61,7 @@ enum class DisplaceMode { Linear = 0, Vector = 1, Angle = 2, Gradient = 3, Radia
 struct DisplaceParams {
   DisplaceMode mode = DisplaceMode::Linear;
   double strengthX = 16.0; // pixels, meaning depends on mode
-  double strengthY = 16.0; // pixels, used by Linear/Angle/Gradient
+  double strengthY = 16.0; // pixels, used by Linear/Vector/Gradient (Angle/Radial/Zoom use strengthX only)
   double mid = 0.5;
   double angleOffsetDeg = 0.0;
   double centerX = 0.5;
@@ -177,6 +177,8 @@ double evalPeriodicWiggle(double base, double amplitude, int cycles, uint32_t se
 enum class AnchorMode { Both, Start };
 
 struct CableParams {
+  // Note: the Lua binding (fx_lua.cpp Fx_cable) applies its own dynamic
+  // defaults (endpoints scaled to width/height), overriding these values.
   int width = 64;
   int height = 64;
   double x0 = 8.0;

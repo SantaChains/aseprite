@@ -629,7 +629,7 @@ PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelatePar
       for (int yy = y0; yy <= y1; ++yy) {
         for (int xx = x0; xx <= x1; ++xx) {
           const Color& c = src[size_t(yy) * srcW + xx];
-          if (c.a == 0) continue; // alpha 加权: 透明像素不参与(不拉黑)
+          if (c.a == 0) continue; // alpha-weighted: transparent pixels excluded (no darkening)
           r += int64_t(c.r) * c.a;
           g += int64_t(c.g) * c.a;
           b += int64_t(c.b) * c.a;
@@ -677,7 +677,7 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
              { -1, 1, 5.0 / 48 }, { 0, 1, 6.0 / 48 }, { 1, 1, 7.0 / 48 },
              { 2, 1, 5.0 / 48 }, { -2, 2, 1.0 / 48 }, { -1, 2, 3.0 / 48 },
              { 0, 2, 5.0 / 48 }, { 1, 2, 3.0 / 48 }, { 2, 2, 1.0 / 48 } };
-  } else { // Atkinson: 每抽头 1/8, 只扩散 6/8 的误差(柔和高光保护)
+  } else { // Atkinson: 1/8 per tap, only 6/8 of the error diffused (soft highlight protection)
     taps = { { 1, 0, 1.0 / 8 }, { 2, 0, 1.0 / 8 }, { -1, 1, 1.0 / 8 },
              { 0, 1, 1.0 / 8 }, { 1, 1, 1.0 / 8 }, { 0, 2, 1.0 / 8 } };
   }
@@ -690,7 +690,7 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
       const double ar = px[0], ag = px[1], ab = px[2], aa = px[3];
       if (aa <= 0.0) continue;
 
-      // 最近调色板色(RGBA 欧氏距离)
+      // Nearest palette color (RGBA euclidean distance).
       int best = 0;
       double bd = 1e30;
       for (size_t i = 0; i < palette.size(); ++i) {
@@ -734,6 +734,8 @@ namespace {
 
 // Pattern cell test against the source grid. Pattern coordinates are
 // centered: p(x,y) with pw/ph odd and the cell at the pattern center.
+// Precondition: the caller already checked src.get(cx, cy) == r.matchValue
+// (cheap center gate before this full neighborhood walk).
 bool patternMatches(const IntGrid& src, int cx, int cy,
                     const AutoTileRule& r)
 {
@@ -754,9 +756,7 @@ bool patternMatches(const IntGrid& src, int cx, int cy,
       }
     }
   }
-  // Pattern center must hold the value this rule paints.
-  const int center = src.get(cx, cy);
-  return center == r.matchValue;
+  return true;
 }
 
 } // namespace
