@@ -88,8 +88,10 @@ for (const mtName of Object.keys(RUNTIME.metatables).sort()) {
 
 // Synthetic members that C++ serves via custom __index (not __getters):
 // ImageIterator .x/.y getters (ImageIterator_index handles "x"/"y")
-classes.get("ImageIterator").props.set("x", true);
-classes.get("ImageIterator").props.set("y", true);
+const imageIter = classes.get("ImageIterator");
+if (!imageIter) throw new Error("runtime snapshot is missing the ImageIterator metatable; re-dump api-runtime.json");
+imageIter.props.set("x", true);
+imageIter.props.set("y", true);
 const SYNTHETIC_PROPS = { "ImageIterator.x": ["integer", "当前像素 X 坐标（只读，由自定义 `__index` 返回）"], "ImageIterator.y": ["integer", "当前像素 Y 坐标（只读）"] };
 const SYNTHETIC_READONLY = new Set(["ImageIterator.x", "ImageIterator.y"]);
 
@@ -149,11 +151,18 @@ if (JSON.stringify(ctorNames) !== JSON.stringify(runtimeFnGlobals)) {
   throw new Error(`Constructor set mismatch vs runtime: curated=[${ctorNames}] runtime=[${runtimeFnGlobals}]`);
 }
 
-// C++ static cross-check (informational only; runtime dump is ground truth for field existence).
+// C++ static cross-check (informational only; runtime dump is ground truth for
+// field existence). Count honest intersections: a runtime method "matched"
+// means a same-named luaL_reg entry exists under that metatable in the C++
+// sources (extractCppBindings returns { [metatable]: { methods, properties } }).
 const cpp = extractCppBindings();
 let cppMethodsMatched = 0;
-for (const [, c] of classes) for (const m of c.methods.keys()) if (m) cppMethodsMatched++;
 const totalRuntimeMethods = [...classes.values()].reduce((n, c) => n + c.methods.size, 0);
+for (const [cls, c] of classes) {
+  const cppMethods = cpp[cls]?.methods;
+  if (!cppMethods) continue;
+  for (const m of c.methods.keys()) if (m && cppMethods[m]) cppMethodsMatched++;
+}
 const totalRuntimeProps = [...classes.values()].reduce((n, c) => n + c.props.size, 0);
 
 // ---------------------------------------------------------------------------
@@ -498,7 +507,7 @@ fs.writeFileSync(path.join(OUT_DIR, "luacheck-globals.lua"), lcLua, "utf8");
 const md = [];
 md.push("# Aseprite Lua API 全量参考表");
 md.push("");
-md.push("> 本文件由 `aseprite-docs/lua-api/scripts/build-lua-api.mjs` 自动生成（字段与方法清单来自真机 `debug.getregistry()` 元表快照 `api-runtime.json`，共 **63 个元表**；参数与返回类型经 `src/app/script/*.cpp` C++ 源码核对）。勿手改生成表格；改类型与说明请改 `scripts/api-curated.mjs` 后重新生成。");
+md.push(`> 本文件由 \`aseprite-docs/lua-api/scripts/build-lua-api.mjs\` 自动生成（字段与方法清单来自真机 \`debug.getregistry()\` 元表快照 \`api-runtime.json\`，共 **${Object.keys(RUNTIME.metatables).length} 个元表**（映射为 ${classes.size} 个类）；参数与返回类型经 \`src/app/script/*.cpp\` C++ 源码核对）。勿手改生成表格；改类型与说明请改 \`scripts/api-curated.mjs\` 后重新生成。`);
 md.push(">");
 md.push("> 配套文件：中文上手与坑点指南 `README.md`、LuaLS 类型定义 `aseprite.d.lua`、Luacheck 全局字段表 `luacheck-globals.lua`。");
 md.push("");
@@ -551,7 +560,7 @@ md.push("| 字段 | 类型 | 说明 |");
 md.push("| --- | --- | --- |");
 md.push("| `app.command` | `AppCommand` | 按命令 ID 取 `Command`（命令 ID 区分大小写；不存在抛错） |");
 md.push("| `app.fs` | `AppFS` | 文件系统方法集（点号调用） |");
-md.push("| `app.os` | `AppOS` | 系统信息（9 个只读属性，**无方法**） |");
+md.push(`| \`app.os\` | \`AppOS\` | 系统信息（${osCls.props.size} 个只读属性，**无方法**） |`);
 md.push("| `app.params` | `table<string, any>` | `--script-param k=v` 传入的参数表 |");
 md.push("| `app.pixelColor` | `PixelColorLib` | 像素值编码工具表（**点号调用**） |");
 md.push("| `app.preferences` | `AppPreferences` | 偏好动态对象 |");
@@ -575,9 +584,9 @@ for (const m of [...classes.get("App").methods.keys()].sort()) {
 md.push("");
 
 // Dynamic subobjects details
-md.push("### `app.os` 9 个只读属性");
+md.push(`### \`app.os\` ${osCls.props.size} 个只读属性`);
 md.push("");
-md.push("`name` (`string`)、`version` (`string`)、`fullName` (`string`)、`windows` / `macos` / `linux` / `x64` / `x86` / `arm64` (`boolean`)。**没有 `app.os.getenv`**，环境变量用标准库 `os.getenv`。");
+md.push(`${[...osCls.props.keys()].sort().map((p) => `\`${p}\``).join("、")}（类型见 \`aseprite.d.lua\` 的 \`AppOS\`）。**没有 \`app.os.getenv\`**，环境变量用标准库 \`os.getenv\`。`);
 md.push("");
 md.push("## `app.pixelColor` 像素值编解码");
 md.push("");
@@ -600,7 +609,7 @@ md.push("- `json.decode` 返回的 `JsonObject` 是 `userdata`（不是 Lua tabl
 md.push("");
 md.push("## `fxd` 程序化生成器（本 fork 扩展）");
 md.push("");
-md.push("`fxd` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 `fxd`），9 个函数键如下：");
+md.push(`\`fxd\` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 \`fxd\`），${Object.keys(FXD_TABLE).length} 个函数键如下：`);
 md.push("");
 md.push("| 函数 | 参数 | 返回 | 说明 |");
 md.push("| --- | --- | --- | --- |");

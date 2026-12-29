@@ -21,12 +21,18 @@ function findLuaLs() {
     if (!dir) continue;
     for (const n of names) candidates.push(path.join(dir, n));
   }
-  // Zed auto-installed Lua extension server
+  // Zed auto-installed Lua extension server; version directories move, so
+  // discover any nested lua-language-server-* dir instead of pinning a version.
   const zedWork = path.join(os.homedir(), "AppData", "Local", "Zed", "extensions", "work", "lua");
   if (fs.existsSync(zedWork)) {
     for (const entry of fs.readdirSync(zedWork).sort().reverse()) {
-      for (const n of names) candidates.push(path.join(zedWork, entry, "lua-language-server-3.15.0", "bin", n));
       for (const n of names) candidates.push(path.join(zedWork, entry, "bin", n));
+      const entryDir = path.join(zedWork, entry);
+      let subdirs = [];
+      try { subdirs = fs.readdirSync(entryDir).filter((d) => d.startsWith("lua-language-server-")); } catch { /* unreadable entry */ }
+      for (const sub of subdirs.sort().reverse()) {
+        for (const n of names) candidates.push(path.join(entryDir, sub, "bin", n));
+      }
     }
   }
   for (const c of candidates) {

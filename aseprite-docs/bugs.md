@@ -1410,3 +1410,95 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
   - 用户点名 5 项仍未实施：ESLint 类型感知规则、CodeQL 自定义 pack（**修正定位**：CodeQL 官方不支持 Lua 提取器，正确定位为对 TS 源码的 `javascript-typescript` 污点包，source=handler `args`、sink=`backend.exec` Lua 字符串、sanitizer=`luaEscape`/`luaPath`/`luaColor`）、Stryker 变异测试、`outputSchema`/`structuredContent`、`noUncheckedIndexedAccess` 扩面。
   - 另补齐此前散落或暂缓的 5 类未做/边界项，确保对话里之外没有暗账：① `exactOptionalPropertyTypes` 暂缓与 `isolatedModules` 未开；② MCP 无 CI GitHub Actions workflow；③ fuzz 目前只覆盖 `parseBta`（`decodePng`/`parseHexGrid`/`parseLospec` 未建 target）；④ 结构化 JSONL 计时日志 `ASEPRITE_MCP_LOG_FILE` 未落地；⑤ A8 残余为已接受设计权衡（单例 WS 网关明确不做）与低优先增强（纯 live 内存 sheet/tag 打包导出）。
 
+
+
+## 2026-12-29（第二审计轮）B60–B64（fork C++）+ U26–U53（mcp-unified）全量审计与修复
+
+审计方式：src/fork/ 逐行人工审计 + 三个并行子审计（后端/核心、tools/ 全域、Lua 桥与脚本管线），以本仓 C++ 源码为 API 语义准绳；发现即修，全部经门禁验证。基线 `npm run check` **38 文件 280/280 全绿**（2026-12-29 17:32 复核补齐后 **39 文件 281/281**，含新增 `bridge-truncation` 回归；`fx-op-tests` 复跑 all passed，lua-api 生成器 + LuaLS 0 problems）；fork 侧 `fx-op-tests` 全过 + `app-lib` 增量重链通过。桥已 `setup` 重同步（doctor `ok:true` / `bridgeFilesInSync:true`），运行中的 GUI 桥需 reload_bridge 或重启 Aseprite 生效。
+
+### fork C++（src/fork/）
+
+- B60 | 高 | `fxd.pixelate` 参数未校验 → 崩溃 | 已修复
+  位置: `src/fork/fx_lua.cpp` Fx_pixelate。gw/gh 无任何范围校验：≤0 时 `pixelateRgba` 内部 `max(1,·)` 与 `pushRgbaImage` 用原始值不一致 → `Image::create` 返回 nullptr 被 `push_image` 包成空 userdata（release 空指针解引用；debug ASSERT abort）；超大值 → `PixelBuf` 巨型分配 bad_alloc 穿透 Lua C 边界。兄弟绑定（noise/cable）均有 1..8192 校验，唯独 pixelate 漏。
+  修复: gw/gh 校验 1..8192；opts 非表报错（对齐 displace/quantize 风格）；未知 algo 报错（原静默回退 Box）。
+  验证: app-lib 重编译通过；fx-op-tests 全过。
+- B61 | 高 | `fxd.autotile` cells 与 w·h 不一致 → vector OOB 读 + 无维度上限 | 已修复
+  位置: `fx_lua.cpp` Fx_autotile + `fx_op.h` IntGrid::get。Lua 传入 cells 短于 w·h 时 `cells[y*w+x]` 无 size 守卫直接越界（UB）；w/h 无上限无负数拒绝（size_t 回绕巨型分配）；grid/rules 非表参数被静默忽略返回空表。
+  修复: w/h 校验 1..8192 且 w·h ≤ 2^22；cells 长度必须等于 w·h（luaL_error）；pattern 长度必须等于 pw·ph、pw/ph 限 1..31 且乘积 ≤ 961；chance 限 0..1；grid/rules 非表直接 luaL_checktype 报错；seed 严格校验 0..4294967295（原负数静默回绕）。
+  验证: fx-op-tests 契约用例全过（OOB 路径已不可达）。
+- B62 | 中 | fork C++ 源码 6 处非 ASCII 注释违反纯 ASCII 铁律 | 已修复
+  位置: `fx_op.cpp:632/680/693`、`fx_lua.cpp:517/522/529`（UTF-8 中文注释 vs CP936 工具链，B8/B9 教训重演风险；实测各行尾字节均为 `)`/`.` 无直接吞行，但 MSVC C4819 告警与后续误编辑风险真实）。
+  修复: 全部转英文 ASCII；`LC_ALL=C grep` 对 src/fork/* 全量扫描 0 命中。
+- B63 | 低 | fxd 绑定静默容错与严格风格不一致 | 已修复
+  errdiffuse: 非整数调色板条目静默丢弃（palette 缩水无诊断）→ 改 luaL_error；负数/超 32 位静默回绕 → 校验 0..4294967295；未知 kernel 静默回退 FS → 报错（对齐 noise blendMode/displace mode）；palette 空静默返回原图 + 无上限 → 空报错 + 上限 1024 条。
+- B64 | 低/冗余 | fxd 引擎冗余与文档漂移 | 已修复
+  autotileApply 双中心校验（调用方早退 + patternMatches 内再查一次）→ patternMatches 改为记录前置条件并去掉重复检查（保留调用方 O(1) 早退的性能收益）；Fx_noise "scale" 键读两次 → 读一次存局部；`fx_op.h` strengthY 注释误列 Angle（实际只用 strengthX）→ 改 Linear/Vector/Gradient 并注明 Radial/Zoom 仅 strengthX；CableParams 头文件默认值与 Lua 绑定动态默认值漂移无说明 → 头注释声明绑定覆盖。
+  附带处置: 未跟踪调试脚手架 `src/fork/autotile_dbg.cpp` + `aseprite-docs/scripts/autotile-dbg.bat` 移入 `try/autotile-dbg/`（AGENTS.md scratch 约定；bat 路径同步更新并注明正式路径是 ctest fx-op-tests）。
+
+### aseprite-mcp-unified（U26 起）
+
+- U26 | 高 | `export_tag` frames 模式期望文件名按错误基数 → 单帧 tag 必假失败 | 已修复
+  位置: `src/tools/export.ts`。旧逻辑找 `out{from}.png`（from 是 tag 的 1-based 起始帧号），而 CLI 序列导出从 1 连续编号（`file.cpp` outputFrame + `{frame1}`）；单帧 tag（from==to）不加 `{frame1}` 写裸 `out.png` → 工具必报 "produced no output"；多帧 tag 仅 from≤帧数时碰巧通过。C++ 佐证: file.cpp:703/717-732、filename_formatter `{frame1}`=frame+1。
+  修复: 期望名按 N=to-from+1 个文件、序号 1..N 计算（单帧即裸路径），核验首/末文件；返回增加 frames 字段、output 报首文件；描述写明编号语义。
+- U27 | 高 | `export_tag` frames 模式 `scale>1` 静默失效 | 已修复
+  根因: `--scale` 在 `--save-as` 之后压 argv，而 CLI 在选项循环内当场执行 `--save-as`（saveFile；对照 sheet 模式循环后才 exportSheet 不受影响）——与 B54 在 export_image 修过的同类顺序 bug，export_tag 被漏。
+  修复: frames 模式把 `--scale` 移到 `--save-as` 之前（sheet 模式不动），注释说明顺序依赖。
+- U28 | 中 | `http.ts` initialize 阶段 `handleRequest` 抛出 → 泄漏整会话 BatchBackend+transport | 已修复
+  根因: session 在 handleRequest 之后才入 map；抛错路径 onclose→closeSession 在 map 里找不到 → 每次泄漏一个常驻 Aseprite worker（sweeper 也不可见）。
+  修复: initialize 分支包 try/catch，失败时 `backend.close()` + `transport.close()`（closed 标志使重复 close 幂等）后重抛。
+- U29 | 中 | live autosave flush 竞态静默跳过最后一次脏备份 | 已修复
+  根因: `flushBackups` 进入时快照 dirty；冲刷期间新 noteDirty 的 timer 触发时命中 `if (this.flushing) return` 直接返回旧 Promise——新脏项既不在快照也无后续调度，该次修改永不自动备份（备份耗时>2s 时窗口真实存在）。
+  修复: 重入路径 `flushing.then()` 后复查 dirty 非空则重新调度（AUTOSAVE_DELAY_MS 去抖），保证 drain。
+- U30 | 中 | live `_eval` 结果哨兵仍是固定 `__MCP_RESULT__`（B52 只修了 batch）| 已修复
+  根因: 脚本先 `print("__MCP_RESULT__{...}")` 可伪造/遮蔽真实结果，与 B52 单一真源承诺不一致。
+  修复: LiveBackend.exec 生成 per-call 随机 marker 传 `innerScript(body, marker)` 并按同 marker parseResult；桥只回传 lines 无需改动；测试假桥（fake-extension.ts、audit-b34-b49 ManualClient）改为按协议从 code 首行提取 `__mcp_marker` 回包，顺带把假桥升级为真契约验证。
+- U31 | 中 | `interpolate_frames` INDEXED 最近色不跳透明槽（第 3 份最近色实现）| 已修复
+  根因: 内联搜索只要求 alpha>0，透明槽被 set_palette 填入不透明色时插值可映射到透明索引 → 像素整体消失；与 PRELUDE `palette_index` 语义漂移。
+  修复: 统一走 PRELUDE `palette_index(spr, Color{...})`（跳过 transparentColor），删除内联实现与死变量 palN。
+- U32 | 中 | `gen_quantize` alphaStep=1 描述声明 invalid、内核静默钳为 2 | 已修复
+  修复: schema 改 union(literal 0, int 2..256) 真正拒绝 1，描述同步。
+- U33 | 中 | `set_layer_properties` 不带任何字段静默成功（空事务返回 updated=true）| 已修复
+  修复: 无任何 set 字段时 `fail("Nothing to set: ...")`。
+- U34 | 中 | server 域自动启用先于能力门禁 → batch-only 调用永久点亮 live_ext 域 | 已修复
+  修复: capability 检查提前到 `enabledDomains.add` 之前；已启用域路径同样保留 capability 检查（else-if 分支）。
+- U35 | 中 | Luacheck/dump 门禁 handlerErrors 不阻断 + 4 个真实探针异常被静默吞 | 已修复（新门禁立即兑现）
+  根因: dump-lua-snippets 把 handler 异常只打印不失败；run-luacheck 不消费 summary。门禁收紧后当场抓到 4 处此前静默的探针缺口：create_sprite/remap_colors 的颜色参数被采成 "test"、draw_pixels 的 tuple 像素采样产出垃圾、backups 的 mock backend 缺 listBackups。
+  修复: dump 在 handlerErrors>0 时 exit(1)（run-luacheck 经退出码传导）；lua-probe 补 prefixItems/tuple 元素级采样（像素三元组末元素按位置命名 color）、颜色键名补 background/from/to；mock 加 listBackups。Luacheck 覆盖 182 chunks（180 唯一 body）0 告警。
+- U36 | 中 | main.lua `_eval` printed 无输出上限 → >8MB 触发 1009 断链 | 已修复（2026-12-29 复核修正）
+  根因: `while true do print("x") end` 类输出让 reply 超过 live.ts `maxPayload: 8MB`，ws 1009 关连接 → pending 全 reject、watch 快照丢失（batch 有 64MB maxBuffer 兜底，live 无）。
+  修复: 桥侧 `boundPrintedLines`（main.lua，PRINT-OUTPUT BUDGET 块）按 **JSON 编码后字节** 的保守上界计预算（Aseprite json.encode：控制字节→\u00XX 6B、引号/反斜杠→2B、行间分隔 `", "`；预算 5MiB 对 8MiB maxPayload 留余量）；超限时从尾部向前保留（ok_result 标记行在最后必须保住），放不下的单行按剩余预算钳位并切在 UTF-8 边界，丢掉前导行时首行加 `__MCP_PRINTED_TRUNCATED__`；预算内逐字节原样返回。
+  复核: 初版「原始字节 4MB 预算」被证伪——海量短行膨胀 4×、控制字符膨胀 6×（1.8MB 原始编码后 >10MB）仍会触发 1009；已改为编码上界。回归 `test/unit/bridge-truncation.test.ts` 用真实 Aseprite Lua 覆盖 9 类用例（预算内原样、1.5MB 合法长行、长行洪泛、控制字符洪泛、8MB 单行钳位、仅巨行、海量短行、截断后 parseResult 仍解析 ok_result、UTF-8 边界）。
+- U37 | 低 | batch worker 自然崩溃泄漏 mkdtemp 目录 | 已修复
+  exit/error 处理器只 null worker 不清目录；新增 `disposeWorkerDir()` 在崩溃路径 rm（teardownWorker 继续覆盖 kill/close 路径）。
+- U38 | 低 | `failCurrent` 把排队任务 resolve 成错误结果，绕过文档化 process 重放 | 已修复
+  排队任务（确证未派发）改 `reject({preDispatch:true})` 与 spawn 失败路径统一，走 exec() 的 process 重放；Job 接口补 reject 字段；audit-b34-b49 回归断言更新为新契约（派发任务拒重放/排队任务走重放）。
+- U39 | 低 | HTTP token 比较非常量时间 | 已修复（timingSafeEqual，长度先比——长度公开）。live 后端本就有，http 路径补齐。
+- U40 | 低 | JSON body 为 null 时 500 而非 400 | 已修复（method 提取前判空，null → 400/-32000）。
+- U41 | 低 | Origin 校验只覆盖 POST | 已修复（检查提到方法分支前，GET/DELETE 同样拦截）。
+- U42 | 低 | registry.ts 恒假分支伪防御（`!ep || !isPidAlive(ep.pid)` 恒等 `!ep`）| 已修复：简化为 `!ep` 并注释「心跳过期但进程活」条目有意不剪（桥会刷新，剪会竞态）。
+- U43 | 低 | index.ts `!authToken` 不可达死守卫 | 已修复（getOrCreateToken 全路径非空，删除死分支并注释）。
+- U44 | 低 | CRC32 表+实现 bta.ts/raster.ts 双份拷贝 | 已修复：抽 `src/core/crc32.ts` 单一真源（BTA 校验和与 PNG chunk 校验必须同源防漂移）。
+- U45 | 低 | decodePng IDAT 截断静默输出乱码 | 已修复：inflate 后断言 `raw.length >= height*(stride+1)`，不足抛 "Truncated PNG data"。
+- U46 | 低 | 字体 layout 大单元自定义字体可在预检前 OOM | 已修复：`layout()` 增加增量 maxInk 上限（逐像素检查、超即抛 FontError），shape() 传 MAX_GLYPH_INK；原 40px advance 估算降级为 advisory 早出并注释。
+- U47 | 低 | scene.ts 扩帧用 `newFrame()` 复制末帧 cel + 描述漂移 | 已修复：改 `newEmptyFrame()`（C++ 佐证 sprite_class.cpp:420 存在）；replace 描述删去从未实现的 "renames"、补 create_missing_frames 的空帧语义。
+- U48 | 低 | pixel_map 多帧路径 x/y 语义不一致 + 大 rowsFile spread 栈溢出 | 已修复：inline frames[] 与 jsonFile frames[] 统一 `entry.x ?? args.x ?? 0`；`Math.max(0, ...rows.map)` 5 处改 rowCols reduce（8MB rowsFile 的 spread 可爆栈）。
+- U49 | 低 | 工具域杂项修整（多点）| 已修复
+  resize_canvas 加 1..8192 上限（原无界，create_sprite 4096 口径不一，取 fxd 内核同款 8192 并注明）；set_palette transparentIndex 仅 INDEXED 生效（RGB 静默无效写 → 守卫+warning）；add_slice 描述补「已存在 slice 按字段部分更新、未提供字段保留旧值」；死代码清理：export.ts/view.ts 的恒假 `frame < 1` Lua 守卫（schema min(1) 已保证）、common.ts hex_rows 字符串容错死分支、gen.ts tagEnabled 恒假 undefined 分支；run_lua 无 file 时 `_G.__mcp_spr` 指向上次文件工具残留精灵（INDEXED 按错色板换算）→ 改为前置 `_G.__mcp_spr = app.activeSprite`。
+- U50 | 低 | 脚本门禁与常量漂移组（多点）| 已修复
+  端口 9123 收敛 `DEFAULT_LIVE_PORT`（registry.ts 导出；index/cli-setup/registry 排序统一引用，registry 头注释注明桥侧 DEFAULT_PORT 与心跳窗口协议关系）；static-baseline.json `maxUndescribedParams` 死键加 "DOCUMENTATION ONLY" 注明；verify-live-bridge-021 doctor 阶段零断言 → 断言 bridgeFilesInSync/prefTokenMatches/iniScriptAccessGranted 失败 exit(1)；check-luals Zed 版本子目录写死 3.15.0 → readdir glob；dump-lua-snippets 探针调用形状修正（ease(t,mode)/fxd_gen_filter(spr,opts)/palette_index(spr,Color)——原只 load 编译不执行故从未暴露）；WORKER_SCRIPT bad-command 固定哨兵分支加注释说明 node 侧必忽略、仅作日志可见的兜底；static-check 时间参数规则补 Ms/Seconds/Minutes/Hours 后缀匹配；SANITIZERS 白名单剔除 String/JSON.stringify（裸代码注入与非法 Lua 转义）并把 src/core 纳入扫描面；lua-syntax.test.ts 无 Aseprite 时显式 console.warn + 路径改仓库相对解析；mcp-call --env 无 `=` 时报错而非静默写 env[""]。
+- U51 | 中 | lua-api 管线两处逻辑错误 | 已修复
+  extract-cpp-bindings `__plain` 正则 `lua_(?:L_check...)` 永不匹配（真实拼写是 `luaL_check*`）→ 改为匹配 luaL_check/luaL_opt/lua_to/lua_is 家族，maxPos 不再系统性偏小；build-lua-api `cppMethodsMatched` 名为 C++ 交叉匹配实为恒等 totalRuntimeMethods 的假统计 → 改为对 `cpp[cls].methods` 真交集计数；ImageIterator 取值加空守卫（上游快照缺失时报明确错误而非 TypeError）；生成 reference.md 头部硬编码「63 个元表 / 9 个只读属性 / 9 个函数键」改数据驱动（classes.size / osCls.props / FXD_TABLE.length）。
+- U52 | 低 | main.lua 小缺陷组（多点）| 已修复
+  clampStatus 按字节截断多字节 UTF-8 出残缺序列 → utf8.codes 逐码点截断（utf8 不可用时回退字节截）；send() 无 pcall（握手期间 socket 死亡时 sendText 异常冲进 Aseprite 回调）→ send 内统一 pcall best-effort；changes 帧数 note 被「region too large」覆盖丢失 → 追加不覆盖；a.frame 非整数浮点落到误导分支 → math.tointeger 严格校验；备份对话框列任意 *.aseprite（与服务端 BACKUP_FILE 时间戳模式漂移：列出的外来文件服务端永不识别/清理）→ 对齐 `^\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?\.aseprite$`；hasPort[9123] → DEFAULT_PORT。
+- U53 | 低 | 心跳新鲜度窗口漂移（桥 45s vs registry 30s）| 已文档化
+  属有意的严格度分层（服务端额外有 isPidAlive），非缺陷；协议关系已写入 registry.ts 头注释，桥侧数值未动。
+
+### 本轮明确不修（记录理由，防后人重开）
+
+- 参数命名风格统一（snake_case vs camelCase 混用，fill_area `max_pixels` vs `durationMs` 等）：属破坏性工具契约变更，需客户端版本化迁移，收益是美学一致性；维持现状。
+- fileArg/layerArg/frameArg 与 region rect schema 13 文件样板提取、毫秒换算三处复制：纯结构重构无行为差异，保持「不为看起来干净而动」原则，列入后续按域渐进迁移。
+- `.optional()` 不容忍显式 null（部分客户端会传 null）：既有契约非本轮引入，如需支持应全局决策。
+
+### 核查后排除的误报（防后人重查，摘要）
+
+hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP schema 上下限与 fxd C++ 校验常量完全对齐（octaves 12/period 4096/cables 64/segments 1024/levels 2..256/bayer 2·4·8）；fork 上游侵入面仅 8 文件且全带 `game-fx:` 标记（分层策略合规）；导出符号无死代码（tsc --noUnusedLocals + 18 符号抽查全有引用）；`--frame-range` 0-based、命令参数名、卷积 39 项白名单、tilemap 位运算掩码、Lua 注入面、像素预算公式、parseResult 空 stdout 语义、INNER_BODY_START_LINE 行号数学、watch 生命周期、sha256.lua 常量——均逐项核实无误。完整误报清单见本轮三个子审计报告（对话存档）。

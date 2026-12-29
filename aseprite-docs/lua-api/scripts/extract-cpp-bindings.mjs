@@ -216,7 +216,9 @@ export function extractCppBindings() {
       const body = findFunctionBody(srcAll, m[2]);
       if (!body) continue;
       const pos = new Set();
-      for (const pm of body.matchAll(/lua_(?:L_check\w+|L_opt\w+|to\w+|is\w+)\s*\(\s*L\s*,\s*(\d+)/g)) {
+      // Real C API spellings: luaL_check*/luaL_opt* (auxlib) and lua_to*/lua_is* —
+      // the old `lua_L_check` alternation never matched anything.
+      for (const pm of body.matchAll(/(?:lua[LO]_(?:check|opt)\w*|lua_to\w+|lua_is\w+)\s*\(\s*L\s*,\s*(\d+)/g)) {
         const p = Number(pm[1]);
         if (p >= 1 && p <= 10) pos.add(p);
       }

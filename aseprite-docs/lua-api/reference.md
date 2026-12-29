@@ -1,6 +1,6 @@
 # Aseprite Lua API 全量参考表
 
-> 本文件由 `aseprite-docs/lua-api/scripts/build-lua-api.mjs` 自动生成（字段与方法清单来自真机 `debug.getregistry()` 元表快照 `api-runtime.json`，共 **63 个元表**；参数与返回类型经 `src/app/script/*.cpp` C++ 源码核对）。勿手改生成表格；改类型与说明请改 `scripts/api-curated.mjs` 后重新生成。
+> 本文件由 `aseprite-docs/lua-api/scripts/build-lua-api.mjs` 自动生成（字段与方法清单来自真机 `debug.getregistry()` 元表快照 `api-runtime.json`，共 **63 个元表**（映射为 55 个类）；参数与返回类型经 `src/app/script/*.cpp` C++ 源码核对）。勿手改生成表格；改类型与说明请改 `scripts/api-curated.mjs` 后重新生成。
 >
 > 配套文件：中文上手与坑点指南 `README.md`、LuaLS 类型定义 `aseprite.d.lua`、Luacheck 全局字段表 `luacheck-globals.lua`。
 
@@ -311,7 +311,7 @@ WebSocket 消息类型（TEXT=0, OPEN=1, CLOSE=2, ERROR=3, PING=4, PONG=5, FRAGM
 
 ### `app.os` 9 个只读属性
 
-`name` (`string`)、`version` (`string`)、`fullName` (`string`)、`windows` / `macos` / `linux` / `x64` / `x86` / `arm64` (`boolean`)。**没有 `app.os.getenv`**，环境变量用标准库 `os.getenv`。
+`arm64`、`fullName`、`linux`、`macos`、`name`、`version`、`windows`、`x64`、`x86`（类型见 `aseprite.d.lua` 的 `AppOS`）。**没有 `app.os.getenv`**，环境变量用标准库 `os.getenv`。
 
 ## `app.pixelColor` 像素值编解码
 
