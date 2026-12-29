@@ -42,24 +42,24 @@
 
 --- `fxd`：game-fx fork 内置程序化生成器命名空间（纯函数表，非官方上游 Aseprite API）
 ---@class FxdModule
---- 自动瓦片生成（按邻接 mask 组合返回瓦片 Image 或精灵集合，详见 `src/fork/fx_lua.cpp`）。
----@field autotile fun(opts: table, maskOrIndex?: integer, frameOrVar?: integer): Image|table
---- 缆绳/摆动条带生成。opts: `width`,`height`,`segments`/`n`（节数）、`frames`（帧数默认 8）、`swing`（**像素位移幅度**默认 4，不是角度！）、`gravityAngle`（重力方向角度，**度**，默认 90）、`phase`（**圈数 turns**，`sin(2*pi*(phase + t*cycles))`，0.25 = 1/4 周期）、`cycles` 等；返回指定帧的 RGBA `Image`。注意 `repeats=0` 在标签上是无限循环。
----@field cable fun(opts: table, t?: number, frameCount?: integer): Image
---- 置换扭曲生成。opts: `width`,`height`,`strength`（默认 16，兼作 `strengthX`/`strengthY` 缺省）、`mode`（默认 `'linear'`）、`mid`（默认 0.5）、`angleOffset`（单位**度**）、`wrap`（默认 true）、`nearest`（默认 true）、`mapScale`（映射噪声的晶格周期个数，默认 8，非像素波长！）、`mapOctaves`（默认 1）。原地/返回 RGBA `Image`。
----@field displace fun(opts: table, frameOrIndex?: integer): Image
---- 参数驱动/动画曲线计算工具函数。
----@field driver fun(opts: table, ...: any): any
---- 误差扩散抖动（Floyd–Steinberg 等误差扩散到目标调色板）。
----@field errdiffuse fun(imgOrData: Image|table, optsOrPalette: any, ...: any): Image|table
---- 列表操作辅助函数。
----@field listOps fun(list: table, optsOrOp?: any, ...: any): table
---- Perlin/fbm 噪声整图生成并替换目标 `cel.image`（`gen_noise` 工具）。opts: `periodX`/`periodY`（**横跨画布宽/高的 Perlin 晶格周期个数**，默认 8，整数周期可无缝回绕，**不是像素波长**！）、`octaves`、`blendMode`（**fbm octave 之间**的合并方式：`add` 默认归一化加权 / `max` / `min` / `mul`，不是与原图层混合！）、`colorA`（低值颜色默认黑）、`colorB`（高值颜色默认白）、`levelInMin`/`levelInMax`（默认 0/1）与 `levelOutMin`/`levelOutMax`（默认 0/1）色阶重映射、`seed`。
+--- IntGrid 自动瓦片规则引擎（LDtk 式；返回输出后的 cells 数组）。grid = `{ w, h, cells = {...} }`：w/h 1..8192 且 w·h ≤ 2^22，cells 长度必须等于 w·h（0=空）。rules 数组每项 `{ matchValue, outValue, pattern, pw, ph, chance, checker, modX, modY, modOffsetX, modOffsetY, groupId }`：pattern 长度必须等于 pw·ph（pw/ph 1..31，乘积 ≤ 961；0=通配、-1=必须为空、n>0=必须等于 n，且中心格必须等于 matchValue；无 pattern 时默认 3×3 通配），chance 0..1。seed 0..4294967295 默认 1。规则按顺序逐格判定，首个匹配生效并写入 outValue。
+---@field autotile fun(grid: table, rules: table, seed?: integer): table
+--- 解析式缆绳/摆动条带单帧生成（周期 totalFrames 无缝；frame 0-based，totalFrames ≥ 1）。opts: `width`/`height`（1..8192 默认 64）、`x0`/`y0`/`x1`/`y1`（默认 0.15·w、0.25·h、0.85·w、y0）、`cables`（1..64 默认 1）、`seed`、`spread`（端点垂直散布像素默认 0）、`sag`（沿重力方向垂度像素默认 0.2·w）、`gravityAngle`（重力方向角度，**度**，默认 90 = 向下）、`anchorMode`（`'both'` 默认或 `'start'`）、`swing`（**像素位移幅度**默认 4，不是角度！）、`cycles`（默认 1）、`phase`（**圈数 turns**，默认 0，0.25 = 1/4 周期）、`segments`（2..1024 默认 32）、`thickness`（0.25..256 默认 2）、`thicknessEnd`（<0 用 thickness）、`color`/`outlineColor`（`'＃rgb'`/`'＃rrggbb'`/`'＃rrggbbaa'` 或 `{r,g,b,a}` 表）、`outline`（默认 false）。
+---@field cable fun(opts: table, frame: integer, totalFrames: integer): Image
+--- 置换扭曲：用 map 驱动 src 采样，返回 src 同尺寸新图（两张图都必须是 RGB 模式）。opts: `mode`（`'linear'` 默认、`'vector'`、`'angle'`、`'gradient'`、`'radial'`、`'zoom'`，或 `'0'`..`'5'`）、`strength`（像素默认 16，作为 strengthX/strengthY 缺省）、`strengthX`/`strengthY`（绝对值 ≤ 1e6；angle/radial/zoom 只用 strengthX；Linear/Vector/Gradient 用 strengthY）、`mid`（默认 0.5）、`angleOffset`（单位**度**，默认 0）、`centerX`/`centerY`（默认 0.5）、`wrap`（默认 true）、`nearest`（默认 true；false 为双线性采样）。
+---@field displace fun(src: Image, map: Image, opts?: table): Image
+--- 参数驱动曲线（严格以 totalFrames 为周期）。type = `'sine'` 或 `'wiggle'`；opts 可省略/表：`base`（默认 0）、`amplitude`（默认 1）、`cycles`（默认 1）、`phase`（默认 0）、`seed`（wiggle 用，默认 1）；frame 0-based，totalFrames ≥ 1。
+---@field driver fun(type: string, opts?: table, frame: integer, totalFrames: integer): number
+--- 误差扩散抖动到精确调色板（RGB Image 返回同尺寸新图）。palette：整数数组（1..1024 条），每项是 Aseprite 打包 RGBA 像素值，低字节为 R（即 `app.pixelColor.rgba(r,g,b,a)` / `palette:getColor(i)`，十六进制写作 `0xAABBGGRR`），范围 0..4294967295。opts: `kernel`（`'fs'` 默认 Floyd–Steinberg、`'jjn'`、`'atkinson'`）、`noserpentine`（true 关闭蛇形扫描，默认 false）。Alpha 通道也参与扩散并与调色板 alpha 匹配。
+---@field errdiffuse fun(src: Image, palette: table, opts?: table): Image
+--- 返回 fxd 已注册的全部操作名数组：noise、displace、quantize、driver、cable、pixelate、errdiffuse、autotile。
+---@field listOps fun(): table
+--- Perlin/fbm 噪声整图生成（返回新 RGB `Image`；`gen_noise` 工具再写回 `cel.image`）。opts: `width`/`height`（1..8192 默认 64，height 缺省 = width）、`periodX`/`periodY`（**横跨画布宽/高的 Perlin 晶格周期个数**，1..4096，默认 8 或取 `scale`，整数周期可无缝回绕，**不是像素波长**！）、`octaves`（1..12 默认 1）、`gain`（默认 0.5）、`blendMode`（**fbm octave 之间**的合并方式：`add` 默认归一化加权、`max`、`min`、`mul`，不是与原图层混合！）、`colorA`（低值颜色默认黑）、`colorB`（高值颜色默认白）——两者接受 `'＃rgb'`/`'＃rrggbb'`/`'＃rrggbbaa'` 或 `{r,g,b,a}`/`{red,green,blue,alpha}` 表；`levelInMin`/`levelInMax`（默认 0/1）与 `levelOutMin`/`levelOutMax`（默认 0/1）色阶重映射；`seed`（0..4294967295）。
 ---@field noise fun(opts: table): Image
---- 像素化降采样再放大效果。
----@field pixelate fun(img: Image, optsOrFactor?: any): Image
---- 颜色量化与有序抖动。opts: `space`（默认 `'rgb'`）、`levels`（每通道色阶数，默认 16）、`bayerSize`（Bayer 矩阵阶数，默认 4）、`contrast`（默认 0）、`alphaStep`（默认 0 关闭；启用合法值 2..256，1 非法）等。
----@field quantize fun(opts: table, ...: any): Image
+--- 空间像素化降采样（RGB Image → 新 gw×gh Image；输出尺寸就是 gw×gh，不会放大回原尺寸）。opts: `gw`/`gh`（1..8192 默认 32）、`algo`（`'box'` 默认，alpha 加权平均且透明像素不参与、`'nearest'`、`'kcentroid'`）。
+---@field pixelate fun(src: Image, opts?: table): Image
+--- 颜色量化与有序 Bayer 抖动（RGB Image 返回同尺寸新图）。opts: `space`（`'rgb'` 默认、`'hsv'`、`'yiq'`、`'oklab'`）、`levels`（每通道色阶数 2..256 默认 16）、`levelsR`/`levelsG`/`levelsB`（0 用 levels，否则 2..256）、`alphaStep`（0 保留 alpha，否则 2..256；1 非法）、`bayerSize`（2、4 或 8，默认 4）、`contrast`（0..1 默认 0=全 Bayer，1=无抖动）、`invert`（默认 false）。
+---@field quantize fun(src: Image, opts?: table): Image
 
 --- Aseprite 应用全局对象 `app`（本 fork 为 Lua table + metatable）。`app.fs`/`app.os`/`app.command`/`app.preferences`/`app.pixelColor`/`app.params` 为自有字段，其余为 getter/setter 属性。注意：没有 `app.color`！
 ---@class App

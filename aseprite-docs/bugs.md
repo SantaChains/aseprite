@@ -1414,7 +1414,7 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
 
 ## 2026-12-29（第二审计轮）B60–B64（fork C++）+ U26–U53（mcp-unified）全量审计与修复
 
-审计方式：src/fork/ 逐行人工审计 + 三个并行子审计（后端/核心、tools/ 全域、Lua 桥与脚本管线），以本仓 C++ 源码为 API 语义准绳；发现即修，全部经门禁验证。基线 `npm run check` **38 文件 280/280 全绿**（2026-12-29 17:32 复核补齐后 **39 文件 281/281**，含新增 `bridge-truncation` 回归；`fx-op-tests` 复跑 all passed，lua-api 生成器 + LuaLS 0 problems）；fork 侧 `fx-op-tests` 全过 + `app-lib` 增量重链通过。桥已 `setup` 重同步（doctor `ok:true` / `bridgeFilesInSync:true`），运行中的 GUI 桥需 reload_bridge 或重启 Aseprite 生效。
+审计方式：src/fork/ 逐行人工审计 + 三个并行子审计（后端/核心、tools/ 全域、Lua 桥与脚本管线），以本仓 C++ 源码为 API 语义准绳；发现即修，全部经门禁验证。基线 `npm run check` **38 文件 280/280 全绿**（复核补齐后 **39 文件 282/282**，含 `bridge-truncation` 回归与 fxd 省略参数 e2e；`fx-op-tests` 复跑 all passed，lua-api 生成器 + LuaLS 0 problems）；fork 侧 B65/B66 补修后 `build-ui` + `build-cli` aseprite 均重链重建，真实 `aseprite.exe -b --script` 验证通过。桥已 `setup` 重同步（doctor `ok:true` / `bridgeFilesInSync:true`），运行中的 GUI 桥需 reload_bridge 或重启 Aseprite 生效。
 
 ### fork C++（src/fork/）
 
@@ -1434,6 +1434,16 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
 - B64 | 低/冗余 | fxd 引擎冗余与文档漂移 | 已修复
   autotileApply 双中心校验（调用方早退 + patternMatches 内再查一次）→ patternMatches 改为记录前置条件并去掉重复检查（保留调用方 O(1) 早退的性能收益）；Fx_noise "scale" 键读两次 → 读一次存局部；`fx_op.h` strengthY 注释误列 Angle（实际只用 strengthX）→ 改 Linear/Vector/Gradient 并注明 Radial/Zoom 仅 strengthX；CableParams 头文件默认值与 Lua 绑定动态默认值漂移无说明 → 头注释声明绑定覆盖。
   附带处置: 未跟踪调试脚手架 `src/fork/autotile_dbg.cpp` + `aseprite-docs/scripts/autotile-dbg.bat` 移入 `try/autotile-dbg/`（AGENTS.md scratch 约定；bat 路径同步更新并注明正式路径是 ctest fx-op-tests）。
+- B65 | 中 | B63 严格校验引入回归：`lua_isnil` 误判缺失位置参数 → 省略可选参数的正常调用全部报错 | 已修复（复核补修）
+  位置: `src/fork/fx_lua.cpp` Fx_displace:231 / Fx_quantize:270 / Fx_driver:314 / Fx_pixelate:406 / Fx_autotile:575。
+  现象/根因: Lua C API 的 `lua_isnil(L, idx)` 对越界/缺失参数（LUA_TNONE）返回 false，于是 `!lua_isnil(L, n)` 把「未传参」误判为「传了非 nil 值」：`fxd.autotile(grid, rules)`（原默认 seed=1）、`fxd.pixelate(img)`（原默认 opts）、`fxd.quantize(img)`、`fxd.displace(src, map)` 全部报 "opts must be a table" / "number expected, got no value"；显式 `nil` 反而正常，导致既有单测（全部显式传表）未抓到。
+  修复: 五处统一改为 `!lua_isnoneornil(L, n)`；省略参数与显式 nil 均走默认值，传非表/非法 seed 仍严格报错。
+  验证: 此前 fx_lua.cpp 对象虽在 16:49 编译但 build-ui/build-cli 的 aseprite.exe 停留在 12-28 18:25（未链接，B60–B64 的 Lua 校验也未进运行程序），本次重建两套 aseprite 补齐；真实 CLI `build-cli/bin/aseprite.exe -b --script` 跑 14 条绑定用例（省略/显式 nil 成功，非表 opts/未知 algo/kernel/空或错型调色板/cells 错长/缺 cells/pattern 错长/负 seed 报错）全部符合；新增 e2e 用例（worker 后端真实 Aseprite）纳入 `npm run check`（39 文件 282/282）。
+- B66 | 低 | `fxd.listOps` 漏报新操作 + lua-api `fxd` 文档整表签名失真 + errdiffuse 调色板注释错误 | 已修复（复核补修）
+  位置: `src/fork/fx_lua.cpp` Fx_listOps / Fx_errdiffuse 注释；`aseprite-docs/lua-api/scripts/api-curated.mjs` FXD_TABLE（生成 reference.md / aseprite.d.lua）。
+  根因: Fx_listOps 的 names 仍只列最早 5 个生成器，漏掉后加的 pixelate/errdiffuse/autotile；FXD_TABLE 的 autotile/cable/displace/driver/errdiffuse/listOps/pixelate/quantize 参数签名与描述和真实 C++ 绑定不符（例如把 autotile 写成 opts/maskOrIndex、displace 写成 opts/frameOrIndex、listOps 写成 list 操作），会误导写 Lua 的 AI/用户；errdiffuse 注释称 0xRRGGBBAA，实测入参是 Aseprite 打包像素值（r=1,g=2,b=3,a=4 → 0x04030201，即 hex 0xAABBGGRR，来自 app.pixelColor.rgba / palette:getColor），注释会诱导通道反转。
+  修复: listOps 返回全部 8 个已注册操作（noise/displace/quantize/driver/cable/pixelate/errdiffuse/autotile）；FXD_TABLE 逐函数按 fx_lua.cpp/fx_op.h 重写（真实参数表、默认值、取值范围、调色板打包约定）；errdiffuse 注释同步更正；重新生成 aseprite.d.lua / reference.md（LuaLS PASS 0 problems）。
+  验证: e2e `exposes fxd C++ module and listOps` 断言更新为 8 项并通过；新增 e2e 校验用例覆盖 B65/B66 之后行为；`npm run check` 39 文件 282/282 全绿。
 
 ### aseprite-mcp-unified（U26 起）
 
