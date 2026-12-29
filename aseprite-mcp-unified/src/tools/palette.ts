@@ -11,15 +11,23 @@ const fileArg = z.string().describe("Sprite .aseprite file path");
 // extraResult appends extra ok_result fields (e.g. preset name).
 function applyPaletteLua(file: string, colors: string[], extraResult = "", transparentIndex?: number): string {
   const sets = colors.map((c, i) => `p:setColor(${i}, ${luaColor(c)})`).join("\n");
+  // transparentIndex only exists on INDEXED sprites; on RGB/GRAY the assignment
+  // would be a silent no-op, so it is guarded and reported as a warning.
+  const setTcol = transparentIndex !== undefined
+    ? `if spr.colorMode == ColorMode.INDEXED then\n  spr.transparentColor = ${transparentIndex}\nend\n`
+    : "";
+  const warnIgnored = transparentIndex !== undefined
+    ? `if spr.colorMode ~= ColorMode.INDEXED then\n  warn = "transparentIndex ignored: only INDEXED sprites have a transparent palette slot"\nend\n`
+    : "";
   return `
 ${luaOpen(file)}
 local p = get_palette(spr)
 p:resize(${colors.length})
 ${sets}
 spr:setPalette(p)
-${transparentIndex !== undefined ? `spr.transparentColor = ${transparentIndex}\n` : ""}local tcol = spr.transparentColor
+${setTcol}local tcol = spr.transparentColor
 local warn = nil
-if spr.colorMode == ColorMode.INDEXED and tcol >= 0 and tcol < #p then
+${warnIgnored}if spr.colorMode == ColorMode.INDEXED and tcol >= 0 and tcol < #p then
   local tc = p:getColor(tcol)
   if tc.alpha > 0 then
     warn = "INDEXED transparentColor slot " .. tostring(tcol) .. " holds an opaque color; pixels at that palette index render transparent. Pass transparentIndex or place #00000000 at that slot."

@@ -76,7 +76,7 @@ ok_result({ width = spr.width, height = spr.height, colorMode = color_mode_name(
     name: "resize_canvas",
     description: "Resize the sprite canvas (no resampling of pixel art; use crop_canvas to trim).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    schema: { file: fileArg, width: z.number().int().min(1).describe("New canvas width in pixels (>=1; pixels are not resampled, only clipped/padded)"), height: z.number().int().min(1).describe("New canvas height in pixels (>=1; pixels are not resampled, only clipped/padded)") },
+    schema: { file: fileArg, width: z.number().int().min(1).max(8192).describe("New canvas width in pixels (1-8192, matching the fxd kernel bound; pixels are not resampled, only clipped/padded)"), height: z.number().int().min(1).max(8192).describe("New canvas height in pixels (1-8192, matching the fxd kernel bound; pixels are not resampled, only clipped/padded)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `

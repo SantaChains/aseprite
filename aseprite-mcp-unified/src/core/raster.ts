@@ -3,18 +3,7 @@
 // behind transparency, optional pixel grid, and a multi-panel critique sheet.
 
 import { deflateSync, inflateSync } from "node:zlib";
-
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c >>> 0;
-});
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
+import { crc32 } from "./crc32.js";
 
 // Encode RGBA bytes (width*height*4) as a PNG.
 export function encodePng(width: number, height: number, rgba: Buffer): Buffer {
@@ -177,6 +166,12 @@ export function decodePng(buf: Buffer): RawImage {
   if (!channels) throw new Error(`Unsupported PNG color type: ${colorType}`);
   const raw = inflateSync(Buffer.concat(idat));
   const stride = width * channels;
+  // Truncated IDAT would silently decode as garbage (undefined filter bytes are
+  // skipped, out-of-range Buffer writes are no-ops), so assert the expected
+  // filtered size up front instead of returning a corrupt image.
+  if (raw.length < height * (stride + 1)) {
+    throw new Error(`Truncated PNG data: got ${raw.length} filtered bytes, need ${height * (stride + 1)}`);
+  }
   const out = Buffer.alloc(width * height * 4);
   let prev = Buffer.alloc(stride);
   for (let y = 0; y < height; y++) {

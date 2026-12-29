@@ -133,7 +133,7 @@ export const genTools: ToolDef[] = [
       bayerSize: z.union([z.literal(2), z.literal(4), z.literal(8)]).optional().describe("Bayer ordered-dither threshold matrix size: 2, 4, or 8 (kernel default 4)"),
       contrast: z.number().min(0).max(1).optional().describe("Transition contrast 0..1 (0 = normal dithered bands; higher keeps exact band colors pure, kernel default 0)"),
       invert: z.boolean().optional().describe("true inverts the dither threshold pattern (inverts band progression direction); omit for kernel default false"),
-      alphaStep: z.number().int().min(0).max(256).optional().describe("Independent alpha quantization step count: 0 disables alpha quantization (default), or 2-256 (1 is invalid)"),
+      alphaStep: z.union([z.literal(0), z.number().int().min(2).max(256)]).optional().describe("Independent alpha quantization step count: 0 disables alpha quantization (default), or 2-256 (1 is rejected; it would clamp to 2 anyway)"),
     },
     handler: async (args, ctx) => {
       const p = pickKeys(args, ["space", "levels", "bayerSize", "contrast", "invert", "alphaStep"]);
@@ -177,7 +177,7 @@ export const genTools: ToolDef[] = [
         from: args.from,
         layer: args.layer,
         overwrite: args.overwrite,
-        tag: args.tagEnabled === undefined ? true : Boolean(args.tagEnabled),
+        tag: args.tagEnabled, // zod default(true) — always defined here
         tagName: args.tagName,
         direction: args.direction,
         repeats: args.repeats,

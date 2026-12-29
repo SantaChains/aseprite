@@ -32,7 +32,8 @@ export const viewTools: ToolDef[] = [
       const w = args.width !== undefined ? String(args.width) : `(spr.width - ${x})`;
       const h = args.height !== undefined ? String(args.height) : `(spr.height - ${y})`;
       const setupLua = `${luaOpen(file)}
-if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame} (sprite has " .. #spr.frames .. " frames)") end
+-- schema guarantees frame >= 1; only the upper bound needs a runtime check.
+if ${frame} > #spr.frames then error("Frame out of range: ${frame} (sprite has " .. #spr.frames .. " frames)") end
 -- Image(spr) always renders frame 1; drawSprite on an RGB canvas honours the
 -- requested frame and keeps getPixel output as true RGBA for every color mode.
 local img = Image(spr.width, spr.height, ColorMode.RGB)

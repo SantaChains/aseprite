@@ -4,7 +4,7 @@
 // Local service: bind 127.0.0.1 only; live bridge stays stdio-local.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { buildServer } from "./server.js";
 import type { Backend } from "./backend/types.js";
@@ -96,26 +96,34 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
     log(`session ${id.slice(0, 8)} closed (${sessions.size} active)`);
   }
 
+  // Constant-time token comparison (length is public; contents are not).
+  const tokenMatches = (provided: string, expected: string): boolean => {
+    const a = Buffer.from(provided, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+
   const httpServer: Server = createServer(async (req, res) => {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     try {
       if (opts.authToken) {
         const provided = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "") || String(req.headers["x-mcp-token"] ?? "");
-        if (provided !== opts.authToken) {
+        if (!tokenMatches(provided, opts.authToken)) {
           return rpcError(res, 401, -32000, "Missing or invalid auth token");
         }
       }
-      if (req.method === "POST") {
-        // Local-only server: block cross-origin browser posts (DNS rebinding /
-        // simple-request drive-by) and require the JSON content type.
-        const origin = req.headers.origin;
-        if (origin) {
-          let host = "";
-          try { host = new URL(origin).hostname; } catch { /* malformed origin */ }
-          if (!isLoopbackHost(host)) {
-            return rpcError(res, 403, -32000, "Cross-origin requests are not allowed");
-          }
+      // Local-only server: block cross-origin browser requests (DNS rebinding /
+      // simple-request drive-by) regardless of method; the MCP SDK only gates
+      // POST server-side, so GET (SSE) and DELETE need the same guard.
+      const origin = req.headers.origin;
+      if (origin) {
+        let originHost = "";
+        try { originHost = new URL(origin).hostname; } catch { /* malformed origin */ }
+        if (!isLoopbackHost(originHost)) {
+          return rpcError(res, 403, -32000, "Cross-origin requests are not allowed");
         }
+      }
+      if (req.method === "POST") {
         if (!String(req.headers["content-type"] ?? "").toLowerCase().includes("application/json")) {
           return rpcError(res, 415, -32000, "Content-Type must be application/json");
         }
@@ -131,7 +139,7 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
         } catch {
           return rpcError(res, 400, -32700, "Parse error");
         }
-        const method = (body as { method?: string }).method;
+        const method = body && typeof body === "object" ? (body as { method?: string }).method : undefined;
         let session = sessionId ? sessions.get(sessionId) : undefined;
         if (session) session.lastSeen = Date.now();
         if (!session) {
@@ -154,7 +162,16 @@ export async function startHttpServer(opts: HttpServerOptions): Promise<{ port: 
           await server.connect(transport);
           session = { transport, server, backend, lastSeen: Date.now() };
           // The transport assigns its session id while handling initialize.
-          await session.transport.handleRequest(req, res, body);
+          try {
+            await session.transport.handleRequest(req, res, body);
+          } catch (err) {
+            // The session never entered the map and transport.onclose ->
+            // closeSession cannot find it there, so dispose it here or the
+            // per-session Aseprite worker leaks until process exit.
+            await backend.close().catch(() => {});
+            await transport.close().catch(() => {});
+            throw err;
+          }
           const id = transport.sessionId;
           if (dead) {
             await backend.close().catch(() => {});

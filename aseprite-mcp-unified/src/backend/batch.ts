@@ -36,6 +36,7 @@ interface Job {
   done: string;
   lines: string[];
   resolve: (r: ScriptResult) => void;
+  reject: (err: Error) => void;
   timer: NodeJS.Timeout;
   // Set true in pump() right when handed to the worker's stdin. Used to decide
   // whether a failure is safe to replay in a fresh process without double-execution.
@@ -184,11 +185,13 @@ export class BatchBackend implements Backend {
         if (this.worker !== child) return;
         // Drop the worker first so failCurrent never writes into a dead stdin.
         this.worker = null;
+        this.disposeWorkerDir();
         this.failCurrent(`worker exited (${code})`);
       });
       child.on("error", (err) => {
         if (this.worker !== child) return;
         this.worker = null;
+        this.disposeWorkerDir();
         this.failCurrent(`worker error: ${err.message}`);
       });
     } catch (err) {
@@ -225,7 +228,7 @@ export class BatchBackend implements Backend {
       const done = `__MCP_D_${nonce}__`;
       const script = innerScript(body, marker);
       // job is declared before the timer so the callback never touches a TDZ binding.
-      const job: Job = { script, marker, done, lines: [], resolve, timer: undefined as unknown as NodeJS.Timeout };
+      const job: Job = { script, marker, done, lines: [], resolve, reject, timer: undefined as unknown as NodeJS.Timeout };
       job.timer = setTimeout(() => {
         clearTimeout(job.timer);
         // A queued (not yet started) job timing out only means the caller gave
@@ -274,12 +277,26 @@ export class BatchBackend implements Backend {
       job.resolve({ ok: false, error: reason });
     }
     // Queued jobs were never dispatched to the dead worker. Settle them now
-    // instead of stranding them in this.queue until each per-job timeout fires.
+    // (instead of stranding them in this.queue until each per-job timeout
+    // fires) and mark them pre-dispatch so exec()'s documented process replay
+    // re-runs them on a fresh worker — the same treatment the spawn-failure
+    // path gives never-dispatched jobs.
     for (const job of this.queue) {
       clearTimeout(job.timer);
-      job.resolve({ ok: false, error: `${reason} (queued, not executed)` });
+      job.reject(Object.assign(new Error(`${reason} (queued, not executed)`), { preDispatch: true }));
     }
     this.queue = [];
+  }
+
+  // Remove the dead worker's temp dir. teardownWorker covers kill/close paths;
+  // the exit/error handlers call this for natural crashes so mkdtemp dirs
+  // (holding worker.lua) don't leak in tmpdir on every crash.
+  private disposeWorkerDir(): void {
+    const script = this.workerScriptPath;
+    this.workerScriptPath = null;
+    if (script) {
+      rm(dirname(script), { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   private teardownWorker(): void {

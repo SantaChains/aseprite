@@ -45,7 +45,8 @@ end
 if not target then
   ok_result({ fallback = true })
 else
-  if ${frame} < 1 or ${frame} > #target.frames then error("Frame out of range: ${frame} (sprite has " .. #target.frames .. ")") end
+  -- schema guarantees frame >= 1; only the upper bound needs a runtime check.
+  if ${frame} > #target.frames then error("Frame out of range: ${frame} (sprite has " .. #target.frames .. ")") end
   local img = Image(target.width, target.height, ColorMode.RGB)
   img:drawSprite(target, ${frame})
   if ${scale} > 1 then img:resize(target.width * ${scale}, target.height * ${scale}) end
@@ -198,8 +199,8 @@ ok_result({ exported = "${outLua}", width = img.width, height = img.height })
     schema: {
       file: fileArg,
       tag: z.string().min(1).describe("Exact name of the animation tag to export (frame range and direction come from the tag)"),
-      output: z.string().describe("Output path template (.png); sheet mode writes exactly this path"),
-      mode: z.enum(["frames", "sheet"]).default("frames").describe("'frames' writes one PNG per tag frame into a directory, 'sheet' writes a single combined sprite sheet PNG (default 'frames')"),
+      output: z.string().describe("Output path template (.png); sheet mode writes exactly this path, frames mode appends 1-based sequence numbers over the tag range (a single-frame tag writes the bare path)"),
+      mode: z.enum(["frames", "sheet"]).default("frames").describe("'frames' writes one numbered PNG per tag frame (base1.png..baseN.png), 'sheet' writes a single combined sprite sheet PNG (default 'frames')"),
       scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor (1-64, default 1)"),
     },
     handler: async (args, ctx) => {
@@ -221,24 +222,39 @@ error("Tag not found: ${luaEscape(args.tag)}")
       // Tool arguments and reports use 1-based frame numbers (Lua frameNumber);
       // the CLI's --frame-range is 0-based in this build.
       const cliArgs = ["-b", file, "--frame-range", `${from - 1},${to - 1}`];
+      const frameCount = to - from + 1;
       if (args.mode === "sheet") {
         cliArgs.push("--sheet", output, "--sheet-type", "horizontal");
       } else {
-        // Per-frame --save-as appends the frame number before the extension;
-        // the report below assumes the same shape, so pin the extension here.
-        if (!/\.png$/i.test(output)) return fail("mode=frames requires a .png output path (frame numbers are appended before the extension)");
+        // Per-frame --save-as appends a 1-based sequence number over the
+        // exported range before the extension (file.cpp outputFrame + {frame1});
+        // a single-frame range writes the bare path with no number. Pin .png.
+        if (!/\.png$/i.test(output)) return fail("mode=frames requires a .png output path (sequence numbers are appended before the extension)");
+        // --scale must precede --save-as: the CLI executes --save-as immediately
+        // inside the option loop (saveFile), so a later --scale never applies
+        // (same ordering bug class as B54 on export_image).
+        if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
         cliArgs.push("--save-as", output);
       }
-      if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
         await ctx.backend.cli(cliArgs);
-        const expected = args.mode === "sheet" ? output : output.replace(/\.png$/i, `${from}.png`);
-        if (!existsSync(expected)) {
-          return fail(`Tag export produced no output at ${expected}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
+        if (args.mode === "sheet") {
+          if (!existsSync(output)) {
+            return fail(`Tag export produced no output at ${output}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
+          }
+          return json({
+            tag: args.tag, from, to, mode: args.mode,
+            output, source: "disk",
+          });
+        }
+        const firstOut = frameCount === 1 ? output : output.replace(/\.png$/i, "1.png");
+        const lastOut = frameCount === 1 ? output : output.replace(/\.png$/i, `${frameCount}.png`);
+        if (!existsSync(firstOut) || !existsSync(lastOut)) {
+          return fail(`Tag export produced no output at ${firstOut}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
         }
         return json({
-          tag: args.tag, from, to, mode: args.mode ?? "frames",
-          output: expected, source: "disk",
+          tag: args.tag, from, to, mode: args.mode, frames: frameCount,
+          output: firstOut, source: "disk",
         });
       } catch (err) {
         return fail(`Tag export failed: ${(err as Error).message}`);

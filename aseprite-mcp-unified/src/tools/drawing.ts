@@ -156,6 +156,9 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
       );
 
       type TargetGroup = { frame?: number; rows: string[]; cols: number; pixels: Pixel[] };
+      // Max row width without spreading rows into Math.max — rowsFile can hold
+      // up to 8MB of lines and a giant spread would blow the call stack.
+      const rowCols = (rows: string[]): number => rows.reduce((m, r) => Math.max(m, Array.from(r).length), 0);
       const groups: TargetGroup[] = [];
       try {
         if (args.rowsFile !== undefined) {
@@ -164,7 +167,7 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
           }
           const rows = readRowsFile(args.rowsFile);
           const pixels = composePixelMap({ palette: args.palette, rows, x: args.x ?? 0, y: args.y ?? 0 });
-          groups.push({ frame: defaultFrame, rows, cols: Math.max(0, ...rows.map((r: string) => Array.from(r).length)), pixels });
+          groups.push({ frame: defaultFrame, rows, cols: rowCols(rows), pixels });
         } else if (args.jsonFile !== undefined) {
           if (args.rows !== undefined || args.rowsFile !== undefined || args.frames !== undefined) {
             return fail("pixel_map: jsonFile cannot be combined with inline rows, rowsFile, or frames (pass overrides via palette/x/y/layer).");
@@ -186,7 +189,7 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
                 x: entry.x ?? args.x ?? 0, y: entry.y ?? args.y ?? 0,
                 stamps: entry.stamps ?? fj.stamps, place: entry.place,
               });
-              groups.push({ frame: entry.frame, rows, cols: Math.max(0, ...rows.map((r: string) => Array.from(r).length)), pixels });
+              groups.push({ frame: entry.frame, rows, cols: rowCols(rows), pixels });
             }
           } else {
             const rows = Array.isArray(fj.rows) ? fj.rows as string[] : [];
@@ -197,7 +200,7 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
               palette: mergedPalette, rows, x: args.x ?? fj.x ?? 0, y: args.y ?? fj.y ?? 0,
               stamps: fj.stamps, place: fj.place,
             });
-            groups.push({ frame: defaultFrame, rows, cols: Math.max(0, ...rows.map((r: string) => Array.from(r).length)), pixels });
+            groups.push({ frame: defaultFrame, rows, cols: rowCols(rows), pixels });
           }
         } else if (Array.isArray(args.frames)) {
           if (args.rows !== undefined || args.rowsFile !== undefined) {
@@ -215,10 +218,10 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
             if (!hasRows && !hasPlace) return fail(`pixel_map: frame ${fi} entry has neither rows nor place.`);
             const pixels = composePixelMap({
               palette: { ...(args.palette ?? {}), ...(entry.palette ?? {}) },
-              rows, x: entry.x ?? 0, y: entry.y ?? 0,
+              rows, x: entry.x ?? args.x ?? 0, y: entry.y ?? args.y ?? 0,
               stamps: args.stamps, place: entry.place,
             });
-            groups.push({ frame: fi, rows, cols: Math.max(0, ...rows.map((r: string) => Array.from(r).length)), pixels });
+            groups.push({ frame: fi, rows, cols: rowCols(rows), pixels });
           }
         } else {
           const rows = args.rows ?? [];
@@ -229,7 +232,7 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
             palette: args.palette, rows, x: args.x ?? 0, y: args.y ?? 0,
             stamps: args.stamps, place: args.place as any,
           });
-          groups.push({ frame: defaultFrame, rows, cols: Math.max(0, ...rows.map((r: string) => Array.from(r).length)), pixels });
+          groups.push({ frame: defaultFrame, rows, cols: rowCols(rows), pixels });
         }
       } catch (err) {
         return fail(`pixel_map input error: ${(err as Error).message}`);

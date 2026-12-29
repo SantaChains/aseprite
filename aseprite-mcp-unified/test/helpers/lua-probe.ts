@@ -9,7 +9,8 @@ type JsonSchema = {
   enum?: unknown[];
   required?: string[];
   properties?: Record<string, JsonSchema>;
-  items?: JsonSchema;
+  items?: JsonSchema | JsonSchema[];
+  prefixItems?: JsonSchema[];
   anyOf?: JsonSchema[];
   oneOf?: JsonSchema[];
   additionalProperties?: JsonSchema | boolean;
@@ -35,7 +36,9 @@ export function sampleJsonValue(s: JsonSchema | undefined, depth = 0, keyName = 
   if (s.type === "string" || s.type === undefined) {
     if (kn === "matrix") return "blur-3x3";
     if (kn === "preset") return "gameboy";
-    if ((kn.includes("color") && !kn.includes("mode")) || kn === "fill" || kn === "base") return "#ff8800";
+    // Color-ish keys incl. tuples' color element and remap from/to pairs.
+    if ((kn.includes("color") && !kn.includes("mode")) || kn === "fill" || kn === "base"
+        || kn === "background" || kn === "from" || kn === "to") return "#ff8800";
     if (kn === "output" || kn.startsWith("output")) return "try/lua-lint/out.png";
     if (kn.includes("file") || kn.includes("path")) return "try/lua-lint/dummy.aseprite";
     if (kn === "layer" || kn.includes("layername")) return "Layer 1";
@@ -57,8 +60,22 @@ export function sampleJsonValue(s: JsonSchema | undefined, depth = 0, keyName = 
     case "boolean":
       return true;
     case "array": {
+      // Tuple schemas (zod tuples emit prefixItems / array-form items) sample
+      // element-wise; repeating a single schema here would feed the handler
+      // garbage like ["test"] instead of [0, 0, "#ff8800ff"].
+      const tuple = Array.isArray(s.items) ? s.items : s.prefixItems;
+      if (tuple?.length) {
+        return tuple.map((t, i) => {
+          // Pixel triples carry their color element by position only — name
+          // the last element "color" so it samples as a valid hex value.
+          const elemKey = i === tuple.length - 1 && (keyName.includes("pixel") || keyName.includes("map"))
+            ? "color"
+            : keyName;
+          return sampleJsonValue(t, depth + 1, elemKey);
+        }).filter((x) => x !== undefined);
+      }
       const n = Math.max(1, s.minItems ?? 1);
-      const item = sampleJsonValue(s.items, depth + 1, keyName);
+      const item = sampleJsonValue(s.items as JsonSchema | undefined, depth + 1, keyName);
       return Array.from({ length: Math.min(n, 4) }, () => item).filter((x) => x !== undefined);
     }
     case "object": {
@@ -102,7 +119,8 @@ export function luaProbeVariants(schema: z.ZodRawShape): Record<string, unknown>
   if (props.palette) pixelExtras.palette = { k: "#ff0000ff", ".": "#00000000" };
   if (props.rows?.type === "array") pixelExtras.rows = ["kk", ".k"];
   if (props.pixels?.type === "array") {
-    const first = (props.pixels.items?.type === "object"
+    const pixelItems = Array.isArray(props.pixels.items) ? undefined : props.pixels.items;
+    const first = (pixelItems?.type === "object"
       ? { x: 0, y: 0, color: "#ff0000ff" }
       : [0, 0, "#ff0000ff"]);
     pixelExtras.pixels = [first, first];

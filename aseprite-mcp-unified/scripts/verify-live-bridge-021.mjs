@@ -60,3 +60,14 @@ console.log(JSON.stringify({
   endpointsFromRegistry: doc.endpointsFromRegistry,
   tcpPort9123Open: doc.tcpPort9123Open,
 }, null, 2));
+// A "verify" script that only prints doctor output would exit 0 on a broken
+// install; assert the invariants instead (L9).
+const failures = [];
+if (!doc.bridgeFilesInSync) failures.push(`bridgeFilesInSync=false (${(doc.mismatchedFiles ?? []).join(", ") || "no detail"})`);
+if (doc.prefTokenMatches === false) failures.push("prefTokenMatches=false");
+if (doc.iniScriptAccessGranted === false) failures.push("iniScriptAccessGranted=false");
+if (failures.length) {
+  console.error("[verify-live-bridge] FAIL: " + failures.join("; "));
+  process.exit(1);
+}
+console.log("[verify-live-bridge] PASS (doctor invariants hold)");

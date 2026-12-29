@@ -55,7 +55,20 @@ local STATUS_MAX = 28
 local function clampStatus(s)
   s = tostring(s or "")
   if #s <= STATUS_MAX then return s end
-  return s:sub(1, STATUS_MAX - 1) .. "…"
+  -- Byte-budget cut on a UTF-8 codepoint boundary: byte-based sub() would split
+  -- a multibyte char and leave a dangling partial sequence on the dialog.
+  local budget = STATUS_MAX - 1
+  if utf8 then
+    local out, used = {}, 0
+    for _, code in utf8.codes(s) do
+      local ch = utf8.char(code)
+      if used + #ch > budget then break end
+      out[#out + 1] = ch
+      used = used + #ch
+    end
+    if used > 0 then return table.concat(out) .. "…" end
+  end
+  return s:sub(1, budget) .. "…"
 end
 
 local function setStatus(text)
@@ -64,7 +77,12 @@ local function setStatus(text)
 end
 
 local function send(sock, tbl)
-  sock:sendText(json.encode(tbl))
+  -- Guarded here (not per call site): the socket can die between onReceive's
+  -- guards and a send — e.g. the client drops mid-handshake inside handleAuth —
+  -- and a raw sendText error unwinding into an Aseprite callback is undefined
+  -- host behavior. Silent best-effort is correct: failure is handled by the
+  -- connection loop noticing the dead socket.
+  pcall(function() sock:sendText(json.encode(tbl)) end)
 end
 
 local function disconnect()
@@ -159,7 +177,12 @@ local function doChanges(a)
     return { watching = true, frames = #sprite.frames, spriteId = idOf(sprite), name = spriteName(sprite) }
   end
   local fn = a.frame or 1
-  if fn < 1 or fn > #sprite.frames then error("Frame out of range: " .. tostring(fn), 0) end
+  -- Reject non-integer frames before indexing watch.frames (1.5 would miss and
+  -- fall into the misleading "canvas size changed" branch below).
+  if type(fn) ~= "number" or fn ~= math.tointeger(fn) or fn < 1 or fn > #sprite.frames then
+    error("Frame out of range: " .. tostring(fn), 0)
+  end
+  fn = math.tointeger(fn)
   local old, note = watch.frames[fn], nil
   if #watch.frames ~= #sprite.frames then
     note = "frame count changed: " .. #watch.frames .. " -> " .. #sprite.frames
@@ -188,7 +211,9 @@ local function doChanges(a)
   if count > 0 then
     out.x, out.y, out.width, out.height = x0, y0, x1 - x0 + 1, y1 - y0 + 1
     if out.width * out.height > MAX_READ then
-      out.note = "changed region too large to list; use read_pixels with x, y, width, height"
+      -- Append instead of overwrite: a frame-count note from above must survive.
+      local big = "changed region too large to list; use read_pixels with x, y, width, height"
+      out.note = note and (note .. "; " .. big) or big
     else
       local fmt, rows = string.format, {}
       for y = y0, y1 do
@@ -214,6 +239,94 @@ end
 -- Internal ops (server-generated; `_` prefix, never exposed as user commands)
 -- ---------------------------------------------------------------------------
 local OPS = {}
+
+-- >>> PRINT-OUTPUT BUDGET (pure Lua; extracted verbatim by test/unit/bridge-truncation.test.ts) >>>
+-- Reply bound for `_eval` printed output. The server's WebSocket maxPayload
+-- is 8 MiB and it counts JSON-ENCODED bytes; raw Lua string length is not a
+-- safe proxy: Aseprite's json library expands control bytes to \u00XX
+-- (6 bytes), escapes quote/backslash to 2 bytes, and adds `", "` separators.
+-- We therefore budget a conservative encoded upper bound with headroom.
+local PRINT_BUDGET_BYTES = 5 * 1024 * 1024
+local PRINT_TRUNCATED_MARKER = "__MCP_PRINTED_TRUNCATED__"
+local PRINT_CLAMP_SUFFIX = " ...[line clamped]"
+local PRINT_CLAMP_MIN_BYTES = 8
+
+-- Conservative encoded size of one line (quoted string + ", " separator).
+-- Printable ASCII costs 1 byte; `"` and `\\` cost 2; every other byte
+-- (controls, NUL, DEL, non-ASCII) is budgeted at 6 bytes (\u00XX).
+local function jsonLineCost(s)
+  local n = #s
+  if n > 0 and not s:find("[^ -~]") and not s:find('["\\]') then return n + 4 end
+  local _, special = s:gsub("[%z\1-\31\127-\255]", "")
+  local _, escaped = s:gsub('["\\]', "")
+  return n + 5 * special + escaped + 4
+end
+
+-- Cut s to the longest prefix whose encoded cost plus suffix fits maxCost.
+-- Cuts on a UTF-8 boundary so a multibyte sequence is never split.
+local function clampForJsonBudget(s, maxCost, suffix)
+  local room = maxCost - jsonLineCost(suffix)
+  if room < 0 then return "" end
+  local n = #s
+  if n > room then n = room end -- encoded cost is never below raw length
+  while n > 0 do
+    local cost = jsonLineCost(s:sub(1, n)) - 4 -- prefix content cost
+    if cost <= room then break end
+    local smaller = math.floor(n * room / cost)
+    if smaller >= n then smaller = n - 1 end
+    n = smaller
+  end
+  if n < #s then
+    while n > 0 do
+      local b = s:byte(n + 1)
+      if b >= 0x80 and b <= 0xBF then n = n - 1 else break end
+    end
+  end
+  return s:sub(1, n) .. suffix
+end
+
+-- Return `lines` unchanged when it fits; otherwise keep the TAIL (the
+-- ok_result marker line is printed last, so dropping the tail would turn a
+-- real result into an empty-success), clamp a line that cannot fit whole, and
+-- prepend a truncation marker when leading lines were dropped.
+local function boundPrintedLines(lines, budget)
+  budget = budget or PRINT_BUDGET_BYTES
+  local count = #lines
+  if count == 0 then return lines end
+  local raw = 0
+  for i = 1, count do raw = raw + #lines[i] end
+  -- Worst-case encoded size still fits: pass through byte-for-byte, no scan.
+  if 6 * raw + 4 * count + 32 <= budget then return lines end
+  local markerCost = jsonLineCost(PRINT_TRUNCATED_MARKER)
+  local lineBudget = budget - markerCost - 32 -- outer JSON envelope reserve
+  local suffixCost = jsonLineCost(PRINT_CLAMP_SUFFIX)
+  local keptRev, used = {}, 0
+  local changed, needsMarker = false, false
+  for i = count, 1, -1 do
+    local line = lines[i]
+    local cost = jsonLineCost(line)
+    local remaining = lineBudget - used
+    if cost <= remaining then
+      keptRev[#keptRev + 1] = line
+      used = used + cost
+    else
+      changed = true
+      local clamped = false
+      if remaining >= suffixCost + PRINT_CLAMP_MIN_BYTES then
+        keptRev[#keptRev + 1] = clampForJsonBudget(line, remaining, PRINT_CLAMP_SUFFIX)
+        clamped = true
+      end
+      needsMarker = (i > 1) or not clamped
+      break
+    end
+  end
+  if not changed then return lines end
+  local out = {}
+  if needsMarker then out[1] = PRINT_TRUNCATED_MARKER end
+  for k = #keptRev, 1, -1 do out[#out + 1] = keptRev[k] end
+  return out
+end
+-- <<< PRINT-OUTPUT BUDGET <<<
 
 function OPS._info()
   local s = app.sprite
@@ -271,6 +384,10 @@ function OPS._eval(a)
     end
   end
   if not ok then error(e, 0) end
+  -- Bound the reply payload (U36): the server's WebSocket maxPayload is 8 MiB
+  -- of JSON-encoded bytes; boundPrintedLines keeps the tail so ok_result's marker
+  -- line survives, clamps runaway lines, and passes fitting output unchanged.
+  printed = boundPrintedLines(printed)
   local cur = app.sprite
   return {
     lines = printed,
@@ -554,8 +671,8 @@ local function chooseAndConnect(force)
   local pick
   if type(preferred) == "number" and hasPort[preferred] then
     pick = preferred
-  elseif hasPort[9123] then
-    pick = 9123
+  elseif hasPort[DEFAULT_PORT] then
+    pick = DEFAULT_PORT
   elseif #eps > 0 then
     local best = eps[1]
     for _, e in ipairs(eps) do if e.heartbeatAt > best.heartbeatAt then best = e end end
@@ -581,7 +698,11 @@ local function showBackups()
     local dp = app.fs.joinPath(backupDir, d)
     if app.fs.isDirectory(dp) then
       for _, f in ipairs(app.fs.listFiles(dp)) do
-        if f:match("%.aseprite$") then
+        -- Server-written files only (mirrors live.ts BACKUP_FILE: timestamped,
+        -- optional -seq suffix). Foreign *.aseprite dropped into the autosave
+        -- folder are invisible to the server's list/prune and would show up
+        -- here as entries the server can never manage.
+        if f:match("^%d%d%d%d%-%d%d%-%d%d%-%d+%-?%d*%.aseprite$") then
           local stamp = f:gsub("%.aseprite$", "")
           entries[#entries + 1] = { label = d .. "  -  " .. stamp, path = app.fs.joinPath(dp, f), key = stamp }
         end

@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
-import { listLiveEndpoints } from "./core/registry.js";
+import { DEFAULT_LIVE_PORT, listLiveEndpoints } from "./core/registry.js";
 import { detectAsepritePath } from "./core/security.js";
 import { getOrCreateToken, tokenFilePath } from "./core/token.js";
 
@@ -225,7 +225,7 @@ export async function runCliCommand(argv: string[], version: string): Promise<vo
     const mismatched = BRIDGE_FILES.filter((f) => sha256File(join(srcDir ?? "__none__", f)) !== sha256File(join(dstDir, f)));
     const dupes = findDuplicateBridges(userDir);
     const endpoints = listLiveEndpoints();
-    const port9123Open = await checkPort(9123);
+    const port9123Open = await checkPort(DEFAULT_LIVE_PORT);
     const port9124Open = await checkPort(9124);
     const prefsRaw = existsSync(join(dstDir, "__pref.lua")) ? readFileSync(join(dstDir, "__pref.lua"), "utf8") : "";
     const report = {
@@ -274,7 +274,7 @@ export async function runCliCommand(argv: string[], version: string): Promise<vo
     const prefPath = join(dstDir, "__pref.lua");
     const oldPref = existsSync(prefPath) ? readFileSync(prefPath, "utf8") : "";
     const allowLua = /allowLua\s*=\s*true/.test(oldPref);
-    writeFileSync(prefPath, renderBridgePref(oldPref, token, { port: 9123, allowLua }));
+    writeFileSync(prefPath, renderBridgePref(oldPref, token, { port: DEFAULT_LIVE_PORT, allowLua }));
     const seeded = seedScriptAccess(iniPath, join(dstDir, "main.lua"));
 
     const clientsOut: Record<string, unknown> = {};

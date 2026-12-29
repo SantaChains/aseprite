@@ -22,8 +22,13 @@ export class FakeExtension {
         this.evalFailOnce = null;
         throw new Error(e);
       }
+      // Mirror the real ok_result contract: the sent code declares the per-call
+      // __mcp_marker on its first line (B52 parity now covers live too), and
+      // result lines are prefixed with THAT marker, not a fixed sentinel.
+      const declared = /^local __mcp_marker = "([^"]+)"/m.exec(String(args.code ?? ""));
+      const marker = declared ? declared[1] : RESULT_MARKER;
       return {
-        lines: [RESULT_MARKER + JSON.stringify({ ok: true, fake: true, expect: args.expect ?? null })],
+        lines: [marker + JSON.stringify({ ok: true, fake: true, expect: args.expect ?? null })],
       };
     });
     this.on("_backup", (args) => ({ saved: args.path, name: "fake", spriteId: this.spriteId }));

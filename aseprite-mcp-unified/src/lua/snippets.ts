@@ -675,6 +675,10 @@ while true do
   local m, d = nil, nil
   if dok and (type(cmd) == "table" or type(cmd) == "userdata") then m = cmd.marker; d = cmd.done end
   if type(m) ~= "string" or type(d) ~= "string" or m:sub(1, 6) ~= "__MCP_" or d:sub(1, 6) ~= "__MCP_" then
+    -- Reply with the FIXED sentinels: no per-job m/d exists here, so the node
+    -- side cannot match a job — replying on the fixed channel at least makes
+    -- the failure visible in stdout logs instead of hanging silently until the
+    -- job timeout. (Node always sends well-formed commands; this is a last resort.)
     print("${RESULT_MARKER}" .. json.encode({ ok = false, error = "bad command" }))
     io.write("${RESULT_DONE}\\n")
   else

@@ -39,7 +39,8 @@ ok_result({ slices = out, count = #out })
     name: "add_slice",
     description:
       "Create or update a slice. Bounds define the region; give center for 9-patch slices; " +
-      "pivot sets the anchor point. An existing slice with the same name is updated.",
+      "pivot sets the anchor point. An existing slice with the same name is updated in place: " +
+      "fields you provide are replaced and fields you omit keep their previous values.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,

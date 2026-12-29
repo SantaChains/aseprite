@@ -31,7 +31,13 @@ export const runLuaTool: ToolDef = {
     // Reuse a resident sprite with the same filename instead of piling up a
     // fresh app.open() copy per call. app.activeSprite is backed by
     // ctx->activeDocument() and works headless too (verified in app_object.cpp).
-    const open = args.file ? luaOpen(spritePath(args.file)) + "\n" : "";
+    const open = args.file
+      ? luaOpen(spritePath(args.file)) + "\n"
+      // No file given: refresh the PSET color-mode sprite (_G.__mcp_spr, see
+      // common.ts luaOpen) to the CURRENT active tab. Without this it would
+      // keep pointing at whatever sprite an earlier file tool opened, and
+      // INDEXED helpers would convert pixels against the wrong palette.
+      : "_G.__mcp_spr = app.activeSprite\n";
     const tail = args.save
       ? `\nif type(spr) == "userdata" or type(spr) == "table" then save(spr) elseif app.activeSprite then save(app.activeSprite) end\n`
       : "";

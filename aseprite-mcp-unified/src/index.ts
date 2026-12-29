@@ -11,7 +11,7 @@ import { getOrCreateToken, tokenFilePath } from "./core/token.js";
 import { startHttpServer, isLoopbackHost } from "./http.js";
 import { buildServer, notifyToolsChanged, VERSION } from "./server.js";
 import { runCliCommand, updateInstalledBridgeToken } from "./cli-setup.js";
-import { defaultRegistryDir } from "./core/registry.js";
+import { DEFAULT_LIVE_PORT, defaultRegistryDir } from "./core/registry.js";
 const HELP = `aseprite-mcp-unified ${VERSION}
 
   aseprite-mcp-unified               start the MCP server (stdio)
@@ -109,12 +109,10 @@ async function main(): Promise<void> {
     const httpPort = envInt("ASEPRITE_MCP_HTTP_PORT", 6290);
     const httpHost = process.env.ASEPRITE_MCP_HTTP_HOST ?? "127.0.0.1";
     const nonLoopback = !isLoopbackHost(httpHost);
-    // Non-loopback binds are LAN-visible and must be token-protected.
+    // Non-loopback binds are LAN-visible and must be token-protected. token()
+    // always resolves to a non-empty secret (env, file, or freshly generated),
+    // so no "token --new" fallback branch exists here.
     const authToken = await token(false);
-    if (nonLoopback && !authToken) {
-      console.error("ASEPRITE_MCP_HTTP_HOST is non-loopback but no auth token exists. Run `aseprite-mcp-unified token --new` first.");
-      process.exit(1);
-    }
     const httpServer = await startHttpServer({
       port: httpPort,
       host: httpHost,
@@ -145,7 +143,7 @@ async function main(): Promise<void> {
   if (!forceBatch) {
     const autosaveEnv = process.env.ASEPRITE_MCP_AUTOSAVE;
     const autosaveDir = autosaveEnv === "off" ? null : (autosaveEnv || join(tmpdir(), "aseprite-mcp-unified-backups"));
-    const port = envInt("ASEPRITE_MCP_PORT", 9123);
+    const port = envInt("ASEPRITE_MCP_PORT", DEFAULT_LIVE_PORT);
     try {
       live = new LiveBackend({
         port,

@@ -220,7 +220,10 @@ export class BitmapFont {
   }
 
   // Rasterise text: ink offsets run from the pen origin on x and from the baseline on y.
-  layout(text: string, scale: number, letterSpacing: number): { ink: Set<string>; advance: number } {
+  // maxInk aborts layout as soon as the Set exceeds the budget, so a single huge
+  // custom glyph cannot allocate tens of millions of entries before shape()'s
+  // post-layout check ever runs.
+  layout(text: string, scale: number, letterSpacing: number, maxInk = Infinity): { ink: Set<string>; advance: number } {
     const ink = new Set<string>();
     let pen = 0;
     for (const ch of text) {
@@ -231,7 +234,10 @@ export class BitmapFont {
         const baseX = pen + gx * scale;
         const baseY = (gy - glyph.ascent) * scale;
         for (let dy = 0; dy < scale; dy++) {
-          for (let dx = 0; dx < scale; dx++) ink.add(`${baseX + dx},${baseY + dy}`);
+          for (let dx = 0; dx < scale; dx++) {
+            ink.add(`${baseX + dx},${baseY + dy}`);
+            if (ink.size > maxInk) throw new FontError(`Text ink exceeds the ${maxInk}-pixel safety limit; reduce size or letter count.`);
+          }
         }
       }
       pen += glyph.advance * scale + letterSpacing;
@@ -314,11 +320,13 @@ export function shape(
   if (!Number.isFinite(letterSpacing) || letterSpacing < -32 || letterSpacing > 64) throw new FontError("letter_spacing must be between -32 and 64");
   const codePoints = Array.from(text);
   if (!codePoints.length || codePoints.length > 200) throw new FontError("text must contain between 1 and 200 characters");
-  // Pre-layout area estimate stops OOM before allocating Set entries.
+  // Advisory early-out (assumes a 40px max advance); the authoritative bound is
+  // the incremental MAX_GLYPH_INK cap inside layout(), which also covers fonts
+  // whose real cells are far larger than that estimate.
   if (codePoints.length * 40 * size * size > MAX_GLYPH_INK * 2) {
     throw new FontError(`Text raster would be too large (length=${codePoints.length}, size=${size}); reduce text length or size.`);
   }
-  const { ink: laid, advance } = font.layout(text, size, letterSpacing);
+  const { ink: laid, advance } = font.layout(text, size, letterSpacing, MAX_GLYPH_INK);
   if (laid.size > MAX_GLYPH_INK) {
     throw new FontError(`Text ink exceeds the ${MAX_GLYPH_INK}-pixel safety limit; reduce size or letter count.`);
   }

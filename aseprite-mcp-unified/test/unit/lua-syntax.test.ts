@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { allTools } from "../../src/server.js";
 import { innerScript } from "../../src/lua/snippets.js";
@@ -13,12 +14,22 @@ import { luaProbeVariants } from "../helpers/lua-probe.js";
 // are ignored; whatever Lua bodies were built are syntax-checked by the real
 // Aseprite Lua interpreter via load(..., "t") without executing them).
 
+// Resolve from this file's location so the probe works on any checkout;
+// ASEPRITE_PATH always wins. Skip must be LOUD (L4): a silently skipped gate
+// turns `npm run check` green on machines with no real Lua interpreter.
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const CANDIDATES = [
   process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-ui\\bin\\aseprite.exe",
+  join(REPO_ROOT, "build-cli", "bin", "aseprite.exe"),
+  join(REPO_ROOT, "build-ui", "bin", "aseprite.exe"),
 ].filter(Boolean) as string[];
 const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+if (!ASEPRITE) {
+  console.warn(
+    "[lua-syntax] SKIPPING real-Aseprite load() gate: no ASEPRITE_PATH and no build-{cli,ui}/bin/aseprite.exe found. " +
+    "Set ASEPRITE_PATH to keep this gate active.",
+  );
+}
 
 function longBracket(s: string): string {
   for (let eq = 0; eq < 10; eq++) {

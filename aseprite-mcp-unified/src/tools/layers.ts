@@ -69,6 +69,7 @@ ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
       if (args.visible !== undefined) sets.push(`l.isVisible = ${args.visible}`);
       if (args.blendMode) sets.push(`l.blendMode = BlendMode.${args.blendMode.toUpperCase()}`);
       if (args.newName) sets.push(`l.name = "${luaEscape(args.newName)}"`);
+      if (sets.length === 0) return fail("Nothing to set: provide at least one of opacity, visible, blendMode, or newName");
       const body = `
 ${luaOpen(file)}
 local l = find_layer(spr, "${luaEscape(args.name)}")

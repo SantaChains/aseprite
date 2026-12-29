@@ -168,10 +168,19 @@ export function buildServer(backend: Backend): Server {
           domainLockHint(def.domain),
         ));
       }
+      // Capability gate runs BEFORE the domain is enabled: a batch-only call
+      // must not permanently light up a live_ext domain full of tools that
+      // would then all fail with "requires the live backend".
+      if (def.capability && !backend.capabilities.has(def.capability)) {
+        return asContent(fail(
+          `Tool '${name}' requires the live backend (an Aseprite editor connected via the MCP Unified Bridge extension). ` +
+          `Active backend: ${backend.kind}.`,
+          ["Launch Aseprite, open File > MCP Unified Bridge, paste the token from `aseprite-mcp-unified token` and Connect"],
+        ));
+      }
       enabledDomains.add(def.domain);
       notifyToolsChanged(server);
-    }
-    if (def.capability && !backend.capabilities.has(def.capability)) {
+    } else if (def.capability && !backend.capabilities.has(def.capability)) {
       return asContent(fail(
         `Tool '${name}' requires the live backend (an Aseprite editor connected via the MCP Unified Bridge extension). ` +
         `Active backend: ${backend.kind}.`,

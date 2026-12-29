@@ -411,10 +411,9 @@ if not layer or layer.isGroup then error("Target layer not found or is a group${
 if ${args.frame_a} > #spr.frames or ${args.frame_b} > #spr.frames then error("Frame out of range") end
 local fa, fb = spr.frames[${args.frame_a}], spr.frames[${args.frame_b}]
 local w, h, mode = spr.width, spr.height, spr.colorMode
-local pal, palN = nil, 0
+local pal = nil
 if mode == ColorMode.INDEXED then
   pal = get_palette(spr)
-  palN = #pal
 end
 local created = {}
 app.transaction(function()
@@ -453,15 +452,10 @@ app.transaction(function()
         if mode == ColorMode.INDEXED then
           if al < 128 then out:putPixel(px, py, spr.transparentColor)
           else
-            local best, bd = spr.transparentColor, math.huge
-            for idx = 0, palN - 1 do
-              local c = pal:getColor(idx)
-              if c.alpha > 0 then
-                local d = (c.red - r) * (c.red - r) + (c.green - g) * (c.green - g) + (c.blue - bl) * (c.blue - bl)
-                if d < bd then best, bd = idx, d end
-              end
-            end
-            out:putPixel(px, py, best)
+            -- PRELUDE palette_index: same nearest-color rule as every other
+            -- tool, and it skips the transparent slot so a set_palette-filled
+            -- transparent entry can never swallow interpolated pixels.
+            out:putPixel(px, py, palette_index(spr, Color{ r = r, g = g, b = bl }))
           end
         elseif mode == ColorMode.GRAY then
           out:putPixel(px, py, pc.graya(r, al))

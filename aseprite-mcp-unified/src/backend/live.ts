@@ -301,7 +301,10 @@ export class LiveBackend implements Backend {
       // luaOpen (app.open fallback) and create_sprite calls Sprite(...), so they
       // can bootstrap the first tab themselves. checkExpect skips a nil expect;
       // post-run re-adoption below adopts the newly opened/created tab.
-      const args: Record<string, unknown> = { code: innerScript(body), bodyStartLine: INNER_BODY_START_LINE, ...(this.target ? { expect: this.target.id } : {}) };
+      // Per-call nonce marker (B52 parity with batch): a script printing the
+      // fixed default sentinel could otherwise forge or shadow the real result.
+      const marker = `__MCP_R_${randomBytes(16).toString("hex")}__`;
+      const args: Record<string, unknown> = { code: innerScript(body, marker), bodyStartLine: INNER_BODY_START_LINE, ...(this.target ? { expect: this.target.id } : {}) };
       if (opts.mutating) args.mutating = true;
       if (opts.lua) args.lua = true;
       if (opts.preserveActive ?? !opts.mutating) args.preserveActive = true;
@@ -316,7 +319,7 @@ export class LiveBackend implements Backend {
         }
         return { ok: false, error: mapLuaError(msg, body, INNER_BODY_START_LINE) };
       }
-      const r = parseResult((result.lines ?? []).join("\n"));
+      const r = parseResult((result.lines ?? []).join("\n"), marker);
       if (!r.ok && r.error) r.error = mapLuaError(r.error, body, INNER_BODY_START_LINE);
       if (r.ok && opts.mutating && this.opts.autosaveDir) this.noteDirty();
       if (typeof result.activeSpriteId === "string") {
@@ -427,7 +430,22 @@ export class LiveBackend implements Backend {
 
   private async flushBackups(): Promise<void> {
     if (this.backupTimer) { clearTimeout(this.backupTimer); this.backupTimer = null; }
-    if (this.flushing) return this.flushing;
+    if (this.flushing) {
+      // Re-entry while a flush is in flight: the timer that led here is now
+      // consumed, and this.dirty may hold entries noted after the running
+      // flush took its snapshot. Chain a re-check so those entries still get
+      // backed up instead of waiting for the next unrelated mutation.
+      void this.flushing.then(() => {
+        if (!this.flushing && this.dirty.size > 0 && !this.closed) {
+          this.backupTimer = setTimeout(() => {
+            this.backupTimer = null;
+            this.flushBackups().catch((err) => logDebug(`flushBackups re-entry error: ${(err as Error).message}`));
+          }, AUTOSAVE_DELAY_MS);
+          this.backupTimer.unref?.();
+        }
+      });
+      return this.flushing;
+    }
     this.flushing = (async () => {
       const dir = this.opts.autosaveDir!;
       const keep = this.opts.autosaveKeep ?? 5;

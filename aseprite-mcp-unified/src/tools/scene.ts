@@ -15,7 +15,7 @@ export const sceneTools: ToolDef[] = [
       source: z.string().describe("Source .aseprite file path"),
       target: z.string().describe("Target .aseprite file path"),
       layer_names: z.array(z.string()).min(1).describe("Array of layer names (root or group/child paths) in the source sprite to copy into the target sprite"),
-      replace: z.boolean().default(true).describe("true overwrites target layers that already share the name, false skips or renames conflicting copies (default true)"),
+      replace: z.boolean().default(true).describe("true overwrites target layers that already share the name, false skips conflicting copies and leaves the target cel untouched (default true)"),
       create_missing_frames: z.boolean().default(true).describe("true extends the target sprite's frame count when source layers need more frames than the target has (default true)"),
     },
     handler: async (args, ctx) => {
@@ -51,7 +51,7 @@ if #valid == 0 then error("None of the requested layers exist in the source: " .
 app.activeSprite = spr_dst
 local okTx, errTx = pcall(function()
   app.transaction(function()
-    ${createFrames ? `while #spr_dst.frames < #spr_src.frames do spr_dst:newFrame() end` : ""}
+    ${createFrames ? `while #spr_dst.frames < #spr_src.frames do spr_dst:newEmptyFrame() end` : ""}
     for _, name in ipairs(valid) do
       local src_layer = find_layer(spr_src, name)
       local dst_layer = find_layer(spr_dst, name)

@@ -6,24 +6,13 @@
 // a CRC32 trailer instead of raw structs and pointer fields.
 
 import { deflateSync, inflateSync } from "node:zlib";
+import { crc32 } from "./crc32.js";
 
 export const BTA_MAGIC = "BTA2";
 export const BTA_VERSION = 2;
 export const NO_IMAGE = 0xffffffff;
 
 const SECTION_IDS = { images: 1, layers: 2, frames: 3, tags: 4 } as const;
-
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c >>> 0;
-});
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 export interface BtaImage { width: number; height: number; rgba: Buffer } // w*h*4
 

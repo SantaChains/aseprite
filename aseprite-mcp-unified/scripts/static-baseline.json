@@ -1,5 +1,6 @@
 {
-  "comment": "Static quality hard limits. Parameter descriptions are at 100% coverage (maxUndescribedParams fixed at 0, never raise). Keep maxCoreListBytes as context budget cap.",
+  "comment": "Static quality hard limits. maxUndescribedParams is DOCUMENTATION ONLY (see below). maxCoreListBytes is the context budget cap.",
   "maxUndescribedParams": 0,
+  "maxUndescribedParamsNote": "Not read by static-check.mjs: rule 2 enforces missing .describe() == 0 as an in-code hard gate, so raising this JSON value has no effect. Kept as a human-readable record of the invariant.",
   "maxCoreListBytes": 35000
 }

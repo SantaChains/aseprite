@@ -3,11 +3,19 @@
 // (no token inside; token stays in ~/.aseprite-mcp-unified/token and bridge prefs).
 // Multiple harness-spawned MCP servers can then coexist: the bridge discovers
 // all live servers and fails over or switches to a preferred port on demand.
+// Protocol notes shared with extension/main.lua: the bridge heartbeats its own
+// entry every few seconds and treats entries fresh within 45s; this side uses a
+// 30s freshness window (listLiveEndpoints maxAgeMs) plus isPidAlive, so the
+// server is strictly stricter than the bridge by design.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { logDebug } from "./security.js";
+
+// Single source for the default live WebSocket port. Keep in sync with the
+// ASEPRITE_MCP_PORT documentation in index.ts and extension/main.lua DEFAULT_PORT.
+export const DEFAULT_LIVE_PORT = 9123;
 
 export interface LiveEndpoint {
   v: 1;
@@ -79,12 +87,14 @@ export function listLiveEndpoints(dir = registryDir(), maxAgeMs = 30_000): LiveE
     } catch { /* partial write or bad json */ }
     if (ep && now - ep.heartbeatAt <= maxAgeMs) {
       out.push(ep);
-    } else if (!ep || !isPidAlive(ep.pid)) {
-      // Prune stale files for dead processes so Lua bridge never sees them either.
+    } else if (!ep) {
+      // Prune stale files for dead processes so Lua bridge never sees them
+      // either. Entries whose process is alive but heartbeat lapsed stay on
+      // disk (the bridge keeps refreshing them; pruning here would race it).
       try { rmSync(full, { force: true }); } catch { /* ignore */ }
     }
   }
-  return out.sort((a, b) => (a.port === 9123 ? -1 : b.port === 9123 ? 1 : b.heartbeatAt - a.heartbeatAt));
+  return out.sort((a, b) => (a.port === DEFAULT_LIVE_PORT ? -1 : b.port === DEFAULT_LIVE_PORT ? 1 : b.heartbeatAt - a.heartbeatAt));
 }
 
 export function readPreferredPort(dir = registryDir()): number | "auto" {

@@ -30,8 +30,10 @@ function parseArgs(argv) {
     else if (a === "--save-images") out.saveImages = argv[++i];
     else if (a === "--list-tools") out.listTools = true;
     else if (a === "--env") {
-      const [k, ...rest] = argv[++i].split("=");
-      out.extraEnv[k] = rest.join("=");
+      const spec = argv[++i];
+      const eq = spec.indexOf("=");
+      if (eq <= 0) throw new Error(`--env expects KEY=VALUE, got: ${spec}`);
+      out.extraEnv[spec.slice(0, eq)] = spec.slice(eq + 1);
     } else throw new Error(`Unknown flag: ${a}`);
   }
   if (!out.listTools && !out.tool) throw new Error("--tool <name> (or --list-tools) is required");

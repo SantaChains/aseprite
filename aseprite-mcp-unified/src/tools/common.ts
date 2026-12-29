@@ -104,14 +104,8 @@ export async function readHexRowsChunked(
 ok_result({ rows = hex_rows(spr, img, OX + ${x}, OY + ${y0}, OX + ${x + w - 1}, OY + ${yEnd}, ${dottedLua}) })`;
     const r = await runBody(ctx, script);
     if (!r.ok) return { ok: false, error: r.error ?? "read failed" };
-    for (const row of (r.data?.rows as (string[] | string)[]) ?? []) {
-      if (Array.isArray(row)) rows.push(row);
-      else {
-        // Tolerant fallback if a future hex_rows returns concatenated strings.
-        const cells: string[] = [];
-        for (let i = 0; i + 8 <= String(row).length; i += 8) cells.push(String(row).slice(i, i + 8));
-        rows.push(cells);
-      }
+    for (const row of (r.data?.rows as string[][]) ?? []) {
+      rows.push(row);
     }
   }
   return { ok: true, value: { rows, x, y, w, h } };

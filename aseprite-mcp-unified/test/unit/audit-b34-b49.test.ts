@@ -79,6 +79,13 @@ class ManualClient {
   close(): void { try { this.ws.close(); } catch { /* ignore */ } }
 }
 
+// Mirror the real ok_result contract: the sent code declares its per-call
+// __mcp_marker on the first line (B52 parity covers live too).
+function evalMarker(code: unknown): string {
+  const m = /^local __mcp_marker = "([^"]+)"/m.exec(String(code ?? ""));
+  return m ? m[1] : RESULT_MARKER;
+}
+
 async function waitFor(cond: () => boolean, ms = 3000, what = "condition"): Promise<void> {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
@@ -128,8 +135,8 @@ describe("B34 live WS socket error handling and connection state", () => {
     await waitFor(() => c1.received.some((m) => m.cmd === "_eval"), 2000, "eval sent to c1");
 
     // Client 2 authenticates -> replaces client 1; only c1's pending jobs must be rejected.
-    const c2 = new ManualClient(backend.boundPort, "b34-replace", () => ({
-      lines: [RESULT_MARKER + JSON.stringify({ ok: true, fromSecond: true })],
+    const c2 = new ManualClient(backend.boundPort, "b34-replace", (args) => ({
+      lines: [evalMarker(args.code) + JSON.stringify({ ok: true, fromSecond: true })],
       activeSpriteId: "s1",
       activeSpriteName: "a",
     }));
@@ -193,8 +200,13 @@ describe("B35 batch worker single-flight init and queued failure settlement", ()
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error("queued jobs stranded after crash")), 1500)),
       ]);
       expect(results.every((r) => !r.ok)).toBe(true);
-      expect(String(results[1].error)).toContain("queued, not executed");
-      expect(String(results[2].error)).toContain("queued, not executed");
+      // Dispatched job: outcome is ambiguous → surfaced as-is, never replayed.
+      expect(String(results[0].error)).toContain("worker exited");
+      // Queued jobs: proven never dispatched → settled immediately AND marked
+      // pre-dispatch so exec() replays them on a fresh process (the fake binary
+      // then fails to spawn, which proves the documented replay path ran).
+      expect(String(results[1].error)).toContain("spawn fake-aseprite");
+      expect(String(results[2].error)).toContain("spawn fake-aseprite");
     } finally {
       await backend.close();
     }
@@ -278,7 +290,7 @@ describe("B38 live target tracking via authoritative bridge state", () => {
     ext.on("_eval", (args) => {
       evalArgs.push(args);
       return {
-        lines: [RESULT_MARKER + JSON.stringify({ ok: true })],
+        lines: [evalMarker(args.code) + JSON.stringify({ ok: true })],
         activeSpriteId: "s-moved",
         activeSpriteName: "moved.png",
       };

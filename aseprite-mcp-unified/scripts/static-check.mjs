@@ -149,7 +149,11 @@ function collectTemplates(file) {
   return { file, texts, spans, src };
 }
 
-const SANITIZERS = /\b(luaEscape|luaPath|luaColor|luaOpen|JSON\.stringify|encodeGroups|pixelsLua|Number|String)\b/;
+// Only real Lua-safe encoders may sanitize a string parameter into a template.
+// `String(...)` (raw code injection) and `JSON.stringify(...)` (emits \u00XX
+// control escapes that are NOT valid Lua escapes) are deliberately absent —
+// if a template needs them, the value must flow through luaEscape instead.
+const SANITIZERS = /\b(luaEscape|luaPath|luaColor|luaOpen|encodeGroups|pixelsLua|Number)\b/;
 const BARE_STR_METHOD = /"(?:[^"\\\n]|\\.)*"\s*:\s*(?:lower|upper|sub|gsub|match|find|gmatch|format|rep|len|byte|char)\s*\(/;
 const ONTICK_KEY = /\bonTick\s*[=:]/;
 const BARE_PCALL_IO = /pcall\s*\(\s*io\.open\s*,/;
@@ -243,14 +247,22 @@ async function main() {
   }
   notes.push(`params ${totalParams} (incl. opt-in), missing .describe() ${missingParams} (hard limit 0, coverage ${(100 * (totalParams - missingParams) / totalParams).toFixed(1)}%)`);
 
-  // 3. explicit time units
+  // 3. explicit time units (prefix AND suffix naming: durationMs, waitSeconds, ...)
   for (const t of tools) {
     for (const p of t.params) {
-      if (!/^(duration|timeout|interval)/i.test(p.name)) continue;
+      const isTimeName = /^(duration|timeout|interval|delay|wait)/i.test(p.name)
+        || /(Ms|Seconds|Minutes|Hours)$/i.test(p.name);
+      if (!isTimeName) continue;
       const isMs = /Ms$/i.test(p.name);
-      const ok = isMs
-        ? /\bms\b|millisecond/i.test(p.desc)
-        : /\b(ms|millisecond|milliseconds|second|seconds|sec)\b/i.test(p.desc);
+      const isSeconds = /(Seconds|Sec)$/i.test(p.name);
+      const isMinutes = /Minutes$/i.test(p.name);
+      const isHours = /Hours$/i.test(p.name);
+      const ok = (isMs && /\bms\b|millisecond/i.test(p.desc))
+        || (isSeconds && /\b(?:s|sec|secs|second|seconds)\b/i.test(p.desc))
+        || (isMinutes && /\bminute|minutes|min\b/i.test(p.desc))
+        || (isHours && /\bhour|hours\b/i.test(p.desc))
+        || (!isMs && !isSeconds && !isMinutes && !isHours
+          && /\b(ms|millisecond|milliseconds|second|seconds|sec)\b/i.test(p.desc));
       if (!p.desc.trim() || !ok) errors.push(`${t.name}.${p.name}: time parameter needs explicit unit in .describe() -> "${p.desc}"`);
     }
   }
@@ -265,7 +277,9 @@ async function main() {
 
   // 5-6. Lua template AST checks + _G allowlist
   const stringFields = new Set(tools.flatMap((t) => t.params.filter((p) => p.kind === "string").map((p) => p.name)));
-  const tsFiles = [...listTsFiles(join(ROOT, "src/tools")), ...listTsFiles(join(ROOT, "src/lua"))];
+  // Scan every place Lua templates can live — a migration into src/core must
+  // not escape the injection gate.
+  const tsFiles = [...listTsFiles(join(ROOT, "src/tools")), ...listTsFiles(join(ROOT, "src/lua")), ...listTsFiles(join(ROOT, "src/core"))];
   for (const f of tsFiles) {
     const { file, texts, spans } = collectTemplates(f);
     const rel = file.slice(ROOT.length + 1);

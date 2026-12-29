@@ -41,6 +41,7 @@ const backend = new Proxy({
     if (typeof body === "string" && body.trim()) bodies.push(body);
     return { ok: true, data: fakeData };
   },
+  listBackups: async () => [],
   live: async () => fakeData,
   call: async () => fakeData,
   close: async () => {},
@@ -87,12 +88,12 @@ const helperProbeBody = [
   "local __pr = pixel_rgba(spr, __piv)",
   "local __hr = hex_rows(spr, __ci, 0, 0, 1, 1, false)",
   "local __im = render_layers(spr, { 'Layer 1' }, 1)",
-  "local __e = ease('linear', 0.5)",
-  "local __fx = fxd_gen_filter('noise', { seed = 1 })",
+  "local __e = ease(0.5, 'linear')",
+  "local __fx = fxd_gen_filter(spr, { op = 'noise', seed = 1 })",
   "local __fb = fxd_gen_bake_cable(spr, {})",
   "pset(__ci, 0, 0, __pv)",
   "__wb()",
-  "local __pi = palette_index(spr.palettes[1], { r = 255, g = 136, b = 0, alpha = 255 })",
+  "local __pi = palette_index(spr, Color{ r = 255, g = 136, b = 0 })",
   "local __ok = save(spr, false)",
   "local __pal = get_palette(spr)",
   "local __tag = new_tag(spr, 1, 2, 'idle')",
@@ -150,5 +151,13 @@ const summary = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
 console.log(`[dump-lua-snippets] wrote ${summary.files} chunks (${summary.uniqueToolBodies} unique bodies from ${summary.toolsWithBodies}/${summary.toolsTotal} tools) -> .cache/lua-lint/`);
 if (summary.toolsWithoutBodies.length) {
   console.log(`[dump-lua-snippets] tools with 0 exec bodies in probe (${summary.toolsWithoutBodies.length}): ${summary.toolsWithoutBodies.join(", ")}`);
+}
+// A handler that throws for every probe variant silently drops that tool's Lua
+// from Luacheck/syntax coverage, so handler errors must fail the gate (L1) —
+// printed-but-zero-exit would hide a shrinking scan surface.
+if (summary.handlerErrors > 0) {
+  console.error(`[dump-lua-snippets] ${summary.handlerErrors} tool handler(s) threw during probing:`);
+  for (const e of summary.errorsSample) console.error(`  - ${e}`);
+  process.exit(1);
 }
 if (process.argv.includes("--json")) console.log(JSON.stringify(summary));
