@@ -7,14 +7,10 @@ import { BatchBackend } from "../../src/backend/batch.js";
 import { allTools } from "../../src/server.js";
 import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
 import { runLuaTool } from "../../src/tools/script.js";
+import { REPO_CLI, SYSTEM_ASEPRITE, findAseprite } from "../helpers/aseprite-paths.js";
 
 // Real-Aseprite integration tests. Skipped when no binary is available.
-const CANDIDATES = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  "C:\\Program Files\\Aseprite\\Aseprite.exe",
-].filter(Boolean) as string[];
-const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI, SYSTEM_ASEPRITE);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 // Golden sha256 of the export_bta artifact for the deterministic fixture
@@ -324,6 +320,17 @@ maybe("batch e2e (real Aseprite)", () => {
         const frames = parseText(await call(mode, "list_frames", { file: file() })).frames;
         expect(frames.length).toBeGreaterThanOrEqual(2);
         expect(frames[0].duration).toBeCloseTo(0.1, 5);
+        // U54: preferred durationMs alias (same name as add_frame), legacy duration stays compatible (also ms).
+        const dm = await call(mode, "set_frame_duration", { file: file(), frame: 1, durationMs: 90 });
+        expect(dm.isError, JSON.stringify(dm)).toBeFalsy();
+        expect(parseText(dm).durationMs).toBe(90);
+        const afterDm = parseText(await call(mode, "list_frames", { file: file() })).frames;
+        expect(afterDm[0].durationMs).toBe(90);
+        expect(afterDm[1].durationMs).toBe(100);
+        const both = await call(mode, "set_frame_duration", { file: file(), durationMs: 90, duration: 90 });
+        expect(both.isError).toBe(true);
+        const neither = await call(mode, "set_frame_duration", { file: file() });
+        expect(neither.isError).toBe(true);
       });
 
       it("exports a PNG", async () => {

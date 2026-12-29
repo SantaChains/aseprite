@@ -76,6 +76,23 @@ describe("C1 endpoint registry and port fallback", () => {
     expect(closedFlags).toEqual(["shared"]);
   });
 
+  it("live_status directive distinguishes no bridge from another endpoint (U56)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-reg-status-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const lone = new LiveBackend({ port: 0, token: "status-test-token-0123456", asepritePath: "x", registryDir: dir });
+    await lone.ensureListening();
+    cleanups.push(() => lone.close());
+    const solo = await lone.liveStatus({ claim: false });
+    expect(String(solo.directive)).toContain("No Aseprite bridge is attached");
+    expect(String(solo.directive)).not.toContain("another endpoint");
+
+    const peer = new LiveBackend({ port: 0, token: "status-test-token-0123456", asepritePath: "x", registryDir: dir });
+    await peer.ensureListening();
+    cleanups.push(() => peer.close());
+    const two = await peer.liveStatus({ claim: false });
+    expect(String(two.directive)).toContain("another endpoint");
+  });
+
   it("rejects non-local browser Origin headers before authentication", async () => {
     const live = new LiveBackend({ port: 0, token: "origin-test-token-012345", asepritePath: "x", timeoutMs: 1000 });
     await live.ensureListening();

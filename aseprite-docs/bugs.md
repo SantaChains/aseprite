@@ -1512,3 +1512,25 @@ MCP unified 代码质量专项审计修复（2026-12-28，仅主力 `aseprite-mc
 ### 核查后排除的误报（防后人重查，摘要）
 
 hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP schema 上下限与 fxd C++ 校验常量完全对齐（octaves 12/period 4096/cables 64/segments 1024/levels 2..256/bayer 2·4·8）；fork 上游侵入面仅 8 文件且全带 `game-fx:` 标记（分层策略合规）；导出符号无死代码（tsc --noUnusedLocals + 18 符号抽查全有引用）；`--frame-range` 0-based、命令参数名、卷积 39 项白名单、tilemap 位运算掩码、Lua 注入面、像素预算公式、parseResult 空 stdout 语义、INNER_BODY_START_LINE 行号数学、watch 生命周期、sha256.lua 常量——均逐项核实无误。完整误报清单见本轮三个子审计报告（对话存档）。
+
+## 2026-12-29（MCP 实操复核 U54–U56）
+
+实操来源：通过 `aseprite-unified` MCP（batch 后端）绘制 `try/unified-mcp-demo/night-cabin.aseprite`（32×32 两帧夜景：月/云/星/松树/木屋/萤火虫）时实际踩到与读输出发现的问题；对应修复与测试见下。
+
+- U54 | 易用性 | `set_frame_duration` 拒绝 `durationMs`（相邻工具同名毫秒字段），只能用 `duration`（同样按毫秒解释）| 已修复
+  复现: `add_frame({durationMs:700})` 后按同名调 `set_frame_duration({file, frame:1, durationMs:700})` → MCP schema 校验报 `duration: must have required properties duration`（额外属性被拒）；改传 `duration:700` 才成功。而同名 `duration` 在 `add_frame` 是**秒**，只有 `set_frame_duration` 的 `duration` 是毫秒。
+  根因: U21 给 add_frame/add_frames 加了首选 `durationMs`，set_frame_duration 仍只有 `duration` 且无别名；描述警示挡不住模型按 schema 命名习惯传参。
+  修复: `set_frame_duration` 新增首选 `durationMs`；`duration` 降级为兼容别名（本工具内同为毫秒），同传或缺失都返回明确错误（不再靠 schema 报 zod 原始错误）；同步更新 instructions.ts / prompts.ts（animation_pass）。
+  验证: batch e2e（worker+process 真实 Aseprite）覆盖 `durationMs` 单帧改时、旧 `duration` 仍可用、同传/全缺被拒且报错清晰。
+- U55 | 易用性/token | `get_sprite_info` 对 RGB/灰度精灵返回 256 条 `#000000ff` 默认调色板 | 已修复
+  复现: `create_sprite(8×8, rgb, background #ff0000)` + `pixel_map` 画 2 色后 `get_sprite_info`：`palette` 恒为 256 项 `#000000ff`（响应 4880~5129 B，约占 4.5 KB 纯噪声）；与 `read_pixels` 的实际用色无关，且部分操作后同文件又会变成 23 条实际用色，状态不一致更易误导。
+  修复: `get_sprite_info` 默认只对 INDEXED 返回 `palette`；RGB/GRAY 默认省略该字段（JSON 中不存在），需要时传 `includePalette:true`；描述同步说明。
+  验证: e2e 断言 RGB 默认 `palette === undefined`、`includePalette:true` 返回非空数组、INDEXED 默认始终返回数组（真实 Aseprite）。
+- U56 | 低 | `live_status` 未连接且仅本 server 注册时仍提示「桥连到了另一个端点」| 已修复
+  复现: 无 Aseprite 运行、仅 PID 18484 监听 9123 → `live_status` 返回 `endpoints:[{pid:18484,port:9123}]`，`directive` 却是 "This server is listening but the Aseprite bridge is attached to another endpoint (or still scanning). Call live_status with claim=true..."，暗示被别的客户端占用；实际只是尚无 GUI 桥连入。
+  根因: `endpoints` 来自本机注册表且包含自身记录，`directive` 用 `endpoints.length` 判断“他端占用”。
+  修复: 过滤掉自身记录（同 pid 且同 boundPort）后的 `otherEndpoints` 才进入“另一端点”分支；单 server 无连接时返回原文 "No Aseprite bridge is attached to this server..."。
+  验证: 单测 `live_status directive distinguishes no bridge from another endpoint (U56)` 覆盖孤立 server 与双 server 两种 directive。
+
+复核环境: `npm run check` 39 文件 **283/283** 全绿（typecheck + static + Luacheck 190 文件 0 warnings/0 errors + oxlint + unit/e2e），`npm run build` 重编 dist（运行中的 MCP 进程需重启才加载新代码）。
+

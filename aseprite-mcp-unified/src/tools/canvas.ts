@@ -42,9 +42,9 @@ ok_result({ file = "${luaPath(file)}", width = spr.width, height = spr.height, c
   },
   {
     name: "get_sprite_info",
-    description: "Read sprite metadata: size, colorMode (e.g. 'indexed' plus numeric colorModeId), transparentColor, layers (blendMode name + blendModeId), frames (duration seconds + durationMs), tags (aniDir + aniDirId), palette.",
+    description: "Read sprite metadata: size, colorMode (e.g. 'indexed' plus numeric colorModeId), transparentColor, layers (blendMode name + blendModeId), frames (duration seconds + durationMs), tags (aniDir + aniDirId), palette (always for INDEXED; RGB/GRAY omit the default palette unless includePalette=true).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    schema: { file: fileArg },
+    schema: { file: fileArg, includePalette: z.boolean().default(false).describe("Include the palette array for RGB/GRAY sprites too (default false; INDEXED always includes it)") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const body = `
@@ -64,9 +64,12 @@ for i = 1, #spr.frames do
 end
 local tags = {}
 for i = 1, #spr.tags do local t = spr.tags[i]; tags[i] = { name = t.name, from = t.fromFrame.frameNumber, to = t.toFrame.frameNumber, aniDir = ani_dir_name(t.aniDir), aniDirId = t.aniDir } end
-local pal = {}
-local p = get_palette(spr)
-for i = 0, #p - 1 do local c = p:getColor(i); pal[#pal + 1] = string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha) end
+local pal = nil
+if spr.colorMode == ColorMode.INDEXED or ${args.includePalette} then
+  pal = {}
+  local p = get_palette(spr)
+  for i = 0, #p - 1 do local c = p:getColor(i); pal[#pal + 1] = string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha) end
+end
 ok_result({ width = spr.width, height = spr.height, colorMode = color_mode_name(spr.colorMode), colorModeId = spr.colorMode, transparentColor = spr.transparentColor, filename = spr.filename, layers = layerInfo(spr.layers, 0, {}), frames = frames, tags = tags, palette = pal })
 `;
       return bodyResult(ctx, body);

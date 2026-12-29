@@ -381,12 +381,15 @@ export class LiveBackend implements Backend {
   async liveStatus(opts: { claim?: boolean } = {}): Promise<Record<string, unknown>> {
     if (opts.claim && this.regDir) writePreferredPort(this.boundPort, this.regDir);
     const endpoints = this.regDir ? listLiveEndpoints(this.regDir).map((e) => ({ pid: e.pid, port: e.port })) : [];
+    // The endpoint registry includes THIS server's own registration; a bridge
+    // only contends with peers when some OTHER endpoint is registered.
+    const otherEndpoints = endpoints.filter((e) => !(e.pid === process.pid && e.port === this.boundPort));
     const connected = this.isConnected;
     const preferredPort = this.regDir ? readPreferredPort(this.regDir) : "auto";
     const ready = connected;
     const directive = connected
       ? "Live editor is connected to this server; mutating tools edit the open GUI canvas."
-      : endpoints.length
+      : otherEndpoints.length
         ? "This server is listening but the Aseprite bridge is attached to another endpoint (or still scanning). Call live_status with claim=true to switch the bridge to this server."
         : "No Aseprite bridge is attached to this server. Open the game-fx Aseprite GUI (bridge auto-connects) or run file-scoped tools in headless batch mode.";
     return {

@@ -190,17 +190,26 @@ ok_result({ frames = #spr.frames })
     name: "set_frame_duration",
     description:
       "Set existing frame duration in MILLISECONDS (e.g. 83 = 83ms), or all frames with all=true. " +
-      "WARNING: unlike add_frame's legacy `duration` (seconds), this tool's `duration` is MILLISECONDS. When adding new frames prefer add_frame(durationMs) / add_frames(durationMs).",
+      "Prefer `durationMs` (same field name as add_frame/add_frames); legacy `duration` is accepted as an alias and is ALSO MILLISECONDS on this tool (unlike add_frame's legacy `duration`, which is seconds). Do not pass both. " +
+      "When adding new frames prefer add_frame(durationMs) / add_frames(durationMs).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       frame: z.number().int().min(1).optional().describe("1-based target frame index (default 1; ignored when all=true)"),
-      duration: z.number().positive().describe("Duration in MILLISECONDS (e.g. 83, NOT 0.083 seconds)"),
+      durationMs: z.number().positive().optional().describe("Duration in MILLISECONDS (preferred; e.g. 83 = 83ms)"),
+      duration: z.number().positive().optional().describe("LEGACY alias for durationMs — also MILLISECONDS on this tool (e.g. 83, NOT 0.083 seconds). Do not pass both."),
       all: z.boolean().default(false).describe("Apply duration to all frames instead of only `frame` (default false)"),
     },
     handler: async (args, ctx) => {
+      if (args.durationMs !== undefined && args.duration !== undefined) {
+        return fail("set_frame_duration: pass either durationMs (milliseconds) or legacy duration (alias, also milliseconds), not both.");
+      }
+      const ms = args.durationMs ?? args.duration;
+      if (ms === undefined) {
+        return fail("set_frame_duration: durationMs is required (milliseconds, e.g. 83).");
+      }
       const file = spritePath(args.file);
-      const secs = args.duration / 1000;
+      const secs = ms / 1000;
       const body = `
 ${luaOpen(file)}
 app.transaction(function()
@@ -213,7 +222,7 @@ app.transaction(function()
   end
 end)
 save(spr)
-ok_result({ frames = #spr.frames, durationMs = ${args.all} and ${args.duration} or math.floor(spr.frames[${args.frame ?? 1}].duration * 1000 + 0.5) })
+ok_result({ frames = #spr.frames, durationMs = ${args.all} and ${ms} or math.floor(spr.frames[${args.frame ?? 1}].duration * 1000 + 0.5) })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

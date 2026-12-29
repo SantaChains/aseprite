@@ -53,7 +53,7 @@ export const PROMPTS: PromptDef[] = [
         `Build a ${a.frames}-frame animation for ${a.file}:\n` +
         `1. add_frames({ count, empty: true/false, durationMs: 100 }) once to create all frames in one transaction (new frames copy the previous frame unless empty=true).\n` +
         `${a.motion ? `2. Motion plan: ${a.motion}. Draw all frames in one pixel_map({ frames: [{ frame, rows }, ...] }) call (or per-frame deltas with x/y offset).\n` : "2. Draw frames with one pixel_map({ frames: [...] }) call (or per-frame deltas with x/y offset).\n"}` +
-        `3. Frame durations: use pixel_map/add_frame/add_frames durationMs or set_frame_duration(duration in MILLISECONDS, e.g. 100-120ms typical).\n` +
+        `3. Frame durations: use pixel_map/add_frame/add_frames/set_frame_duration with durationMs (MILLISECONDS, e.g. 100-120ms typical; set_frame_duration also accepts legacy alias duration in ms).\n` +
         `${a.tag ? `4. set_tag '${a.tag}' covering frames 1-${a.frames}.\n` : "4. set_tag covering frames 1-" + a.frames + ".\n"}` +
         `5. Preview: export_tag in sheet mode, view it, fix jarring frames.\n` +
         `6. export_image to .gif (keeps all frames) as the deliverable.`,

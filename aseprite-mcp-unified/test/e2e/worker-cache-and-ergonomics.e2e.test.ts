@@ -7,13 +7,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { buildServer, allTools } from "../../src/server.js";
 import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
+import { REPO_CLI, REPO_GUI, findAseprite } from "../helpers/aseprite-paths.js";
 
-const ASEPRITE = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-ui\\bin\\aseprite.exe",
-].filter(Boolean).find((p) => existsSync(p as string)) as string | undefined;
-
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI, REPO_GUI);
 const maybe = ASEPRITE ? describe : describe.skip;
 const tools = new Map<string, ToolDef>(allTools().map((t) => [t.name, t]));
 
@@ -224,6 +220,11 @@ maybe("B56/B57/B58 + U21-U24 regression on real Aseprite", () => {
       expect(info.colorMode).toBe("rgb");
       expect(info.layers[0].blendMode).toBe("normal");
       expect(info.frames[2].durationMs).toBeGreaterThan(0);
+      // U55: RGB/灰度默认不再带 256 条默认黑色调色板；需要时 includePalette 显式取回。
+      expect(info.palette).toBeUndefined();
+      const infoWithPal = dataOf(await client.callTool({ name: "get_sprite_info", arguments: { file: rgbFile, includePalette: true } }));
+      expect(Array.isArray(infoWithPal.palette)).toBe(true);
+      expect(infoWithPal.palette.length).toBeGreaterThan(0);
 
       // U23 critique sheet on small sprite is compact (~1064px wide, not 1512px).
       const tinyFile = join(dir, "tiny16.aseprite");
@@ -266,6 +267,7 @@ maybe("B56/B57/B58 + U21-U24 regression on real Aseprite", () => {
       const idxInfo = dataOf(await client.callTool({ name: "get_sprite_info", arguments: { file: idxFile } }));
       expect(idxInfo.colorMode).toBe("indexed");
       expect(idxInfo.transparentColor).toBe(0);
+      expect(Array.isArray(idxInfo.palette)).toBe(true);
       const layers = dataOf(await client.callTool({ name: "list_layers", arguments: { file: idxFile } }));
       expect(layers.layers[0].blendMode).toBe("normal");
       void byName;
