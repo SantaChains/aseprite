@@ -1,15 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { luaEscape } from "../../src/core/security.js";
 import { innerScript, wrapScript } from "../../src/lua/snippets.js";
+import { REPO_CLI, SYSTEM_ASEPRITE, findAseprite } from "../helpers/aseprite-paths.js";
 
-const ASEPRITE = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  "C:\\Program Files\\Aseprite\\Aseprite.exe",
-].filter(Boolean).find((p) => existsSync(p as string)) as string | undefined;
-
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI, SYSTEM_ASEPRITE);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 maybe("protocol integrity on real Aseprite (B50 escape roundtrip, B52 nonce isolation)", () => {

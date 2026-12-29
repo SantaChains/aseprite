@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { LiveBackend } from "../../src/backend/live.js";
 import { FakeExtension } from "../helpers/fake-extension.js";
+import { waitFor } from "../helpers/wait.js";
 
 // Regression: previously LiveBackend.exec refused to run when _info returned no
 // spriteId, which made create_sprite / luaOpen deadlock on a fresh Aseprite
@@ -18,7 +19,7 @@ describe("live backend on a fresh workspace with zero open tabs", () => {
     const ext = new FakeExtension(live.boundPort, token, ""); // empty spriteId
     cleanup.push(() => live.close(), () => ext.close());
     await ext.connect();
-    await new Promise((r) => setTimeout(r, 50));
+await waitFor(() => live.isConnected, { label: "live connect" });
 
     const r1 = await live.exec('local s = Sprite(8, 8, ColorMode.RGB)\napp.activeSprite = s\nok_result({ created = true })', { mutating: true });
     expect(r1.ok).toBe(true);

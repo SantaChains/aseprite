@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +10,9 @@ import { genTools } from "../../src/tools/gen.js";
 import { runLuaTool } from "../../src/tools/script.js";
 import { luaPath } from "../../src/core/security.js";
 import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
+import { REPO_CLI, findAseprite } from "../helpers/aseprite-paths.js";
 
-const CANDIDATES = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-].filter(Boolean) as string[];
-const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 // Golden sha256 of PNG produced by gen_noise + gen_quantize on 32x32 RGB with

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CAP, type Backend, type ExecOpts } from "../../src/backend/types.js";
 import { startHttpServer } from "../../src/http.js";import type { ScriptResult } from "../../src/core/result.js";
+import { waitFor } from "../helpers/wait.js";
 
 // HTTP transport unit tests with a stub backend: full MCP protocol over real
 // HTTP, no Aseprite required. Covers session lifecycle and the local-only
@@ -90,7 +91,7 @@ describe("http transport", () => {
       method: "DELETE",
       headers: { "mcp-session-id": loopbackOrigin.headers.get("mcp-session-id") ?? "" },
     });
-    await new Promise((r) => setTimeout(r, 100));
+await waitFor(() => base.sessionCount() === 0, { label: "loopback session teardown" });
     expect(base.sessionCount()).toBe(0);
   });
 
@@ -131,7 +132,7 @@ describe("http transport", () => {
       headers: { "mcp-session-id": sid },
     });
     expect(del.status).toBeLessThan(500);
-    await new Promise((r) => setTimeout(r, 100));
+await waitFor(() => base.sessionCount() === sidCount, { label: "session teardown" });
     expect(base.sessionCount()).toBe(sidCount);
     expect(created[created.length - 1].closedCount).toBe(1);
   });

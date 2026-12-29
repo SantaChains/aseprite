@@ -11,16 +11,13 @@ import { BackendRouter } from "../../src/backend/router.js";
 import { seedScriptAccess } from "../../src/cli-setup.js";
 import { drawingTools } from "../../src/tools/drawing.js";
 import { runLuaTool } from "../../src/tools/script.js";
+import { REPO_GUI, findAseprite } from "../helpers/aseprite-paths.js";
 
 // Real GUI Aseprite loading the REAL extension/main.lua bridge (not the minimal
 // scripted client used by live.e2e.test.ts). Verifies extension autoload + HMAC,
 // B38 bridge-side preserveActive tab restoration, activeSpriteId reporting,
 // B47 _G.watch hygiene and _backup on-disk file verification, and run_lua.
-const GUI_CANDIDATES = [
-  process.env.ASEPRITE_GUI_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-ui\\bin\\aseprite.exe",
-].filter(Boolean) as string[];
-const ASEPRITE_GUI = GUI_CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE_GUI = findAseprite(process.env.ASEPRITE_GUI_PATH, REPO_GUI);
 const maybe = ASEPRITE_GUI ? describe : describe.skip;
 
 const TOKEN = "bridge-main-e2e-token-0123456789abcdef";

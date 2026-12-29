@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,24 +9,15 @@ import { BackendRouter } from "../../src/backend/router.js";
 import { seedScriptAccess } from "../../src/cli-setup.js";
 import { BatchBackend } from "../../src/backend/batch.js";
 import type { ScriptResult } from "../../src/core/result.js";
+import { REPO_CLI, REPO_GUI, SYSTEM_ASEPRITE, findAseprite } from "../helpers/aseprite-paths.js";
 
 // Real-Aseprite live e2e: spawns a GUI Aseprite running a scripted fake
 // extension (GUI mode is required — WS callbacks are marshaled to the UI
 // thread and batch mode never pumps them). Verifies handshake, guard,
 // autosave and batch/live result consistency for identical op bodies.
 // Live needs a GUI build (skia); batch can run on the CLI-only build.
-const GUI_CANDIDATES = [
-  process.env.ASEPRITE_GUI_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-ui\\bin\\aseprite.exe",
-  "C:\\Program Files\\Aseprite\\Aseprite.exe",
-].filter(Boolean) as string[];
-const CLI_CANDIDATES = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  ...GUI_CANDIDATES,
-].filter(Boolean) as string[];
-const ASEPRITE_GUI = GUI_CANDIDATES.find((p) => existsSync(p));
-const ASEPRITE = CLI_CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE_GUI = findAseprite(process.env.ASEPRITE_GUI_PATH, REPO_GUI, SYSTEM_ASEPRITE);
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI, process.env.ASEPRITE_GUI_PATH, REPO_GUI, SYSTEM_ASEPRITE);
 const maybe = ASEPRITE_GUI && ASEPRITE ? describe : describe.skip;
 
 const TOKEN = "e2e-live-token-0123456789abcdef012345";

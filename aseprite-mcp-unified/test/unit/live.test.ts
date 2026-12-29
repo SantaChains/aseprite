@@ -83,7 +83,8 @@ describe("live protocol", () => {
   it("does not autosave for read-only ops", async () => {
     await ext.connect();
     await backend.exec("x");
-    await new Promise((r) => setTimeout(r, 2600));
+// AUTOSAVE_DELAY_MS is 2000ms in live.ts: wait past the debounce to prove no backup fires.
+await new Promise((r) => setTimeout(r, 2600));
     expect(ext.sent.find((m) => m.cmd === "_backup")).toBeUndefined();
   });
 

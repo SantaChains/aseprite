@@ -1,17 +1,14 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { buildServer } from "../../src/server.js";
 import { BatchBackend } from "../../src/backend/batch.js";
+import { REPO_CLI, findAseprite } from "../helpers/aseprite-paths.js";
 
-const ASEPRITE = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-].filter(Boolean).find((p) => existsSync(p as string)) as string | undefined;
-
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 function textOf(r: unknown): string {

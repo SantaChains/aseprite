@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,18 +9,14 @@ import type { ToolDef, ToolResult } from "../../src/tools/registry.js";
 import { luaOpen } from "../../src/tools/common.js";
 import { decodePng } from "../../src/core/raster.js";
 import { parseBta } from "../../src/core/bta.js";
+import { REPO_CLI, SYSTEM_ASEPRITE, findAseprite } from "../helpers/aseprite-paths.js";
 
 // Real-Aseprite regressions for audit findings B39-B47 (render_layers ancestors,
 // copy_frame overwrite/target, quantize/remap alpha & transparent index,
 // export_bta full-canvas mapping, shift_cel transparentColor, remove_frame guard,
 // read_pixels read-only & cel offset mapping, view_sprite explicit scale,
 // sort_palette group remap + single undo).
-const CANDIDATES = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-  "C:\\Program Files\\Aseprite\\Aseprite.exe",
-].filter(Boolean) as string[];
-const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI, SYSTEM_ASEPRITE);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 const tools = new Map<string, ToolDef>(allTools().map((t) => [t.name, t]));

@@ -5,6 +5,7 @@ import { innerScript, wrapScript } from "../../src/lua/snippets.js";
 import { RESULT_MARKER, RESULT_DONE } from "../../src/core/result.js";
 import type { ScriptResult } from "../../src/core/result.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { waitFor } from "../helpers/wait.js";
 
 // Worker-mode unit tests without a real Aseprite: a fake child process whose
 // stdout emits RESULT_MARKER lines followed by a RESULT_DONE sentinel, like
@@ -16,7 +17,7 @@ interface FakeWorker extends ChildProcessWithoutNullStreams {
 }
 
 function replyCurrent(worker: FakeWorker, payload: Record<string, unknown>): void {
-  const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
+  const writes = writesOf(worker);
   const last = JSON.parse(writes[writes.length - 1]) as { marker: string; done: string };
   worker.reply(`${last.marker}${JSON.stringify(payload)}`);
   worker.reply(last.done);
@@ -41,6 +42,10 @@ function makeFakeWorker(): FakeWorker {
   child.crash = () => { child.emit("exit", 1); };
   Object.defineProperty(child, "stdinWrites", { get: () => stdinWrites });
   return child;
+}
+
+function writesOf(worker: FakeWorker): string[] {
+  return (worker as unknown as { stdinWrites: string[] }).stdinWrites;
 }
 
 describe("batch worker mode", () => {
@@ -70,9 +75,9 @@ describe("batch worker mode", () => {
   it("routes exec through the worker and resolves structured results", async () => {
     const backend = backendWith();
     const pending = backend.exec(`ok_result({ value = 42 })`);
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => writesOf(worker).length >= 1, { label: "job dispatch" });
     expect(spawnCalls).toBe(1);
-    const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
+    const writes = writesOf(worker);
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0]).script).toContain("ok_result({ value = 42 })");
     replyCurrent(worker, { ok: true, value: 42 });
@@ -87,11 +92,11 @@ describe("batch worker mode", () => {
     const results: number[] = [];
     const p1 = backend.exec(`ok_result({ n = 1 })`).then((r) => { results.push(r.data!.n as number); return r; });
     const p2 = backend.exec(`ok_result({ n = 2 })`).then((r) => { results.push(r.data!.n as number); return r; });
-    await new Promise((r) => setTimeout(r, 30));
-    expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(1);
+    await waitFor(() => writesOf(worker).length >= 1, { label: "first dispatch" });
+    expect(writesOf(worker)).toHaveLength(1);
     replyCurrent(worker, { ok: true, n: 1 });
-    await new Promise((r) => setTimeout(r, 30));
-    expect((worker as unknown as { stdinWrites: string[] }).stdinWrites).toHaveLength(2);
+    await waitFor(() => writesOf(worker).length >= 2, { label: "second dispatch" });
+    expect(writesOf(worker)).toHaveLength(2);
     replyCurrent(worker, { ok: true, n: 2 });
     const [a, b] = await Promise.all([p1, p2]);
     expect(results).toEqual([1, 2]);
@@ -128,13 +133,14 @@ describe("batch worker mode", () => {
       },
     });
     const p1 = backend.exec(`ok_result({ n = 1 })`);
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => writesOf(currentWorker).length >= 1, { label: "dispatched job before crash" });
     currentWorker.crash();
     const r1 = await p1;
     expect(r1.ok).toBe(false);
     expect(String(r1.error)).toMatch(/worker exited/);
     const p2 = backend.exec(`ok_result({ n = 2 })`);
-    await new Promise((r) => setTimeout(r, 30));
+    const crashedWorker = currentWorker;
+    await waitFor(() => currentWorker !== crashedWorker && writesOf(currentWorker).length >= 1, { label: "fresh worker dispatch" });
     replyCurrent(currentWorker, { ok: true, n: 2 });
     const r2 = await p2;
     expect(r2.ok).toBe(true);
@@ -146,8 +152,8 @@ describe("batch worker mode", () => {
     const backend = backendWith();
     let settled = false;
     const p1 = backend.exec(`ok_result({ n = 1 })`).then((r) => { settled = true; return r; });
-    await new Promise((r) => setTimeout(r, 30));
-    const writes = (worker as unknown as { stdinWrites: string[] }).stdinWrites;
+    await waitFor(() => writesOf(worker).length >= 1, { label: "job dispatch" });
+    const writes = writesOf(worker);
     expect(writes).toHaveLength(1);
     const cmd1 = JSON.parse(writes[0]) as { marker: string; done: string };
     // Fixed-string spoofing (what used to end the job early and steal job 2's result).
@@ -172,7 +178,7 @@ describe("batch worker mode", () => {
     const backend = backendWith();
     const p1 = backend.exec(`ok_result({ n = 1 })`);
     const p2 = backend.exec(`ok_result({ n = 2 })`);
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => writesOf(worker).length >= 1, { label: "first job in flight before close" });
     await backend.close();
     const r2 = await p2;
     expect(r2.ok).toBe(false);

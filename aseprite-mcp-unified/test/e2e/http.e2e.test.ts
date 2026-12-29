@@ -6,12 +6,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { BatchBackend } from "../../src/backend/batch.js";
 import { startHttpServer } from "../../src/http.js";
+import { REPO_CLI, findAseprite } from "../helpers/aseprite-paths.js";
+import { waitFor } from "../helpers/wait.js";
 
-const CANDIDATES = [
-  process.env.ASEPRITE_PATH,
-  "D:\\LocalSend\\Files\\pro\\aseprite\\build-cli\\bin\\aseprite.exe",
-].filter(Boolean) as string[];
-const ASEPRITE = CANDIDATES.find((p) => existsSync(p));
+const ASEPRITE = findAseprite(process.env.ASEPRITE_PATH, REPO_CLI);
 const maybe = ASEPRITE ? describe : describe.skip;
 
 maybe("http e2e (StreamableHTTP, per-session backends)", () => {
@@ -96,7 +94,7 @@ maybe("http e2e (StreamableHTTP, per-session backends)", () => {
     await c.connect(t);
     expect(base.sessionCount()).toBe(before + 1);
     await t.terminateSession(); // DELETE -> server-side session teardown
-    await new Promise((r) => setTimeout(r, 150));
+await waitFor(() => base.sessionCount() === before, { timeoutMs: 5000, label: "HTTP session teardown" });
     expect(base.sessionCount()).toBe(before);
     await c.close();
   });
