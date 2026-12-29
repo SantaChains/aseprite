@@ -58,7 +58,7 @@ maybe("procedural fxd generators e2e (real Aseprite)", () => {
   it("exposes fxd C++ module and listOps through Lua", async () => {
     const r = await backends.worker.exec('ok_result({ ops = fxd.listOps(), ver = tostring(app.version) })');
     expect(r.ok, r.error).toBe(true);
-    expect(r.data!.ops).toEqual(["noise", "displace", "quantize", "driver", "cable"]);
+    expect(r.data!.ops).toEqual(["noise", "displace", "quantize", "driver", "cable", "pixelate", "errdiffuse", "autotile"]);
     expect(typeof r.data!.ver).toBe("string");
   });
 
@@ -304,5 +304,71 @@ ok_result({ from = r2.from, to = r2.to, tags = tags, layers = #spr.layers, noGlo
       from: 1, to: 6, tags: 1, layers: 2, noGlobal: true,
       okFrac: false, okMapBool: false, tagsAfterFail: 1, framesAfterFail: 6,
     });
+  }, 60000);
+
+  it("C++ Lua bridge accepts omitted optional args and rejects strict pixelate/errdiffuse/autotile violations", async () => {
+    const r = await backends.worker.exec(`
+local img = Image(8, 8)
+img:clear(0xFF0000FF)
+local okP, p = pcall(fxd.pixelate, img)
+local okQ, q = pcall(fxd.quantize, img)
+local okD, d = pcall(fxd.displace, img, img)
+local okR, rv = pcall(fxd.driver, "sine", nil, 0, 4)
+local grid = { w = 2, h = 2, cells = { 1, 0, 0, 1 } }
+local rules = { { matchValue = 1, outValue = 3 } }
+local okA, cells = pcall(fxd.autotile, grid, rules)
+local bad = {
+  function() return fxd.pixelate(img, 42) end,
+  function() return fxd.pixelate(img, { algo = "bogus" }) end,
+  function() return fxd.pixelate(img, { gw = 0 }) end,
+  function() return fxd.errdiffuse(img, {}) end,
+  function() return fxd.errdiffuse(img, { "red" }) end,
+  function() return fxd.errdiffuse(img, { 0xFF0000FF }, { kernel = "bogus" }) end,
+  function() return fxd.autotile({ w = 2, h = 2, cells = { 1, 1, 1 } }, rules) end,
+  function() return fxd.autotile({ w = 2, h = 2 }, rules) end,
+  function() return fxd.autotile(grid, { { matchValue = 1, outValue = 1, pattern = { 1 } } }) end,
+  function() return fxd.autotile(grid, rules, -1) end,
+}
+local allFailed = true
+local messages = {}
+for i, fn in ipairs(bad) do
+  local ok, err = pcall(fn)
+  if ok then allFailed = false end
+  messages[i] = tostring(err)
+end
+ok_result({
+  omittedOk = okP and okQ and okD and okR and okA,
+  pixelateW = okP and p.width or -1,
+  quantizeW = okQ and q.width or -1,
+  cells = okA and table.concat(cells, ",") or "",
+  allFailed = allFailed,
+  badCount = #bad,
+  algoErr = messages[2],
+  gwErr = messages[3],
+  emptyPaletteErr = messages[4],
+  paletteTypeErr = messages[5],
+  kernelErr = messages[6],
+  cellsErr = messages[7],
+  missingCellsErr = messages[8],
+  patternErr = messages[9],
+  seedErr = messages[10],
+})
+`);
+    expect(r.ok, r.error).toBe(true);
+    expect(r.data!.omittedOk).toBe(true);
+    expect(r.data!.pixelateW).toBe(32);
+    expect(r.data!.quantizeW).toBe(8);
+    expect(r.data!.cells).toBe("3,0,0,3");
+    expect(r.data!.allFailed).toBe(true);
+    expect(r.data!.badCount).toBe(10);
+    expect(String(r.data!.algoErr)).toContain("unknown algo");
+    expect(String(r.data!.gwErr)).toContain("gw and gh");
+    expect(String(r.data!.emptyPaletteErr)).toContain("palette must not be empty");
+    expect(String(r.data!.paletteTypeErr)).toContain("palette entries must be");
+    expect(String(r.data!.kernelErr)).toContain("unknown kernel");
+    expect(String(r.data!.cellsErr)).toContain("cells length");
+    expect(String(r.data!.missingCellsErr)).toContain("cells array");
+    expect(String(r.data!.patternErr)).toContain("pattern length");
+    expect(String(r.data!.seedErr)).toContain("seed must be");
   }, 60000);
 });

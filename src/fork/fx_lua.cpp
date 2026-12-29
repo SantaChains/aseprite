@@ -228,7 +228,7 @@ int Fx_displace(lua_State* L)
   doc::Image* mapImg = get_image_from_arg(L, mapIdx);
   int optIdx = 3;
   const bool hasOpts = lua_istable(L, 3);
-  if (!hasOpts && !lua_isnil(L, 3)) luaL_error(L, "fxd.displace opts must be a table");
+  if (!hasOpts && !lua_isnoneornil(L, 3)) luaL_error(L, "fxd.displace opts must be a table");
 
   fxd::DisplaceParams p;
   if (hasOpts) {
@@ -267,7 +267,7 @@ int Fx_quantize(lua_State* L)
 {
   doc::Image* srcImg = get_image_from_arg(L, 1);
   const bool hasOpts = lua_istable(L, 2);
-  if (!hasOpts && !lua_isnil(L, 2)) luaL_error(L, "fxd.quantize opts must be a table");
+  if (!hasOpts && !lua_isnoneornil(L, 2)) luaL_error(L, "fxd.quantize opts must be a table");
 
   fxd::QuantizeParams p;
   if (hasOpts) {
@@ -311,7 +311,7 @@ int Fx_driver(lua_State* L)
 {
   const std::string type = luaL_checkstring(L, 1);
   const bool hasOpts = lua_istable(L, 2);
-  if (!hasOpts && !lua_isnil(L, 2)) luaL_error(L, "fxd.driver opts must be a table");
+  if (!hasOpts && !lua_isnoneornil(L, 2)) luaL_error(L, "fxd.driver opts must be a table");
   lua_Integer fi = luaL_checkinteger(L, 3), ti = luaL_checkinteger(L, 4);
   if (fi < INT_MIN || fi > INT_MAX || ti < 1 || ti > INT_MAX)
     return luaL_error(L, "fxd.driver: frame and totalFrames must be integers in int32 range with totalFrames >= 1");
@@ -387,7 +387,8 @@ int Fx_cable(lua_State* L)
 
 int Fx_listOps(lua_State* L)
 {
-  const char* names[] = {"noise", "displace", "quantize", "driver", "cable"};
+  const char* names[] = {"noise", "displace", "quantize", "driver", "cable",
+                          "pixelate", "errdiffuse", "autotile"};
   lua_newtable(L);
   int i = 1;
   for (const char* n : names) {
@@ -403,7 +404,7 @@ int Fx_pixelate(lua_State* L)
 {
   doc::Image* srcImg = get_image_from_arg(L, 1);
   const bool hasOpts = lua_istable(L, 2);
-  if (!hasOpts && !lua_isnil(L, 2)) luaL_error(L, "fxd.pixelate opts must be a table");
+  if (!hasOpts && !lua_isnoneornil(L, 2)) luaL_error(L, "fxd.pixelate opts must be a table");
 
   fxd::PixelateParams p;
   if (hasOpts) {
@@ -427,8 +428,9 @@ int Fx_pixelate(lua_State* L)
 
 // game-fx (2026-12-24): error-diffusion dithering to an exact palette.
 // fxd.errdiffuse(image, palette, opts) where palette is an array of
-// 0xRRGGBBAA integers and opts = { kernel = "fs"|"jjn"|"atkinson",
-// serpentine = bool }.
+// Aseprite packed RGBA integers as returned by app.pixelColor.rgba(r,g,b,a)
+// or palette:getColor(i) (low byte R, i.e. hex 0xAABBGGRR), and
+// opts = { kernel = "fs"|"jjn"|"atkinson", noserpentine = bool }.
 int Fx_errdiffuse(lua_State* L)
 {
   doc::Image* srcImg = get_image_from_arg(L, 1);
@@ -572,7 +574,7 @@ int Fx_autotile(lua_State* L)
 
   // arg 3 is a plain number (seed), not a table - read positionally.
   uint32_t seed = 1;
-  if (!lua_isnil(L, 3)) {
+  if (!lua_isnoneornil(L, 3)) {
     const lua_Integer iv = luaL_checkinteger(L, 3);
     if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u)
       return luaL_error(L, "fxd.autotile: seed must be in 0..4294967295");
