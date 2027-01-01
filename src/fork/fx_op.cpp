@@ -906,9 +906,12 @@ bool patternMatches(const IntGrid& src, int cx, int cy,
 
 std::vector<int> autotileApply(const IntGrid& src,
                                const std::vector<AutoTileRule>& rules,
-                               uint32_t seed)
+                               uint32_t seed,
+                               std::vector<int>* outRuleIndex)
 {
   std::vector<int> out(size_t(src.w) * src.h, 0);
+  if (outRuleIndex)
+    outRuleIndex->assign(size_t(src.w) * src.h, -1);
 
   for (int y = 0; y < src.h; ++y) {
     for (int x = 0; x < src.w; ++x) {
@@ -934,6 +937,7 @@ std::vector<int> autotileApply(const IntGrid& src,
         if (r.chance < 1.0 && hash01(seed, x, y, uint32_t(ri)) >= r.chance) continue;
 
         out[size_t(y) * src.w + x] = r.outValue;
+        if (outRuleIndex) (*outRuleIndex)[size_t(y) * src.w + x] = int(ri);
         break; // first match wins (LDtk top-to-bottom priority)
       }
     }
@@ -1376,10 +1380,13 @@ LdtkExportResult autotileToLdtk(const std::vector<AutoTileRule>& rules,
   // ---- Convert rules ----
   std::vector<LdtkConvertedRule> conv;
   conv.reserve(rules.size());
+  std::vector<int> ruleToConv(rules.size(), -1);
   for (size_t i = 0; i < rules.size(); ++i) {
     LdtkConvertedRule c;
-    if (convertRuleForLdtk(rules[i], i, opts.firstRuleUid + int(conv.size()), c, res.warnings))
+    if (convertRuleForLdtk(rules[i], i, opts.firstRuleUid + int(conv.size()), c, res.warnings)) {
+      ruleToConv[i] = int(conv.size());
       conv.push_back(std::move(c));
+    }
   }
   res.ruleCount = int(conv.size());
 
@@ -1650,15 +1657,24 @@ LdtkExportResult autotileToLdtk(const std::vector<AutoTileRule>& rules,
   p += "],\n";
 
   // Pre-baked autoLayerTiles from the kernel (same result LDtk recomputes).
+  // LDtk 1.5.3 parses each tile's `d` as [ruleUid, coordId] when loading
+  // autoTilesCache (data_inst_LayerInstance.fromJson), and writes autoLayerTiles
+  // straight from that cache on save. Emitting only [coordId] orphaned the
+  // cache under bogus rule IDs, so Ctrl+S wiped all pre-baked tiles.
   IntGrid ig;
   ig.w = opts.levelW; ig.h = opts.levelH; ig.cells = grid;
-  const std::vector<int> painted = autotileApply(ig, rules, 1);
+  std::vector<int> hitRule;
+  const std::vector<int> painted = autotileApply(ig, rules, 1, &hitRule);
   p += "          \"autoLayerTiles\": [";
   bool firstTile = true;
   for (int y = 0; y < opts.levelH; ++y) {
     for (int x = 0; x < opts.levelW; ++x) {
-      const int outV = painted[size_t(y) * opts.levelW + x];
+      const size_t idx = size_t(y) * opts.levelW + x;
+      const int outV = painted[idx];
       if (outV <= 0) continue;
+      const int ci = (hitRule[idx] >= 0 && size_t(hitRule[idx]) < ruleToConv.size())
+                       ? ruleToConv[size_t(hitRule[idx])] : -1;
+      if (ci < 0) continue; // rule was rejected by convertRuleForLdtk
       const int tid = outV - 1;
       if (tid >= opts.columns * opts.rows) {
         res.warnings.push_back("intGrid cell (" + std::to_string(x) + "," + std::to_string(y) +
@@ -1673,7 +1689,8 @@ LdtkExportResult autotileToLdtk(const std::vector<AutoTileRule>& rules,
       p += "\n            {\"px\": [" + std::to_string(x * g) + ", " + std::to_string(y * g) +
            "], \"src\": [" + std::to_string(sx) + ", " + std::to_string(sy) +
            "], \"f\": 0, \"t\": " + std::to_string(tid) +
-           ", \"d\": [" + std::to_string(x + y * opts.levelW) + "], \"a\": 1}";
+           ", \"d\": [" + std::to_string(conv[size_t(ci)].uid) + ", " +
+           std::to_string(x + y * opts.levelW) + "], \"a\": 1}";
     }
   }
   p += firstTile ? "],\n" : "\n          ],\n";

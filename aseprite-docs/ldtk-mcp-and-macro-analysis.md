@@ -9,7 +9,7 @@
 | # | 问题 | 结论 |
 |---|---|---|
 | 1 | LDtk 能否真机操作？ | **能**。本机 `C:\Users\Jliu Pureey\AppData\Local\Programs\ldtk\LDtk.exe`（1.5.3）可直接用命令行 `LDtk.exe <project.ldtk>` 打开工程并加载图集/规则/IntGrid。但当前环境有 `ELECTRON_RUN_AS_NODE=1`，启动必须 `env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS`，否则 Electron 降级成 Node 立即退出。 |
-| 2 | `fxd.autotile_ldtk` 导出是否被 LDtk 接受？ | **结构接受、自动瓦片结果未闭环**。LDtk 打开、重存后 `validate_project` 0 错；但重存把 `autoLayerTiles` 从 5 块清成 0 块，且把规则 2 的 3×3 全通配模式归一化为 1×1 `[2]`。根因未定，已记入 `bugs.md`。 |
+| 2 | `fxd.autotile_ldtk` 导出是否被 LDtk 接受？ | **已真机闭环**。LDtk 打开、重存后 `validate_project` 0 错；修复 `autoLayerTiles[].d` 为 `[ruleUid, coordId]` 后，Ctrl+S 重存 5 块自动瓦片全部保留（仅输出顺序按规则倒序）。此前归零根因与修复见 `bugs.md` 与本文 §2.4。 |
 | 3 | LDtk MCP 要不要配？ | **已配**。`gazure/ldtk-mcp`（Rust，38 工具）编译、安装到 `~/.cargo/bin/ldtk-mcp.exe`、写入 `~/.workbuddy/mcp.json`；对导出工程 `validate_project` 通过。另两个：GLDtk 是 LDtk 分支+FastAPI 的生成式关卡工具（非 MCP），`generate2dmap` 在 GitHub 无公开仓库，属不可核验项。 |
 | 4 | 宏线 MCP 能不能用？ | **能，batch 与 live GUI 两条链路都跑通了**。关键顺序：先起 stdio MCP 服务器（监听 9123），再起 Aseprite GUI，桥在 `init()` 自动连接一次；反过来 GUI 先开会错过握手。live 模式 `run_lua` 在真实 GUI 内完成录制→参数化→写 Scripts 目录。 |
 | 5 | 要不要做「像 Word 重复上一个操作」？ | **做 T1（`fxd.repeat.last` + 原生 `RepeatLastCommand`），不做 T2（F9 调整面板）**。T1 直接复用已落地的结构化历史环，~100 行 C++ 即可覆盖「微调上一个命令」；T2 的 GUI 参数面板成本高、收益窄。 |
@@ -51,23 +51,19 @@ LDtk 支持命令行直接打开 `.ldtk`；日志在 `%APPDATA%/LDtk/logs/ldtk.l
 | 规则 1 `pattern` | `[-1000001,-1000001,0,-1000001,1,0,0,0,0]` size=3 | 原样保留 | 接受 |
 | 规则 2 `pattern` | `[0,0,0,0,2,0,0,0,0]` size=3 | **归一化为 `[2]`，size=1** | 语义等价（0=忽略），LDtk 自动收缩冗余通配 |
 | `levels[0].layerInstances[0].intGridCsv` | `[1,1,0,0,1,1,0,0,0,0,2,2,0,0,2,2]` | 原样保留 | IntGrid 数据加载正确（Shift+R 可看到 2×2 Grass + 2×2 Dirt） |
-| `autoLayerTiles` | 5 块（1×t0 + 4×t3） | **0 块** | **未闭环：规则未产出瓦片** |
+| `autoLayerTiles` | 5 块（1×t0 + 4×t3），`d=[ruleUid, coordId]` | **5 块全部保留**（仅顺序按规则倒序） | **已闭环** |
 
-### 2.4 根因排查已排除项与待查项
+### 2.4 根因（已坐实并修复）
 
-已用对照实验排除：
+不再依赖 GUI 点击猜测，直接从 `C:\Users\Jliu Pureey\AppData\Local\Programs\ldtk\resources\app.asar` 提取 `assets/js/renderer.js`（`try/extract_asar.py` → `try/ldtk-renderer.js`，Haxe 4.3.3 生成、11.9 MB 未压缩）：
 
-- **UID 冲突不是根因**：把规则组/规则 UID 改为全局唯一（10/11、20/30）后重存，仍为 `autoLayerTiles: []`。
-- **pattern 编码语义无误**：核对官方 `AutoLayers_1_basic.ldtk` 与 `RuleConst` 文档——`0=忽略`、`+v=要求值 v`、`-v=禁止值 v`、`-1000001=无任何值`。我们的 kernel 映射 `0→0`、`-1→-1000001`、`n>0→n` 与 LDtk 一致；规则 2 的收缩也证明 `0` 被识别为忽略。
-- **图集与 IntGrid 无误**：`cachedPixelData` 8 块全生效；Shift+R 叠加层显示正确 IntGrid 色块。
+- `data_inst_LayerInstance.fromJson`（renderer.js:49712-49740）：`var ruleId = at.d[0]; var coordId = at.d[1];` 把 `autoLayerTiles` 逐条装入 `li.autoTilesCache.h[ruleUid][coordId]`。
+- 保存路径（renderer.js:50655-50693）：只按 `defs.layers[].autoRuleGroups[].rules[].uid` 遍历 `autoTilesCache` 输出 `autoLayerTiles`，并写回 `d : [r.uid, allTiles_key]`。
+- 我们此前导出 `"d": [coordId]`（单元素），5 块瓦片被挂在 ruleId=0/10/11/14/15 下，而真实规则 uid 是 1/2；LDtk 加载时不重算自动层，Ctrl+S 按真实 uid 取 cache 全空 → `[]`。
 
-待查（按优先级）：
+**修复**（`src/fork/fx_op.h` / `fx_op.cpp`）：`autotileApply` 增加可选 `outRuleIndex` 记录每格命中规则索引，`autotileToLdtk` 建 `ruleToConv` 映射后发出 `"d": [conv[ci].uid, x + y*levelW]`。`try/smoke-autotile-ldtk.lua` 断言更新为 `d: [1,0]` / `d: [2,10]`；LDtk 1.5.3 真机打开修复后工程并 Ctrl+S，5 块瓦片逐块保留，`fx-op-tests` 全过。
 
-1. `outOfBoundsValue: 0` 与 `-1000001`（无任何值）在边界格的匹配语义——规则 1 的 3 个 `-1000001` 全落在 (0,0) 的越界邻格上；若 LDtk 把 `outOfBoundsValue=0` 视为「IntGrid 值 0」而非「空」，可能不匹配。
-2. `tileRectsIds` 与 `tilesetDefUid` 在 LayerDef ↔ LayerInstance 的绑定链；官方样本规则 `tileRectsIds: [[64]]` 等均来自大型图集，需验证小图集 id 0/3 是否被当作有效选择。
-3. LDtk 只在编辑事件触发自动层重算，而不是加载时重算；保存时可能直接写出空数组覆盖我们预计算的 5 块。用 `ldtk-mcp` 的 `set_intgrid`（明确清空 autoLayerTiles 以触发重算）与官方样本对照，可区分「规则不匹配」与「不触发重算」。
-
-> 用户已明确要求暂停 GUI 点击式排查，本项留作下一次专项；不可把「schema 通过」当成「真机自动铺砖通过」。
+**对照确认无误的项**：规则组/规则 UID 冲突非根因；pattern 编码 `0=忽略`、`+v=要求值 v`、`-v=禁止值 v`、`-1000001=要求空`（`Const.AUTO_LAYER_ANYTHING=1000001`，renderer.js:39021-39061）与我们的映射一致；图集 `cachedPixelData` 与 IntGrid 均正确。规则 2 的 3×3 全通配被归一化为 1×1 `[2]` 属 LDtk 的等价收缩。
 
 ---
 
@@ -205,7 +201,7 @@ app.command.SpriteSize{ height = P.height, scaleX = P.scaleX, scaleY = P.scaleY,
 
 ## 六、下一步清单
 
-1. 【待查，非 GUI 点击】`autoLayerTiles` 归零根因：用 `ldtk-mcp` 的 `set_intgrid` 与官方 `AutoLayers_1_basic.ldtk` 对照，检查 `outOfBoundsValue` / `-1000001` 边界匹配与重算触发条件；修 `autotileToLdtk`。
+1. ✅【已完成】`autoLayerTiles` 归零根因：提取 LDtk renderer.js 确证 `d=[ruleUid, coordId]`，修 `autotileToLdtk` 并真机 Ctrl+S 闭环。
 2. 【S】实现 T1 `RepeatLastCommand` + `fxd.repeat.last`，补冒烟（覆盖参数合并、undo 步数、ui=true 降级、连按重复）。
 3. 【S】GUI 真人验证一次 Sprite Size 对话框录制，确认回写参数精确无 `ui=true` 降级。
 4. 【可选】评估 `helloworldiesc/ldtk-mcp-lite` 完整版自带的 LDtk 规则引擎移植，用于替代真机 GUI 做自动层规则回归。

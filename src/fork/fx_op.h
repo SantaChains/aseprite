@@ -254,10 +254,13 @@ struct AutoTileRule {
 };
 
 // Deterministic auto-tiling: rules evaluated in order per cell, first match
-// wins and writes outValue. Fully seed-deterministic.
+// wins and writes outValue. Fully seed-deterministic. If outRuleIndex is
+// non-null it receives the index of the matching rule for each cell (-1 if
+// none), used by the LDtk exporter to emit `autoLayerTiles[].d = [ruleUid, coordId]`.
 std::vector<int> autotileApply(const IntGrid& src,
                                const std::vector<AutoTileRule>& rules,
-                               uint32_t seed);
+                               uint32_t seed,
+                               std::vector<int>* outRuleIndex = nullptr);
 
 // ---------------------------------------------------------------------------
 // game-fx (2027-01-01): export auto-tile rules as Godot 4 TileSet terrain

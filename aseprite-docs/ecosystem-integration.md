@@ -8,7 +8,7 @@
 | 工具                          | 关系                         | 判断                                                                                                       |
 | --------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------- |
 | **Godot 4.8**               | 核心搭档（导出目标 + 真机验收）          | 已闭环：`fxd.autotile_godot`（terrain + 碰撞多边形 + 自定义数据层）、`fxd.godot_sprites`（SpriteFrames kernel 化）均真机验证通过（§二） |
-| **LDtk 1.5.3**              | 高价值搭档，语义同构                 | `fxd.autotile_ldtk` 已导出 `AutoRuleDef` JSON 与完整 `.ldtk` 骨架，通过官方 JSON_SCHEMA 校验；真机 LDtk 导入待本机安装后验证（§三）     |
+| **LDtk 1.5.3**              | 高价值搭档，语义同构                 | `fxd.autotile_ldtk` 已导出 `AutoRuleDef` JSON 与完整 `.ldtk` 骨架，通过官方 JSON_SCHEMA 校验 + LDtk 1.5.3 真机重存闭环（§三）     |
 | **Blender 5.3.1**           | 单向管线（3D→2D 资产生成），不写插件      | 无头渲染 → 像素化/量化 → 导入 Aseprite 帧。加"外部编辑器"往返。脚本级，不做 addon                                                    |
 | **Pixel Composer**          | 邻居，不深绑                     | 节点图是它的护城河（拒绝清单已定）。只在文件层（PNG 序列/图集）互操作                                                                    |
 | **Resprite / Pixel Studio** | 观察对象                       | 学 UX/规则模型，不做互操作                                                                                          |
@@ -59,16 +59,16 @@
 输出 `AutoRuleDef` JSON 数组，并可选 `project=true` 输出完整 `.ldtk` 1.5.3 工程骨架  
 （`defs.layers[].autoRuleGroups` / `autoLayerRules` / `tilesetDefs` / `levels[].layerInstances`）。
 
-- `pattern` 映射：`0`（通配）→ LDtk `AUTO_LAYER_ANYTHING = -1000001`、`-1` → `-1`、`n>0` → `n-1`；  
-  `outValue` → `tileRectsIds` 行主序图集索引；`chance`/`checker`/`modX`/`modY`/`modOffsetX`/`modOffsetY`  
+- `pattern` 映射：`0`（通配/忽略）→ LDtk `0`、`-1`（要求空）→ `-1000001`（`-AUTO_LAYER_ANYTHING`）、`n>0` → `n`；  
+  `outValue` → `tileRectsIds` 行主序图集索引（`outValue - 1`）；`chance`/`checker`/`modX`/`modY`/`modOffsetX`/`modOffsetY`  
   一一对应 `chance`/`checker`/`xModulo`/`yModulo`/`xOffset`/`yOffset`。
+  `autoLayerTiles[].d` 必须为 `[ruleUid, coordId]`（LDtk 据此建 `autoTilesCache` 并按规则 uid 回写）。
 - **验证**：`try/smoke-autotile-ldtk.lua` 真 aseprite 冒烟；`try/validate_ldtk_schema.py` 用 `ref/ldtk/docs/JSON_SCHEMA.json`  
   对 `rules.json`（AutoRuleDef 数组）与 `project.ldtk`（整工程）逐条校验通过。
 - **真机验证（2027-01-01，LDtk 1.5.3，详见 `ldtk-mcp-and-macro-analysis.md` §2）**：
   - LDtk 1.5.3 可直接命令行打开 `project.ldtk`；图层/规则组/IntGrid 值/图集全部加载，Ctrl+S 重存后结构无错，  
     第三方 `ldtk-mcp` `validate_project` 亦报 0 错 0 schema 警告。
-  - **未闭环**：重存把 `autoLayerTiles` 从 5 块清为 0 块；规则 2 的 3×3 全通配被归一化为 1×1 `[2]`（语义等价）。  
-    UID 冲突与 pattern 编码已对照官方样本排除，根因待查（疑 `outOfBoundsValue` / 重算触发条件），已记入 `bugs.md`。
+  - **已闭环**：修复 `autoLayerTiles[].d` 为 `[ruleUid, coordId]` 后真机 Ctrl+S 重存，5 块自动瓦片全部保留（仅输出顺序按规则倒序变化）；规则 2 的 3×3 全通配被归一化为 1×1 `[2]`（语义等价）。此前归零的根因与修复见 `bugs.md`。
   - 环境坑：`ELECTRON_RUN_AS_NODE=1` 会让 LDtk 启动即退，须 `env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS`。
 - **MCP 生态（2027-01-01）**：已编译安装 `gazure/ldtk-mcp`（Rust，38 工具）到 `~/.cargo/bin/ldtk-mcp.exe`  
   并写入 `~/.workbuddy/mcp.json`（待 Trust 激活）；`validate_project` 对导出工程通过。  
@@ -201,13 +201,13 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 
 | 项                                                            | 收益                           | 成本  | 建议                                                    |
 | ------------------------------------------------------------ | ---------------------------- | --- | ----------------------------------------------------- |
-| ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅                   | 高（竞品卖点；语义已对齐）                | S-M | 已落地 + schema 校验；剩余真机 LDtk 导入                          |
+| ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅                   | 高（竞品卖点；语义已对齐）                | S-M | 已落地 + schema 校验 + LDtk 1.5.3 真机重存闭环                     |
 | ~~Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel~~ ✅ | 高（补齐 Godot 闭环）               | M   | 已落地 + Godot 4.8 真机验证                                  |
 | ~~T1 参数 `toString` + T2 宏记录器~~ ✅                             | 高（全市场空白；Adobe Actions 等价且更强） | M   | 已落地 + CLI 录制→回放验证                                     |
 | ~~T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键~~                         | 中                            | M   | ✅ BatchProcess + SaveMacroAsScript 已落地（对话框 + 编程调用 + 快捷键可绑 + 自动刷新菜单） |
-| LDtk 真机导入验证（装 LDtk 后）                                        | 高（闭环）                        | S   | 待本机安装 LDtk                                            |
+| ~~LDtk 真机导入验证（装 LDtk 后）~~ ✅                                  | 高（闭环）                        | S   | LDtk 1.5.3 真机打开/Ctrl+S 重存，5 块自动瓦片保留                    |
 | Blender 3D→2D 两段脚本样例                                         | 中                            | S   | 有空就出                                                  |
 | Pixel Composer 深绑、Unity/Unreal 导出                            | 低                            | L   | 不做                                                    |
 
 本地环境备忘：Godot `D:\Steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64_console.exe`（4.8，**用 console 版抓 stdout**）；  
-Blender 5.3.1（Steam）；Pixel Composer、Resprite 本机 Steam 已装；LDtk 本机未装。
+Blender 5.3.1（Steam）；Pixel Composer、Resprite 本机 Steam 已装；LDtk 1.5.3 在 `C:\Users\Jliu Pureey\AppData\Local\Programs\ldtk\LDtk.exe`。
