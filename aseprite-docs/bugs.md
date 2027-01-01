@@ -1534,3 +1534,101 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 
 复核环境: `npm run check` 39 文件 **283/283** 全绿（typecheck + static + Luacheck 190 文件 0 warnings/0 errors + oxlint + unit/e2e），`npm run build` 重编 dist（运行中的 MCP 进程需重启才加载新代码）。
 
+## 2026-12-29（地面 v7/v8 实操复核 U57–U59）
+
+- U57 | 高 | [live] `view_sprite`/`read_pixels` 大图分块超出桥 5MiB 打印预算被截断，报 `Failed to parse result JSON` | 已修复（源码 + dist + 测试）
+  复现: live 模式（真实 GUI Aseprite + extension/main.lua 桥）对 1024×480 `kit_sheet.png` 或 960×544 `room_native.png` 调 `view_sprite({file})`（不传 x/y/width/height/scale 或裁剪）→ 返回 `Failed to parse result JSON: {"ok": true, "rows": [["061018ff", ...]]}`；同文件裁剪 `{x:0,y:0,width:480,height:272,scale:2}` 正常，小图 12×48 等正常，batch 后端也正常。（另一会话记录于 `_draw/aseprite-docs/bugs.md`，本仓库此前漏记。）
+  根因: `readHexRowsChunked` 的 `CHUNK_PIXELS=400000` 按 1024 宽分块为 390 行 = 399,360 格；Lua `json.encode` 带 `", "` 与引号，桥 `boundPrintedLines` 按 JSON 编码后大小（每格最坏 14 B）估算 ≈5.6MB，超过 `PRINT_BUDGET_BYTES=5MiB` 后把该行截断并追加 ` ...[line clamped]`，`parseResult` 解析被截断 JSON 失败。裁剪 480×272 仅 130,560 格 ≈1.8MB 未触顶，小图与无头 batch 不经该 clamp。
+  修复: `HEX_CHUNK_PIXELS` 降为 300,000（最坏 4.2MB，留 ~1MB 余量）；新增 `test/unit/read-chunk-budget.test.ts`（预算不变量 + 1024×480/960×544 分块覆盖 + 裁剪单块）与 `bridge-main.e2e.test.ts` 真实 GUI 桥下 `view_sprite` 1024×480 回归。
+  验证: 新增单测与 GUI 桥 e2e 通过；全套 `npm run check` 全绿；`npm run build` 重编 dist。
+- U58 | 低 | `pixel_map`/`view_sprite` 的 `file` 参数描述只写 `.aseprite`，实际单帧 `.png` 可直接打开并原地保存 | 已补充描述
+  详情: 地面 v7/v8 全程直接用 `pixel_map` 写 `.png` 50 次均成功（Aseprite `app.open` 原生支持 PNG，`spr:saveAs(filename)` 原地写回）；原描述让调用方误以为必须 .aseprite。修复: `drawing.ts` fileArg / `pixel_map` 描述与 `view.ts` 明确"单帧 .png 原地保存；分层/动画请用 .aseprite"；`INSTRUCTIONS` 同步一句。验证: `batch.e2e.test.ts` 新增 pixel_map 原地编辑 PNG 用例（`.` 保留原像素、`#00000000` 擦除、read_pixels 回读）。
+- U59 | 信息 | 行为与描述核对（无缺陷，已加强措辞/测试） | 已澄清
+  ① `.` 一直是"保持原像素不变、不写入"，不是擦除（原描述已写 leave unchanged，本次改为显式 `they do NOT erase`，palette/rows 字段描述同步；`#00000000` 才生成擦除写入）；② 62 键上限只在 `read_pixels`/`gridToPixelMap` 输出侧生效，`pixel_map` 输入的 palette 键可用任意单字符（本次实测 76 键；描述补一句 + `pixelmap.test.ts` 76 键单测）；③ 单次上限 `MAX_PIXELS=65536` 每帧、131072 跨帧（本次未触顶，补入 pixel_map 描述）。
+
+## 2026-12-31(实操续)
+
+- U60 | 低/文档 | `run_lua` 未披露 `cel_img` 的克隆+写回契约,脚本化绘画必踩空 | 已修复
+  复现: run_lua 里 `local img = cel_img(cel)` 后 `pset(img, ...)`——像素写进克隆,同会话另行采样/下一会话均为空(view_sprite 全透明,无报错)。
+  根因: PRELUDE `cel_img(cel)` 返回 `Image(cel.image)` 克隆 + 写回闭包(必须 `wb()` 即 `cel.image = img` 才落到文档,单撤销步);专用工具都带 `__wb()`,但 run_lua 描述只列了 helper 名没写契约,AI 写脚本必然漏。
+  修复: run_lua 描述补「Cel image contract」一句;实测居中五边形(commit 236px,顶点 (64,20)/(106,50)/(90,100)/(38,100)/(22,50),R=44 @128×128)写回后 view_sprite 即见。
+  验证: scripts/draw-pentagon.mjs(claim→run_lua 画+wb→同会话 view_sprite/read_pixels 双验证)留存为可复用示例。
+
+## 2027-01-01（台账复核：B60 撞号勘误 + B67 浮点截断）
+
+复核范围：bugs.md 1347 行起全部条目(U25、U54–U60、B60–B66)逐项对照当前源码与真机行为。
+
+### 台账勘误
+
+- **B60 编号撞号**：1349 行的 `B60`(parseResult isRecord 守卫，2026-12-28)与 1421 行的 `B60`(`fxd.pixelate` 参数校验，2026-12-29 第二审计轮)同号。两者均已修复、互不相关；为保留可追溯的提交信息引用，**不改写历史编号**，后续以日期段+标题区分。下一个 fork C++ 编号从 **B67** 起（跳过重复段），MCP 侧从 **U61** 起。
+- U60 中「read_pixels miss」表述澄清：那是验证脚本按 hex 串解析了 read_pixels 的单字符键返回格式（工具行为与描述一致），非工具缺陷；五边形以 `committedPixels=236` 与 view_sprite 预览为准。
+
+### 新发现
+
+- B67 | 中 | Lua `frame.duration` 与 `Timer.interval` 秒→毫秒换算 `int()` 截断，静默丢 1ms | 已修复（源码 + 真机验证）
+  复现: `frame.duration = 1001/1000`（即 1.001）→ 读回 1000ms；`Timer{ interval = 1.003 }` → 1002ms。穷举 1..5000ms 共 **48 个值**被截断（1001/1003/1005/1007/1009… 凡不能被二进制浮点精确表示的 `ms/1000`，`x*1000.0` 回乘后落在 `ms-0.0000000001` 一侧）。
+  根因: `src/app/script/frame_class.cpp` `Frame_set_duration` 与 `timer_class.cpp` `Timer_new`/`Timer_set_interval` 三处均为 `int(lua_tonumber * 1000.0)`——C++ `int()` 向零截断，浮点回乘误差被放大为整毫秒丢失。MCP 工具（`add_frame`/`add_frames`/`set_frame_duration`）把 `durationMs/1000` 算成浮点秒下发，正好踩中：用户请求 1001ms 实存 1000ms，且各工具读回用 `floor(d*1000+0.5)` 四舍五入后**报告值会如实显示 1000**，但不会报错。
+  修复: 三处统一改 `int(std::lround(x * 1000.0))`；`Frame_set_duration` 另加 `!(duration > 0.0)`（同时覆盖负值与 NaN）钳 0 与 `INT_MAX` 上界，`std::max(1, …)` 继续保证 Timer ≥1ms。上游文件改动均带 `game-fx:` 注释标记（fork 分层策略）。
+  验证: 真机 `build-ui/bin/aseprite.exe -b --script`：`frame.duration` 穷举 1..5000 错误数 **48 → 0**；Timer setter 与构造器 spot check 0 错；负值/零/NaN 均落到 SetFrameDuration 命令层的 1ms 最小值（上游既有约束，合理）。`npm run check` 292/292 全绿（MCP 侧无改动）。
+  影响面: 运行中的 GUI Aseprite 需重启才加载新 exe；v0.3.0 测试包内 `aseprite.exe` 为修前版本（1001ms 类值仍会截断 1ms，不影响其他功能）。
+
+## 2027-01-01（核验轮：栈平衡/并发/数学/契约端到端）
+
+核验方式：不再依赖代理，每项亲跑真机或数值验证。结论按"清白/新发现"分列，清白项记录验证方法与数字防后人重查。
+
+### 清白项（验证方法 + 数字）
+
+- **C++ Lua 栈平衡**（`src/fork/fx_lua.cpp`）：对 19 种 `luaL_error`/`luaL_argerror` 提前返回路径各 2000 次（共 38,000 次长跳，含 `optColor` 嵌套 lambda 的双 pop 错误路径），之后递归深度仍为满额 999,987、后续 `pixelate`/`noise` 结果正确。Lua VM 在 C 函数边界（`luaD_poscall`）自动恢复栈顶，`luaL_error` 留在栈上的 field 由 VM 回收——静态逐路径 push/pop 计数 unnecessary。
+- **pending Map 生命周期**（`live.ts`）：回包/close/timeout/send 失败四条路径均先 `delete` 再 settle 且 `clearTimeout`；timeout 回调与 send 回调互斥（后者 `pending.get(id)` 为空即 return）；`p.ws !== ws` 隔离跨连接串话。
+- **U29 flush 重入无热循环**：推演过"`_backup` 持续失败 → dirty 不清 → 每 2s 重试风暴"，实测不成立——重入分支仅在 flush 进行中可达，其安装的 timer 每 flush 完成最多触发一次，链自然终止。变体 B（两次变更 + 2.5s 慢失败）：第二次变更时 1 次尝试，之后 12s 空闲仅 +1 次即停。已固化为 `test/unit/u61-autosave-no-hotloop.test.ts` 不变量测试。
+- **batch stdin 背压**：`pump()` 的 `this.current` 守卫使任一时刻最多 1 个未完成 `write`；Node 在管道满时缓冲而非丢弃。
+- **`jsonLineCost` 是保守上界**：200,000 条随机二进制串（含 NUL/控制/非 ASCII/引号/反斜杠）对比参考编码器，**零低估**；快慢路径一致。
+- **`clampForJsonBudget` 收敛与 UTF-8 安全**：5,000 条对抗输入（纯控制字符/纯 CJK/随机二进制 × 随机预算 0..4000）最多 **7 次**迭代收敛、**零**超预算、**零** UTF-8 撃裂。
+- **U26/U27/B67 真机 e2e**（此前仅 mock/单测）：`export_tag` 3 帧 tag（起始帧≠1）正确产出 `base1..3.png` 且报成功；单帧 tag 写裸路径；`scale=2` 产出 16×16（非 1x）；`set_frame_duration(1001)`/`add_frames(1003)` 经 MCP 工具链往返精确。已固化为 `test/e2e/export-tag-duration.e2e.test.ts`。
+
+### 新发现
+
+- U61 | 中 | **e2e 套件验证的是过期的 build-cli 二进制**：fork 修复从未被 e2e 覆盖 | 已修复（同步重建 + 门禁加固）
+  复现: `build-cli/bin/aseprite.exe` 时间戳 12-29 17:56，`build-ui` 为 01-01 12:36。e2e 套件（110 个真实二进制用例）默认取 `REPO_CLI`，于是 12-29 至 01-01 期间所有"全绿"跑的都是旧 exe——B67 修复后 e2e 仍报 1001ms→1000ms（实测确认）。
+  根因: 两套构建树各自独立，`ninja` 只重建被调用的一棵；e2e 的二进制发现是静默的（`ASEPRITE ? describe : describe.skip`），过期/缺失都不会响。
+  修复: ① 同步重建 build-cli（仅 B67 两个 TU 需重编，其余 fork 改动早已在）；全量门禁在当前二进制上 **42 文件 299/299**。② `test/helpers/aseprite-paths.ts` 的 `findAseprite` 在找不到二进制时 `console.warn` 响亮列出尝试过的路径（与 L4 的 lua-syntax 同策）——此前 10 个 e2e 文件在新机器/CI 上静默消失仍报绿。③ 新增 **exe 漂移检测**：两套 exe 均存在但 mtime 相差 >24h 即警告哪一棵更旧（模拟 3 天漂移触发 "differ by 70.5h"，同步态安静，当前 1.48h）。
+- U62 | 低 | **static-check 注入闸的 LUA_HINT 启发式盲区** | 已修复
+  复现: 已注册工具里 `ctx.backend.exec(\`ok_result({ label = "${args.label}" })\`)`——`args.label` 是 schema 字符串参数、裸插 Lua、无 `luaEscape`——`npm run check:static` **PASS**。
+  根因: 规则 5 用 `LUA_HINT = /\b(local|spr|app\.|cel|function|Image|Color)\b/` 判断"模板是否为 Lua"，字面部分不含这 7 个词即跳过。上轮 L5 把 `src/core` 纳入扫描面却未动这个启发式，等于扩了扫描面但保留了一张漏网的网。
+  修复: `LUA_HINT` 扩为任一 Lua 语句特征（`ok_result|error|return|pcall|then|end|nil|true|false|ipairs|pairs|math|table|string|Point|Rectangle|--|==|~=|\(\)`）。注册探针验证：修前 PASS、修后 `FAIL: raw string parameter ${args.label} embedded in Lua template`；真实代码树零误报。
+  边界说明: 闸门只保护**已注册工具**的 schema 参数（`stringFields` 来自 `allTools()`），未注册文件的 `args.*` 不在保护范围——这是设计（工具必须注册才可被调用），非漏洞。
+
+### 遗留与未做
+
+- 三个深度审计代理（测试逻辑 / 数学与数据格式 / 协议并发）第二次恢复后仍未返回结果，本轮改为自己做定向核验覆盖了其核心面；**BTA 二进制布局逐字节核对、字体锚点数学、YIQ 域量化缩放的数值验证**仍未在本轮完成（上轮自验过 CRC32/YIQ 往返/OkLab/Bayer/哈希/双线性/取模/量化带纯度）。
+- 运行中的 GUI Aseprite 仍为旧 exe；`aseprite-mcp-package-v0.3.0.zip` 内 exe 早于 B67。
+
+## 2027-01-01（能力增强轮：方案池 + A3 fxd.color 落地）
+
+方案文档：`aseprite-docs/enhancement-proposals-2027-01.md`（API/引擎/UI 全量提案，含实测否决记录）。本轮落地其中杠杆最高的一项，并用真实 A/B 否决了三个"看起来该做"的性能优化。
+
+### 落地
+
+- **A3 `fxd.color` 命名空间**（roadmap P1.1 "OKLCH 调色板工具下沉"的地基）| 已实现（源码 + 单测 + 真机 + lua-api 真源）
+  - `src/fork/fx_op.h/.cpp`：公开 `srgbToLinear`/`linearToSrgb`/`rgbToHsv`/`hsvToRgb`/`rgbToOkLab`/`okLabToRgb`/`luminance`/`deltaEOkLab`/`nearestColor(palette, c, MatchSpace{Rgb,OkLab,Yiq}, skip)`。内部实现重命名为 `*Impl` 留在匿名命名空间，公开版为薄包装——内核与脚本用同一份代码，**不再可能漂移**。
+  - `src/fork/fx_lua.cpp`：`fxd.color.{toOklab, fromOklab, toHsv, fromHsv, deltaE, luminance, nearest}`；颜色参数同时接受 Aseprite `Color` userdata 与 `{r,g,b,a}` 表；`nearest` 返回 1-based 索引或 nil（全排除/空板），skip 为 1-based 排除索引。
+  - `fxd.listOps` 改为从 `kFunctions` 注册表**派生**（B66 的教训：硬编码副本漏报新 op）；新增 `fxd.listNamespaces()` 枚举命名空间。`listOps` 保持 **8 项纯数组契约**不变（内省函数与命名空间被排除），既有 e2e `toEqual` 断言无需改动。
+  - 单测：`fx_op_test.cpp` 新增 ~30 条契约断言，数值锚点均为独立验证过的权威值（OkLab 白点 L=1.000000、往返 ≤ 2/255；HSV 往返 ≤ 1/255；ΔE(红,绿)=0.520、ΔE(红,暗红)=0.273；Rec.709 权重）。**一处测试期望经实测校正**：最初写"ΔE 红绿 > 10× 红暗红"，实际比值 1.91——改为钉死两个参考值。
+  - 真机（build-cli）：`fxd.color` 28 项检查全过（含 NaN/alpha 越界/未知 space/skip 越界/通道越界 6 条错误路径）。
+  - `aseprite-docs/lua-api/` 真源重生成：`api-curated.mjs` FXD_TABLE 增 `listNamespaces`、`color`；`build-lua-api.mjs` 输出 `cppMethodsMatched=81`（真交集）。
+  - 门禁：`npm run check` **42 文件 299/299**，Luacheck 190 文件 0 告警；`fx-op-tests` 全过；build-cli 与 build-ui 两套 exe 均已重链（GUI 已关闭，无文件锁）。
+
+### 实测否决（防止后人重做；详见方案文档 §二）
+
+- **E1 零拷贝**（`readRgbImage`/`pushRgbaImage` 行 memcpy）：实现正确（identity 往返 0 错配、256 半透明像素字节序 0 错），但同输入背靠背 A/B **全部持平**（纯拷贝 8.92→9.29 ms）。`getPixel` 是 inline 非虚函数，编译器已优化到 memcpy 级。**已回滚**。
+- **E2'-1 errdiffuse 提前终止**：输出哈希逐位相同（等价），但 256 色 206→368 ms **倒退 1.8×**——数据依赖分支破坏自动向量化。**已回滚**。
+- **E2'-2 32³ LUT**：成本模型成立（1024²/256 色 28×），但 `acc` 是带扩散误差的浮点，量化索引**不再精确最近邻**，会改变扩散模式——属有损近似而非优化，**否决**（若做须作为显式 `fast=true` 选项）。
+- **多线程**：误差沿扫描序传播，像素间真依赖，**否决**。
+- 教训已入文档：① 基准输入必须让内核真正干活（最初 22 ms 来自全透明空图，`alpha<=0` 直接跳过）；② A/B 必须同输入、背靠背、两套二进制；③ 等价优化验收 = 输出哈希逐位相同 **且** 时间可测改善；④ 不是瓶颈的不优化。
+
+### 未做（按方案优先级，待排期）
+
+- A1 `fxd.commands()` 可枚举命令目录（实测 `app.command` 的 `__index` 是函数，脚本**无法枚举**，112 个探测 id 中 48 个不可达且无参数表）。
+- A5 `Palette:sort`/`spr:remapPalette`（MCP 的 `sort_palette`/`remap_colors` 是 Lua 循环）。
+- A2 `fxd.filter(img, name, opts)` 带返回值的离线滤镜。
+- U2 洋葱皮参数化（`ToggleOnionSkin` 对 Lua 不可达）；A4 笔刷扩展；U1 Dock 面板。
