@@ -143,7 +143,8 @@ endif()
 # game-fx: fork extension modules live in src/fork/ (fxd:: namespace)
 target_sources(app-lib PRIVATE
   ${CMAKE_SOURCE_DIR}/src/fork/fxd.cpp
-  ${CMAKE_SOURCE_DIR}/src/fork/fx_op.cpp)
+  ${CMAKE_SOURCE_DIR}/src/fork/fx_op.cpp
+  ${CMAKE_SOURCE_DIR}/src/fork/macro_recorder.cpp)
 if(ENABLE_SCRIPTING)
   target_sources(app-lib PRIVATE
     ${CMAKE_SOURCE_DIR}/src/fork/fx_lua.cpp)

@@ -61,6 +61,24 @@ void Param<ConvertLayerParam>::fromLua(lua_State* L, int index)
 }
 #endif // ENABLE_SCRIPTING
 
+// game-fx (2027-01-01): param serialization (macro recording / introspection).
+template<>
+std::string Param<ConvertLayerParam>::toString() const
+{
+  switch (m_value) {
+    case ConvertLayerParam::Background: return "background";
+    case ConvertLayerParam::Layer: return "layer";
+    case ConvertLayerParam::Tilemap: return "tilemap";
+    default: return "none";
+  }
+}
+
+template<>
+std::string Param<ConvertLayerParam>::toLuaLiteral() const
+{
+  return "\"" + toString() + "\"";
+}
+
 struct ConvertLayerParams : public NewParams {
   Param<bool> ui{ this, true, "ui" };
   Param<ConvertLayerParam> to{ this, ConvertLayerParam::None, "to" };

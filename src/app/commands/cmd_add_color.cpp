@@ -48,6 +48,23 @@ void Param<AddColorSource>::fromLua(lua_State* L, int index)
 }
 #endif // ENABLE_SCRIPTING
 
+// game-fx (2027-01-01): param serialization (macro recording / introspection).
+template<>
+std::string Param<AddColorSource>::toString() const
+{
+  switch (m_value) {
+    case AddColorSource::Fg: return "fg";
+    case AddColorSource::Bg: return "bg";
+    default: return "color";
+  }
+}
+
+template<>
+std::string Param<AddColorSource>::toLuaLiteral() const
+{
+  return "\"" + toString() + "\"";
+}
+
 struct AddColorParams : public NewParams {
   Param<AddColorSource> source{ this, AddColorSource::Color, "source" };
   Param<app::Color> color{ this, app::Color::fromMask(), "color" };

@@ -11,9 +11,12 @@
 #include "app/commands/params.h"
 #include "app/context.h"
 
+#include <algorithm>
+#include <functional>
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 #ifdef ENABLE_SCRIPTING
 extern "C" struct lua_State;
@@ -26,6 +29,13 @@ public:
   virtual ~ParamBase() {}
   virtual void resetValue() = 0;
   virtual void fromString(const std::string& value) = 0;
+  // game-fx (2027-01-01): canonical value serialization. toString() is the
+  // config/ini string form (fromString(toString()) round-trips the value);
+  // toLuaLiteral() is the Lua literal used by macro recording /
+  // app.command.XXX{ key = <literal> }.
+  virtual std::string toString() const = 0;
+  virtual std::string toLuaLiteral() const = 0;
+  virtual bool isSet() const = 0;
 #ifdef ENABLE_SCRIPTING
   virtual void fromLua(lua_State* L, int index) = 0;
 #endif
@@ -50,6 +60,20 @@ public:
       return nullptr;
   }
 
+  template<typename Fn>
+  void forEachParam(Fn fn) const
+  {
+    // Aliases share one ParamBase; report each underlying param once (under
+    // the first id in map order).
+    std::vector<const ParamBase*> seen;
+    for (const auto& pair : m_params) {
+      if (std::find(seen.begin(), seen.end(), pair.second) != seen.end())
+        continue;
+      seen.push_back(pair.second);
+      fn(pair.first, *pair.second);
+    }
+  }
+
 private:
   std::map<std::string, ParamBase*> m_params;
 };
@@ -72,7 +96,7 @@ public:
       params->addParam(id, this);
   }
 
-  bool isSet() const { return m_isSet; }
+  bool isSet() const override { return m_isSet; }
 
   void resetValue() override
   {
@@ -81,6 +105,10 @@ public:
   }
 
   void fromString(const std::string& value) override;
+  // Defined as explicit specializations in new_params.cpp (and next to
+  // fromString for the few command-local param enums).
+  std::string toString() const override;
+  std::string toLuaLiteral() const override;
 #ifdef ENABLE_SCRIPTING
   void fromLua(lua_State* L, int index) override;
 #endif
@@ -112,14 +140,35 @@ public:
 #ifdef ENABLE_SCRIPTING
   void loadParamsFromLuaTable(lua_State* L, int index);
 #endif
+  // game-fx (2027-01-01): serialize the params that are currently set into a
+  // Lua table body: `key = <literal>, ...`. Used by macro recording and
+  // param introspection (fxd.macro / fxd.commandParams).
+  std::string serializeParamsLua(bool* anySet = nullptr) const;
+  bool anyParamSet() const;
+  bool hasParamId(const std::string& id) const
+  {
+    bool found = false;
+    forEachParam([&](const std::string& pid, const ParamBase&) {
+      if (pid == id)
+        found = true;
+    });
+    return found;
+  }
+  // True when the last loadParams() came from Lua/explicit params rather than
+  // from a bare menu/shortcut invocation (macro recorder heuristic for
+  // "interactive dialog step").
+  bool lastLoadWasProgrammatic() const { return m_lastLoadProgrammatic; }
 
 protected:
   void onLoadParams(const Params& params) override;
 
   virtual void onResetValues() = 0;
   virtual ParamBase* onGetParam(const std::string& k) = 0;
+  virtual void forEachParam(
+    const std::function<void(const std::string&, const ParamBase&)>& fn) const = 0;
 
 private:
+  bool m_lastLoadProgrammatic = false;
 #ifdef ENABLE_SCRIPTING
   bool m_skipLoadParams = false;
 #endif
@@ -140,6 +189,12 @@ protected:
   void onResetValues() override { m_params.resetValues(); }
 
   ParamBase* onGetParam(const std::string& k) override { return m_params.getParam(k); }
+
+  void forEachParam(
+    const std::function<void(const std::string&, const ParamBase&)>& fn) const override
+  {
+    m_params.forEachParam(fn);
+  }
 
 private:
   T m_params;

@@ -34,6 +34,9 @@
 #include "gfx/size.h"
 #include "render/dithering_algorithm.h"
 
+#include <charconv>
+#include <cstdio>
+
 #ifdef ENABLE_SCRIPTING
   #include "app/script/engine.h"
   #include "app/script/luacpp.h"
@@ -41,6 +44,424 @@
 #endif
 
 namespace app {
+
+//////////////////////////////////////////////////////////////////////
+// game-fx (2027-01-01): canonical value serialization (toString /
+// toLuaLiteral) so command params can be recorded and introspected.
+//////////////////////////////////////////////////////////////////////
+
+namespace {
+
+std::string luaQuoteString(const std::string& s)
+{
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      case '\0': out += "\\0"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\%03d", int(c));
+          out += buf;
+        }
+        else
+          out.push_back(char(c));
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string doubleToStr(double v)
+{
+  char buf[64];
+  const auto res = std::to_chars(buf, buf + sizeof(buf), v);
+  if (res.ec != std::errc()) {
+    std::snprintf(buf, sizeof(buf), "%.17g", v);
+    return std::string(buf);
+  }
+  return std::string(buf, res.ptr);
+}
+
+std::string quoted(const char* s) { return luaQuoteString(s); }
+
+} // anonymous namespace
+
+template<>
+std::string Param<bool>::toString() const
+{
+  return m_value ? "true" : "false";
+}
+
+template<>
+std::string Param<bool>::toLuaLiteral() const
+{
+  return m_value ? "true" : "false";
+}
+
+template<>
+std::string Param<int>::toString() const
+{
+  return std::to_string(m_value);
+}
+
+template<>
+std::string Param<int>::toLuaLiteral() const
+{
+  return std::to_string(m_value);
+}
+
+template<>
+std::string Param<double>::toString() const
+{
+  return doubleToStr(m_value);
+}
+
+template<>
+std::string Param<double>::toLuaLiteral() const
+{
+  return doubleToStr(m_value);
+}
+
+template<>
+std::string Param<std::string>::toString() const
+{
+  return m_value;
+}
+
+template<>
+std::string Param<std::string>::toLuaLiteral() const
+{
+  return luaQuoteString(m_value);
+}
+
+template<>
+std::string Param<gfx::Size>::toString() const
+{
+  return std::to_string(m_value.w) + "," + std::to_string(m_value.h);
+}
+
+template<>
+std::string Param<gfx::Size>::toLuaLiteral() const
+{
+  return "{ w = " + std::to_string(m_value.w) + ", h = " + std::to_string(m_value.h) + " }";
+}
+
+template<>
+std::string Param<gfx::Rect>::toString() const
+{
+  return std::to_string(m_value.x) + "," + std::to_string(m_value.y) + "," +
+         std::to_string(m_value.w) + "," + std::to_string(m_value.h);
+}
+
+template<>
+std::string Param<gfx::Rect>::toLuaLiteral() const
+{
+  return "{ x = " + std::to_string(m_value.x) + ", y = " + std::to_string(m_value.y) +
+         ", w = " + std::to_string(m_value.w) + ", h = " + std::to_string(m_value.h) + " }";
+}
+
+template<>
+std::string Param<doc::algorithm::ResizeMethod>::toString() const
+{
+  switch (m_value) {
+    case doc::algorithm::RESIZE_METHOD_BILINEAR: return "bilinear";
+    case doc::algorithm::RESIZE_METHOD_ROTSPRITE: return "rotsprite";
+    default: return "nearest";
+  }
+}
+
+template<>
+std::string Param<doc::algorithm::ResizeMethod>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<app::SpriteSheetType>::toString() const
+{
+  switch (m_value) {
+    case app::SpriteSheetType::Horizontal: return "horizontal";
+    case app::SpriteSheetType::Vertical: return "vertical";
+    case app::SpriteSheetType::Rows: return "rows";
+    case app::SpriteSheetType::Columns: return "columns";
+    case app::SpriteSheetType::Packed: return "packed";
+    default: return "none";
+  }
+}
+
+template<>
+std::string Param<app::SpriteSheetType>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<app::SpriteSheetDataFormat>::toString() const
+{
+  return m_value == app::SpriteSheetDataFormat::JsonArray ? "json-array" : "json-hash";
+}
+
+template<>
+std::string Param<app::SpriteSheetDataFormat>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<doc::ColorMode>::toString() const
+{
+  switch (m_value) {
+    case doc::ColorMode::GRAYSCALE: return "grayscale";
+    case doc::ColorMode::INDEXED: return "indexed";
+    default: return "rgb";
+  }
+}
+
+template<>
+std::string Param<doc::ColorMode>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<doc::AniDir>::toString() const
+{
+  return doc::convert_anidir_to_string(m_value);
+}
+
+template<>
+std::string Param<doc::AniDir>::toLuaLiteral() const
+{
+  return quoted(doc::convert_anidir_to_string(m_value).c_str());
+}
+
+template<>
+std::string Param<app::Color>::toString() const
+{
+  return m_value.toString();
+}
+
+template<>
+std::string Param<app::Color>::toLuaLiteral() const
+{
+  const app::Color& c = m_value;
+  switch (c.getType()) {
+    case Color::MaskType:
+      return "Color()";
+    case Color::RgbType:
+      return "Color(" + std::to_string(c.getRed()) + ", " + std::to_string(c.getGreen()) +
+             ", " + std::to_string(c.getBlue()) + ", " + std::to_string(c.getAlpha()) + ")";
+    case Color::GrayType:
+      return "{ gray = " + std::to_string(c.getGray()) + ", alpha = " +
+             std::to_string(c.getAlpha()) + " }";
+    case Color::IndexType:
+      return "{ index = " + std::to_string(c.getIndex()) + " }";
+    case Color::HsvType:
+      return "{ h = " + doubleToStr(c.getHsvHue()) + ", s = " + doubleToStr(c.getHsvSaturation()) +
+             ", v = " + doubleToStr(c.getHsvValue()) + ", a = " + std::to_string(c.getAlpha()) + " }";
+    case Color::HslType:
+      return "{ h = " + doubleToStr(c.getHslHue()) + ", s = " + doubleToStr(c.getHslSaturation()) +
+             ", l = " + doubleToStr(c.getHslLightness()) + ", a = " + std::to_string(c.getAlpha()) +
+             " }";
+    case Color::TileType:
+      return "{ tile = " + std::to_string(c.getTile()) + " }";
+  }
+  return "Color()";
+}
+
+template<>
+std::string Param<filters::TiledMode>::toString() const
+{
+  switch (m_value) {
+    case filters::TiledMode::BOTH: return "both";
+    case filters::TiledMode::X_AXIS: return "x";
+    case filters::TiledMode::Y_AXIS: return "y";
+    default: return "none";
+  }
+}
+
+template<>
+std::string Param<filters::TiledMode>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<filters::OutlineFilter::Place>::toString() const
+{
+  return m_value == filters::OutlineFilter::Place::Inside ? "inside" : "outside";
+}
+
+template<>
+std::string Param<filters::OutlineFilter::Place>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<filters::OutlineFilter::Matrix>::toString() const
+{
+  switch (m_value) {
+    case filters::OutlineFilter::Matrix::Circle: return "circle";
+    case filters::OutlineFilter::Matrix::Square: return "square";
+    case filters::OutlineFilter::Matrix::Horizontal: return "horizontal";
+    case filters::OutlineFilter::Matrix::Vertical: return "vertical";
+    default: return "none";
+  }
+}
+
+template<>
+std::string Param<filters::OutlineFilter::Matrix>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<filters::HueSaturationFilter::Mode>::toString() const
+{
+  switch (m_value) {
+    case filters::HueSaturationFilter::Mode::HSV_MUL: return "hsv";
+    case filters::HueSaturationFilter::Mode::HSV_ADD: return "hsv_add";
+    case filters::HueSaturationFilter::Mode::HSL_ADD: return "hsl_add";
+    default: return "hsl_mul";
+  }
+}
+
+template<>
+std::string Param<filters::HueSaturationFilter::Mode>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<filters::ColorCurve>::toString() const
+{
+  std::string out;
+  for (const gfx::Point& pt : m_value) {
+    if (!out.empty()) out += ",";
+    out += std::to_string(pt.x) + "," + std::to_string(pt.y);
+  }
+  return out;
+}
+
+template<>
+std::string Param<filters::ColorCurve>::toLuaLiteral() const
+{
+  std::string out = "{";
+  bool first = true;
+  for (const gfx::Point& pt : m_value) {
+    if (!first) out += ", ";
+    first = false;
+    out += "{ x = " + std::to_string(pt.x) + ", y = " + std::to_string(pt.y) + " }";
+  }
+  out += "}";
+  return out;
+}
+
+template<>
+std::string Param<tools::InkType>::toString() const
+{
+  return tools::ink_type_to_string_id(m_value);
+}
+
+template<>
+std::string Param<tools::InkType>::toLuaLiteral() const
+{
+  return quoted(tools::ink_type_to_string_id(m_value).c_str());
+}
+
+template<>
+std::string Param<doc::RgbMapAlgorithm>::toString() const
+{
+  switch (m_value) {
+    case doc::RgbMapAlgorithm::OCTREE: return "octree";
+    case doc::RgbMapAlgorithm::RGB5A3: return "rgb5a3";
+    default: return "default";
+  }
+}
+
+template<>
+std::string Param<doc::RgbMapAlgorithm>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<gen::SelectionMode>::toString() const
+{
+  switch (m_value) {
+    case gen::SelectionMode::REPLACE: return "replace";
+    case gen::SelectionMode::ADD: return "add";
+    case gen::SelectionMode::SUBTRACT: return "subtract";
+    case gen::SelectionMode::INTERSECT: return "intersect";
+    default: return "default";
+  }
+}
+
+template<>
+std::string Param<gen::SelectionMode>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<doc::FitCriteria>::toString() const
+{
+  switch (m_value) {
+    case doc::FitCriteria::RGB: return "rgb";
+    case doc::FitCriteria::linearizedRGB: return "linearizedRGB";
+    case doc::FitCriteria::CIEXYZ: return "ciexyz";
+    case doc::FitCriteria::CIELAB: return "cielab";
+    default: return "default";
+  }
+}
+
+template<>
+std::string Param<doc::FitCriteria>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<render::DitheringAlgorithm>::toString() const
+{
+  switch (m_value) {
+    case render::DitheringAlgorithm::Ordered: return "ordered";
+    case render::DitheringAlgorithm::Old: return "old";
+    case render::DitheringAlgorithm::ErrorDiffusion: return "error-diffusion";
+    default: return "none";
+  }
+}
+
+template<>
+std::string Param<render::DitheringAlgorithm>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
+template<>
+std::string Param<app::gen::ToGrayAlgorithm>::toString() const
+{
+  switch (m_value) {
+    case gen::ToGrayAlgorithm::LUMA: return "luma";
+    case gen::ToGrayAlgorithm::HSV: return "hsv";
+    case gen::ToGrayAlgorithm::HSL: return "hsl";
+    default: return "default";
+  }
+}
+
+template<>
+std::string Param<app::gen::ToGrayAlgorithm>::toLuaLiteral() const
+{
+  return quoted(toString().c_str());
+}
+
 
 //////////////////////////////////////////////////////////////////////
 // Convert values from strings (e.g. useful for values from gui.xml)
@@ -516,11 +937,39 @@ void CommandWithNewParamsBase::loadParamsFromLuaTable(lua_State* L, int index)
 
 #endif // ENABLE_SCRIPTING
 
+std::string CommandWithNewParamsBase::serializeParamsLua(bool* anySet) const
+{
+  std::string out;
+  bool any = false;
+  forEachParam([&](const std::string& id, const ParamBase& p) {
+    if (!p.isSet())
+      return;
+    if (any)
+      out += ", ";
+    out += id + " = " + p.toLuaLiteral();
+    any = true;
+  });
+  if (anySet)
+    *anySet = any;
+  return out;
+}
+
+bool CommandWithNewParamsBase::anyParamSet() const
+{
+  bool any = false;
+  forEachParam([&](const std::string&, const ParamBase& p) {
+    if (p.isSet())
+      any = true;
+  });
+  return any;
+}
+
 void CommandWithNewParamsBase::onLoadParams(const Params& params)
 {
 #ifdef ENABLE_SCRIPTING
   if (m_skipLoadParams) {
     m_skipLoadParams = false;
+    m_lastLoadProgrammatic = true;
     return;
   }
 #endif // ENABLE_SCRIPTING
@@ -529,6 +978,7 @@ void CommandWithNewParamsBase::onLoadParams(const Params& params)
     if (ParamBase* p = onGetParam(pair.first))
       p->fromString(pair.second);
   }
+  m_lastLoadProgrammatic = !params.empty();
 }
 
 } // namespace app

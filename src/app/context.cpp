@@ -21,6 +21,7 @@
 #include "app/site.h"
 #include "app/util/clipboard.h"
 #include "base/scoped_value.h"
+#include "fork/macro_recorder.h" // game-fx: command-level macro recording
 #include "doc/layer.h"
 #include "ui/system.h"
 
@@ -195,6 +196,8 @@ void Context::executeCommand(Command* command, const Params& params)
     else if (command->isEnabled(this)) {
       command->execute(this);
       LOG(VERBOSE, "CTXT: Command %s executed successfully\n", command->id().c_str());
+      // game-fx (2027-01-01): record successful commands for macro generation.
+      MacroRecorder::instance().onCommandExecuted(command, params, isUIAvailable());
     }
     else {
       LOG(VERBOSE, "CTXT: Command %s is disabled\n", command->id().c_str());
