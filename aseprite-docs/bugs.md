@@ -1678,3 +1678,14 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 - **正确姿势**：`Selection(Rectangle{ x, y, w, h })`（Rect 对象直接作参数）或 `Selection{ x = .., y = .., w = .., h = .. }`。
 - **波及**：macro 状态归一化生成的恢复代码已改用 `Selection(Rectangle{...})` / `Selection()`（deselect）形式（src/fork/macro_recorder.cpp `restoreLuaCode`）；MCP 侧 `set_selection` 类工具若用 `bounds=` 构造需自查。
 - **附带发现（非 bug，语义备忘）**：Fill/Clear 等命令产出的 cel 会被裁到选区包围盒（cel.position = 选区原点），cel 图像坐标 ≠ 精灵坐标，测试脚本读像素时注意换算。
+
+### 2027-01-01：`fxd.autotile_ldtk` 导出工程在 LDtk 1.5.3 重存后 `autoLayerTiles` 归零（未闭环）
+
+- **现象**：`try/smoke-autotile-ldtk.lua` 产出的 `project.ldtk` 含 5 块预计算 `autoLayerTiles`（1×t0 + 4×t3）与 2 条规则。LDtk 1.5.3 真机打开能加载 IntGrid（Shift+R 可见 2×2 Grass + 2×2 Dirt）、规则组与图集（`cachedPixelData` 8 块有效），但 Ctrl+S 重存后 `autoLayerTiles` 变成 `[]`，画布无自动瓦片。规则 2 的 `size=3, pattern=[0,0,0,0,2,0,0,0,0]` 被归一化为 `size=1, pattern=[2]`（语义等价）。
+- **已排除**：
+  - 全局 UID 冲突：仅把规则组/规则 UID 改为 10/11、20/30（保持其余不变）后重存仍为 `[]`。
+  - pattern 编码：对照官方 `AutoLayers_1_basic.ldtk` 与 `RuleConst`——`0=忽略`、`+v=要求值 v`、`-v=禁止值 v`、`-1000001=无任何值`。我们的 `0→0`、`-1→-1000001`、`n>0→n` 与之一致；规则 2 的收缩恰证明 `0` 被识别为忽略。
+  - 图集与 IntGrid 数据：`relPath=art/tiles.png` 生成的 64×32 四乘二图集被正确解析；`intGridCsv` 原样保留。
+- **待查假设**：`outOfBoundsValue=0` 与 `-1000001` 在越界格的匹配语义（规则 1 的三个 `-1000001` 全在 (0,0) 越界邻格）；或 LDtk 加载时不重算自动层、保存时直接写出空数组覆盖预计算瓦片。
+- **验证材料**：`try/ldtk-out/project-before-ldtk.ldtk`（导出原件）、`try/compare_ldtk.py`（语义 diff）、`try/inspect_ldtk_sample.py`（官方样本对照）、`try/ldtk-mcp-probe.mjs`（`validate_project` 0 错）。
+- **状态**：未修复。结论见 `aseprite-docs/ldtk-mcp-and-macro-analysis.md` §2。

@@ -64,9 +64,15 @@
   一一对应 `chance`/`checker`/`xModulo`/`yModulo`/`xOffset`/`yOffset`。
 - **验证**：`try/smoke-autotile-ldtk.lua` 真 aseprite 冒烟；`try/validate_ldtk_schema.py` 用 `ref/ldtk/docs/JSON_SCHEMA.json`  
   对 `rules.json`（AutoRuleDef 数组）与 `project.ldtk`（整工程）逐条校验通过。
-- **未闭环**：LDtk 文档注明 `autoLayerRules` 是编辑器内部解析后写回的；本机未装 LDtk，  
-  「真机导入后自动层是否按规则生成瓦片」仍待装 LDtk 后验证（与 Godot 4.8 真机验证同级要求）。  
-  MCP 侧 `buildLdtkProject`（TS）可继续作为交叉校对源。
+- **真机验证（2027-01-01，LDtk 1.5.3，详见 `ldtk-mcp-and-macro-analysis.md` §2）**：
+  - LDtk 1.5.3 可直接命令行打开 `project.ldtk`；图层/规则组/IntGrid 值/图集全部加载，Ctrl+S 重存后结构无错，  
+    第三方 `ldtk-mcp` `validate_project` 亦报 0 错 0 schema 警告。
+  - **未闭环**：重存把 `autoLayerTiles` 从 5 块清为 0 块；规则 2 的 3×3 全通配被归一化为 1×1 `[2]`（语义等价）。  
+    UID 冲突与 pattern 编码已对照官方样本排除，根因待查（疑 `outOfBoundsValue` / 重算触发条件），已记入 `bugs.md`。
+  - 环境坑：`ELECTRON_RUN_AS_NODE=1` 会让 LDtk 启动即退，须 `env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS`。
+- **MCP 生态（2027-01-01）**：已编译安装 `gazure/ldtk-mcp`（Rust，38 工具）到 `~/.cargo/bin/ldtk-mcp.exe`  
+  并写入 `~/.workbuddy/mcp.json`（待 Trust 激活）；`validate_project` 对导出工程通过。  
+  `bekiryan/GLDtk` 已克隆研究（非 MCP，神经符号关卡生成，Windows 有安装包）；`generate2dmap` 无公开仓库。
 
 ## 四、Blender（单向管线，不做 addon）
 
