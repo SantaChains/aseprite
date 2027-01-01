@@ -74,11 +74,6 @@ double perlinUnit(double u, double v, int periodX, int periodY, uint32_t seed, u
   return clamp01(0.5 + (nx0 + (nx1 - nx0) * uy) * 0.85);
 }
 
-double luminance(const Color& c)
-{
-  return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255.0;
-}
-
 Color sampleTex(const PixelBuf& buf, int w, int h, double u, double v, bool wrap, bool nearest)
 {
   auto coord = [&](double c, int n) -> int {
@@ -111,7 +106,7 @@ Color sampleTex(const PixelBuf& buf, int w, int h, double u, double v, bool wrap
   return out;
 }
 
-void rgbToHsv(double r, double g, double b, double& h, double& s, double& v)
+void rgbToHsvImpl(double r, double g, double b, double& h, double& s, double& v)
 {
   const double mx = std::max({r, g, b});
   const double mn = std::min({r, g, b});
@@ -127,7 +122,7 @@ void rgbToHsv(double r, double g, double b, double& h, double& s, double& v)
   if (h < 0.0) h += 1.0;
 }
 
-Color hsvToRgb(double h, double s, double v, uint8_t a)
+Color hsvToRgbImpl(double h, double s, double v, uint8_t a)
 {
   h = h - std::floor(h);
   const double c = v * s;
@@ -146,22 +141,22 @@ Color hsvToRgb(double h, double s, double v, uint8_t a)
   return Color{toByte(r + m), toByte(g + m), toByte(b + m), a};
 }
 
-double srgbToLinear(double c)
+double srgbToLinearImpl(double c)
 {
   return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
 }
 
-double linearToSrgb(double c)
+double linearToSrgbImpl(double c)
 {
   c = std::max(0.0, c);
   return c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
 }
 
-void rgbToOkLab(double r, double g, double b, double& L, double& A, double& B)
+void rgbToOkLabImpl(double r, double g, double b, double& L, double& A, double& B)
 {
-  r = srgbToLinear(r);
-  g = srgbToLinear(g);
-  b = srgbToLinear(b);
+  r = srgbToLinearImpl(r);
+  g = srgbToLinearImpl(g);
+  b = srgbToLinearImpl(b);
   const double l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
   const double m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
   const double s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
@@ -173,7 +168,7 @@ void rgbToOkLab(double r, double g, double b, double& L, double& A, double& B)
   B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
 }
 
-Color okLabToRgb(double L, double A, double B, uint8_t a)
+Color okLabToRgbImpl(double L, double A, double B, uint8_t a)
 {
   const double l_ = L + 0.3963377774 * A + 0.2158037573 * B;
   const double m_ = L - 0.1055613458 * A - 0.0638541728 * B;
@@ -184,7 +179,7 @@ Color okLabToRgb(double L, double A, double B, uint8_t a)
   const double r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
   const double g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
   const double b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-  return Color{toByte(linearToSrgb(r)), toByte(linearToSrgb(g)), toByte(linearToSrgb(b)), a};
+  return Color{toByte(linearToSrgbImpl(r)), toByte(linearToSrgbImpl(g)), toByte(linearToSrgbImpl(b)), a};
 }
 
 double bayerThreshold(int size, int x, int y, bool invert)
@@ -244,11 +239,11 @@ Color quantizePixel(const Color& c, const QuantizeParams& p, double thr)
   }
   if (p.space == ColorSpace::Hsv) {
     double h, s, v;
-    rgbToHsv(c.r / 255.0, c.g / 255.0, c.b / 255.0, h, s, v);
+    rgbToHsvImpl(c.r / 255.0, c.g / 255.0, c.b / 255.0, h, s, v);
     h = quantChannel(h, lr, thr, p.contrast);
     s = quantChannel(s, lg, thr, p.contrast);
     v = quantChannel(v, lb, thr, p.contrast);
-    return hsvToRgb(h, s, v, a);
+    return hsvToRgbImpl(h, s, v, a);
   }
   if (p.space == ColorSpace::Yiq) {
     const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
@@ -266,11 +261,11 @@ Color quantizePixel(const Color& c, const QuantizeParams& p, double thr)
     };
   }
   double L, A, B;
-  rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0, L, A, B);
+  rgbToOkLabImpl(c.r / 255.0, c.g / 255.0, c.b / 255.0, L, A, B);
   L = quantChannel(L, lr, thr, p.contrast);
   A = quantChannel((A + 0.3) / 0.6, lg, thr, p.contrast) * 0.6 - 0.3;
   B = quantChannel((B + 0.3) / 0.6, lb, thr, p.contrast) * 0.6 - 0.3;
-  return okLabToRgb(L, A, B, a);
+  return okLabToRgbImpl(L, A, B, a);
 }
 
 void drawSegment(PixelBuf& buf, int w, int h, double ax, double ay, double bx, double by,
@@ -796,6 +791,76 @@ std::vector<int> autotileApply(const IntGrid& src,
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): public color-space API. Thin wrappers over the exact
+// internal routines the quantizer uses, so Lua/MCP and the kernel can never
+// drift apart. See fx_op.h for the contract.
+// ---------------------------------------------------------------------------
+
+double srgbToLinear(double c) { return ::fxd::srgbToLinearImpl(c); }
+
+double linearToSrgb(double c) { return ::fxd::linearToSrgbImpl(c); }
+
+Hsv rgbToHsv(double r, double g, double b)
+{
+  Hsv out;
+  ::fxd::rgbToHsvImpl(r, g, b, out.h, out.s, out.v);
+  return out;
+}
+
+Color hsvToRgb(double h, double s, double v, uint8_t a) { return ::fxd::hsvToRgbImpl(h, s, v, a); }
+
+OkLab rgbToOkLab(double r, double g, double b)
+{
+  OkLab out;
+  ::fxd::rgbToOkLabImpl(r, g, b, out.L, out.a, out.b);
+  return out;
+}
+
+Color okLabToRgb(double L, double a, double b, uint8_t alpha) { return ::fxd::okLabToRgbImpl(L, a, b, alpha); }
+
+double luminance(const Color& c)
+{
+  return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255.0;
+}
+
+double deltaEOkLab(const OkLab& x, const OkLab& y)
+{
+  const double dl = x.L - y.L, da = x.a - y.a, db = x.b - y.b;
+  return std::sqrt(dl * dl + da * da + db * db);
+}
+
+int nearestColor(const std::vector<Color>& palette, const Color& c,
+                 MatchSpace space, int skip)
+{
+  int best = -1;
+  double bd = 1e30;
+  for (int i = 0; i < int(palette.size()); ++i) {
+    if (i == skip) continue;
+    const Color& pc = palette[size_t(i)];
+    double d;
+    if (space == MatchSpace::Rgb) {
+      const double dr = c.r - pc.r, dg = c.g - pc.g, db = c.b - pc.b;
+      d = dr * dr + dg * dg + db * db;
+    }
+    else if (space == MatchSpace::OkLab) {
+      d = deltaEOkLab(rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0),
+                      rgbToOkLab(pc.r / 255.0, pc.g / 255.0, pc.b / 255.0));
+    }
+    else { // Yiq
+      const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+      const double pr = pc.r / 255.0, pg = pc.g / 255.0, pb = pc.b / 255.0;
+      const double y = 0.299 * r + 0.587 * g + 0.114 * b, i_ = 0.596 * r - 0.274 * g - 0.322 * b, q = 0.211 * r - 0.523 * g + 0.312 * b;
+      const double py = 0.299 * pr + 0.587 * pg + 0.114 * pb, pi = 0.596 * pr - 0.274 * pg - 0.322 * pb, pq = 0.211 * pr - 0.523 * pg + 0.312 * pb;
+      const double dy = y - py, di = i_ - pi, dq = q - pq;
+      d = dy * dy + di * di + dq * dq;
+    }
+    // Strict '<' keeps the lowest index on ties.
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
 }
 
 } // namespace fxd

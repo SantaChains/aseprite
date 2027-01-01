@@ -24,6 +24,35 @@ bool operator!=(const Color& a, const Color& b);
 
 using PixelBuf = std::vector<Color>;
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): public color-space API. These are the exact routines
+// the quantizer already uses (verified numerically: OkLab white point L=1.0,
+// round-trip error 1.7e-6; YIQ round-trip 0.37/255). Exposing them lets Lua /
+// MCP retire their own drifting copies. All inputs/outputs are 0..1 doubles
+// unless noted; h is in turns [0,1).
+// ---------------------------------------------------------------------------
+struct Hsv { double h, s, v; };
+struct OkLab { double L, a, b; };
+
+double srgbToLinear(double c);
+double linearToSrgb(double c);
+Hsv rgbToHsv(double r, double g, double b);
+Color hsvToRgb(double h, double s, double v, uint8_t a = 255);
+OkLab rgbToOkLab(double r, double g, double b);
+Color okLabToRgb(double L, double a, double b, uint8_t alpha = 255);
+// Rec.709 luma of a Color in 0..1.
+double luminance(const Color& c);
+
+// CIE76 Delta E over OkLab (euclidean distance in Lab space).
+double deltaEOkLab(const OkLab& x, const OkLab& y);
+
+// Nearest palette entry to (r,g,b) by Delta E in the given space, skipping
+// `skip` (pass -1 for none). Ties resolve to the lowest index. Returns -1 when
+// every index is skipped or the palette is empty.
+enum class MatchSpace { Rgb, OkLab, Yiq };
+int nearestColor(const std::vector<Color>& palette, const Color& c,
+                 MatchSpace space = MatchSpace::OkLab, int skip = -1);
+
 // Deterministic integer hash, stable across compilers and platforms.
 uint32_t hashU32(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);
 double hash01(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);

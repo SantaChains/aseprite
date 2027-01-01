@@ -46,13 +46,17 @@
 ---@field autotile fun(grid: table, rules: table, seed?: integer): table
 --- 解析式缆绳/摆动条带单帧生成（周期 totalFrames 无缝；frame 0-based，totalFrames ≥ 1）。opts: `width`/`height`（1..8192 默认 64）、`x0`/`y0`/`x1`/`y1`（默认 0.15·w、0.25·h、0.85·w、y0）、`cables`（1..64 默认 1）、`seed`、`spread`（端点垂直散布像素默认 0）、`sag`（沿重力方向垂度像素默认 0.2·w）、`gravityAngle`（重力方向角度，**度**，默认 90 = 向下）、`anchorMode`（`'both'` 默认或 `'start'`）、`swing`（**像素位移幅度**默认 4，不是角度！）、`cycles`（默认 1）、`phase`（**圈数 turns**，默认 0，0.25 = 1/4 周期）、`segments`（2..1024 默认 32）、`thickness`（0.25..256 默认 2）、`thicknessEnd`（<0 用 thickness）、`color`/`outlineColor`（`'＃rgb'`/`'＃rrggbb'`/`'＃rrggbbaa'` 或 `{r,g,b,a}` 表）、`outline`（默认 false）。
 ---@field cable fun(opts: table, frame: integer, totalFrames: integer): Image
+--- **命名空间**（不是可调用函数）：`fxd.color.*` 暴露内核色彩空间数学，与 `fxd.quantize` 内部使用的实现同源（OkLab 白点 L=1.000000、往返误差 ≤ 2/255；HSV 往返 ≤ 1/255）。颜色参数接受 Aseprite `Color` userdata **或** `{r,g,b,a}` 表（0..255；a 缺省 255）。子函数：`toOklab(c) -> {L,a,b}`；`fromOklab(L,a,b[,alpha]) -> {r,g,b,a}`；`toHsv(c) -> {h,s,v}`（h 为圈数 [0,1)）；`fromHsv(h,s,v[,alpha])`；`deltaE(c1,c2) -> number`（CIE76 over OkLab，红-绿 ≈ 0.520、红-暗红 ≈ 0.273）；`luminance(c) -> 0..1`（Rec.709）；`nearest(palette, c[,space[,skip]]) -> 1-based index|nil`（space `'oklab'` 默认/`'rgb'`/`'yiq'`，skip 为 1-based 排除索引，平局取最小索引）。
+---@field color fun(): table
 --- 置换扭曲：用 map 驱动 src 采样，返回 src 同尺寸新图（两张图都必须是 RGB 模式）。opts: `mode`（`'linear'` 默认、`'vector'`、`'angle'`、`'gradient'`、`'radial'`、`'zoom'`，或 `'0'`..`'5'`）、`strength`（像素默认 16，作为 strengthX/strengthY 缺省）、`strengthX`/`strengthY`（绝对值 ≤ 1e6；angle/radial/zoom 只用 strengthX；Linear/Vector/Gradient 用 strengthY）、`mid`（默认 0.5）、`angleOffset`（单位**度**，默认 0）、`centerX`/`centerY`（默认 0.5）、`wrap`（默认 true）、`nearest`（默认 true；false 为双线性采样）。
 ---@field displace fun(src: Image, map: Image, opts?: table): Image
 --- 参数驱动曲线（严格以 totalFrames 为周期）。type = `'sine'` 或 `'wiggle'`；opts 可省略/表：`base`（默认 0）、`amplitude`（默认 1）、`cycles`（默认 1）、`phase`（默认 0）、`seed`（wiggle 用，默认 1）；frame 0-based，totalFrames ≥ 1。
 ---@field driver fun(type: string, opts?: table, frame: integer, totalFrames: integer): number
 --- 误差扩散抖动到精确调色板（RGB Image 返回同尺寸新图）。palette：整数数组（1..1024 条），每项是 Aseprite 打包 RGBA 像素值，低字节为 R（即 `app.pixelColor.rgba(r,g,b,a)` / `palette:getColor(i)`，十六进制写作 `0xAABBGGRR`），范围 0..4294967295。opts: `kernel`（`'fs'` 默认 Floyd–Steinberg、`'jjn'`、`'atkinson'`）、`noserpentine`（true 关闭蛇形扫描，默认 false）。Alpha 通道也参与扩散并与调色板 alpha 匹配。
 ---@field errdiffuse fun(src: Image, palette: table, opts?: table): Image
---- 返回 fxd 已注册的全部操作名数组：noise、displace、quantize、driver、cable、pixelate、errdiffuse、autotile。
+--- 返回 fxd 的子命名空间名数组（当前为 `{ 'color' }`）。命名空间下再有函数，如 `fxd.color.deltaE`。
+---@field listNamespaces fun(): table
+--- 返回 fxd 已注册的全部**操作**名数组（从注册表派生，单一真源）：noise、displace、quantize、driver、cable、pixelate、errdiffuse、autotile。不含内省函数（listOps/listNamespaces）与命名空间（见 listNamespaces）。
 ---@field listOps fun(): table
 --- Perlin/fbm 噪声整图生成（返回新 RGB `Image`；`gen_noise` 工具再写回 `cel.image`）。opts: `width`/`height`（1..8192 默认 64，height 缺省 = width）、`periodX`/`periodY`（**横跨画布宽/高的 Perlin 晶格周期个数**，1..4096，默认 8 或取 `scale`，整数周期可无缝回绕，**不是像素波长**！）、`octaves`（1..12 默认 1）、`gain`（默认 0.5）、`blendMode`（**fbm octave 之间**的合并方式：`add` 默认归一化加权、`max`、`min`、`mul`，不是与原图层混合！）、`colorA`（低值颜色默认黑）、`colorB`（高值颜色默认白）——两者接受 `'＃rgb'`/`'＃rrggbb'`/`'＃rrggbbaa'` 或 `{r,g,b,a}`/`{red,green,blue,alpha}` 表；`levelInMin`/`levelInMax`（默认 0/1）与 `levelOutMin`/`levelOutMax`（默认 0/1）色阶重映射；`seed`（0..4294967295）。
 ---@field noise fun(opts: table): Image

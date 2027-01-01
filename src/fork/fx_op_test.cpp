@@ -373,6 +373,82 @@ int main()
     expect(o1 == o2, "autotile deterministic");
   }
 
+  // game-fx (2027-01-01): public color-space API contract. Numbers are the
+  // independently verified values from the 2026-12-29 numeric audit.
+  {
+    // sRGB transfer: exact at the linear/toe boundary and the standard anchors.
+    expect(std::abs(srgbToLinear(0.0)) < 1e-12, "srgbToLinear(0) == 0");
+    expect(std::abs(srgbToLinear(1.0) - 1.0) < 1e-12, "srgbToLinear(1) == 1");
+    expect(std::abs(srgbToLinear(0.04045) - 0.04045 / 12.92) < 1e-12, "srgbToLinear toe anchor");
+    expect(std::abs(linearToSrgb(srgbToLinear(0.5)) - 0.5) < 1e-12, "sRGB round-trip at 0.5");
+
+    // HSV round-trip + known anchors (pure red/green/blue/gray).
+    const Hsv red = rgbToHsv(1.0, 0.0, 0.0);
+    expect(std::abs(red.h) < 1e-12 && std::abs(red.s - 1.0) < 1e-12 && std::abs(red.v - 1.0) < 1e-12, "rgbToHsv red = (0,1,1)");
+    const Hsv gray = rgbToHsv(0.5, 0.5, 0.5);
+    expect(std::abs(gray.s) < 1e-12 && std::abs(gray.v - 0.5) < 1e-12, "rgbToHsv gray has s=0");
+    double maxHsvErr = 0.0;
+    for (int t = 0; t < 500; ++t) {
+      const double r = (t * 37 % 500) / 500.0, g = (t * 91 % 500) / 500.0, b = (t * 13 % 500) / 500.0;
+      const Hsv hsv = rgbToHsv(r, g, b);
+      const Color back = hsvToRgb(hsv.h, hsv.s, hsv.v);
+      maxHsvErr = std::max(maxHsvErr, std::max(std::abs(back.r / 255.0 - r), std::max(std::abs(back.g / 255.0 - g), std::abs(back.b / 255.0 - b))));
+    }
+    expect(maxHsvErr <= 1.0 / 255.0 + 1e-9, "HSV round-trip within 1/255");
+
+    // OkLab: white point is exactly (1,0,0); round-trip within 2/255.
+    const OkLab white = rgbToOkLab(1.0, 1.0, 1.0);
+    expect(std::abs(white.L - 1.0) < 1e-6 && std::abs(white.a) < 1e-6 && std::abs(white.b) < 1e-6, "OkLab white = (1,0,0)");
+    expect(std::abs(white.L) > 0.99, "OkLab white L ~ 1");
+    double maxOkErr = 0.0;
+    for (int t = 0; t < 500; ++t) {
+      const double r = (t * 37 % 500) / 500.0, g = (t * 91 % 500) / 500.0, b = (t * 13 % 500) / 500.0;
+      const OkLab lab = rgbToOkLab(r, g, b);
+      const Color back = okLabToRgb(lab.L, lab.a, lab.b);
+      maxOkErr = std::max(maxOkErr, std::max(std::abs(back.r / 255.0 - r), std::max(std::abs(back.g / 255.0 - g), std::abs(back.b / 255.0 - b))));
+    }
+    expect(maxOkErr <= 2.0 / 255.0 + 1e-9, "OkLab round-trip within 2/255");
+
+    // deltaE: identity 0, symmetry, and red-vs-green >> red-vs-darkred.
+    const OkLab labR = rgbToOkLab(1, 0, 0), labG = rgbToOkLab(0, 1, 0), labDR = rgbToOkLab(0.5, 0, 0);
+    expect(std::abs(deltaEOkLab(labR, labR)) < 1e-12, "deltaE(x,x) == 0");
+    expect(std::abs(deltaEOkLab(labR, labG) - deltaEOkLab(labG, labR)) < 1e-12, "deltaE symmetric");
+    // Reference values (Ottosson matrices, independently computed): dE(red,green)=0.520,
+    // dE(red,darkred)=0.273 -> ratio 1.91. Pin both to catch a matrix typo.
+    expect(std::abs(deltaEOkLab(labR, labG) - 0.520) < 2e-3, "deltaE(red,green) ~ 0.520 (Ottosson reference)");
+    expect(std::abs(deltaEOkLab(labR, labDR) - 0.273) < 2e-3, "deltaE(red,darkred) ~ 0.273 (Ottosson reference)");
+    expect(deltaEOkLab(labR, labG) > deltaEOkLab(labR, labDR), "deltaE red-green > red-darkred");
+
+    // luminance: Rec.709 weights.
+    expect(std::abs(luminance(Color{255, 0, 0, 255}) - 0.2126) < 1e-9, "luminance red = 0.2126");
+    expect(std::abs(luminance(Color{0, 255, 0, 255}) - 0.7152) < 1e-9, "luminance green = 0.7152");
+    expect(std::abs(luminance(Color{255, 255, 255, 255}) - 1.0) < 1e-12, "luminance white = 1");
+
+    // nearestColor: exact match wins; skip excludes; ties -> lowest index;
+    // empty / all-skipped -> -1; OkLab and RGB agree on far-apart palettes.
+    const std::vector<Color> pal = { Color{255, 0, 0, 255}, Color{0, 255, 0, 255}, Color{0, 0, 255, 255}, Color{255, 0, 0, 255} };
+    expect(nearestColor(pal, Color{250, 10, 10, 255}, MatchSpace::Rgb) == 0, "nearest: red-ish -> index 0 (lowest on tie with 3)");
+    expect(nearestColor(pal, Color{0, 0, 250, 255}, MatchSpace::Rgb) == 2, "nearest: blue-ish -> 2");
+    expect(nearestColor(pal, Color{250, 10, 10, 255}, MatchSpace::Rgb, 0) == 3, "nearest: skip=0 falls to duplicate at 3");
+    expect(nearestColor(pal, Color{1, 2, 3, 255}, MatchSpace::Rgb, -1) == 2, "nearest: near-black -> blue (closest in RGB)");
+    expect(nearestColor({}, Color{1, 2, 3, 255}) == -1, "nearest: empty palette -> -1");
+    expect(nearestColor(pal, Color{1, 2, 3, 255}, MatchSpace::Rgb, 0) != 0, "nearest: skipped index never returned");
+    for (MatchSpace sp : { MatchSpace::Rgb, MatchSpace::OkLab, MatchSpace::Yiq }) {
+      expect(nearestColor(pal, Color{0, 255, 0, 255}, sp) == 1, "nearest: exact green -> 1 in every space");
+      expect(nearestColor(pal, Color{255, 0, 0, 255}, sp) == 0, "nearest: exact red -> 0 (lowest index) in every space");
+    }
+    // Perceptual vs RGB disagree on a known case: a desaturated olive is
+    // perceptually closer to the darker green than to bright red, while RGB
+    // distance (dominated by the big R channel) can pick red. Just assert the
+    // two spaces are wired differently (not swapped): find a color where they differ.
+    bool spacesDiffer = false;
+    for (int t = 0; t < 400 && !spacesDiffer; ++t) {
+      const Color probe{ uint8_t((t * 7) % 256), uint8_t((t * 29) % 256), uint8_t((t * 53) % 256), 255 };
+      if (nearestColor(pal, probe, MatchSpace::Rgb) != nearestColor(pal, probe, MatchSpace::OkLab)) spacesDiffer = true;
+    }
+    expect(spacesDiffer, "nearest: RGB and OkLab rankings differ on some input (spaces are distinct, not aliased)");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

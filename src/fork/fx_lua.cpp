@@ -21,6 +21,11 @@ namespace app { namespace script {
 
 namespace {
 
+// Defined after kFunctions (they enumerate it); declared here so the table
+// can reference them.
+int Fx_listOps(lua_State* L);
+int Fx_listNamespaces(lua_State* L);
+
 int optInt(lua_State* L, int t, const char* key, int def)
 {
   lua_getfield(L, t, key);
@@ -385,20 +390,6 @@ int Fx_cable(lua_State* L)
   return 1;
 }
 
-int Fx_listOps(lua_State* L)
-{
-  const char* names[] = {"noise", "displace", "quantize", "driver", "cable",
-                          "pixelate", "errdiffuse", "autotile"};
-  lua_newtable(L);
-  int i = 1;
-  for (const char* n : names) {
-    lua_pushstring(L, n);
-    lua_rawseti(L, -2, i++);
-  }
-  return 1;
-}
-
-// game-fx (2026-12-24): spatial pixelate downscale from the fxd kernel.
 // alpha-weighted by default so transparent pixels cannot darken edges.
 int Fx_pixelate(lua_State* L)
 {
@@ -590,6 +581,168 @@ int Fx_autotile(lua_State* L)
   return 1;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): fxd.color - the kernel's color-space math as a Lua
+// sub-table, so scripts and MCP stop carrying their own drifting copies.
+// All color args are Aseprite `Color` userdata OR {r,g,b,a} tables (0..255).
+// ---------------------------------------------------------------------------
+
+// Read a Color userdata or {r,g,b,a} table at stack index `idx` into fxd::Color.
+fxd::Color colorArg(lua_State* L, int idx)
+{
+  if (lua_istable(L, idx)) {
+    fxd::Color c{0, 0, 0, 255};
+    auto ch = [&](const char* k, uint8_t dv) -> uint8_t {
+      lua_getfield(L, idx, k);
+      uint8_t v = dv;
+      if (!lua_isnil(L, -1)) {
+        const lua_Integer iv = luaL_checkinteger(L, -1);
+        if (iv < 0 || iv > 255) { lua_pop(L, 1); luaL_error(L, "fxd.color: channel %s must be 0..255", k); }
+        v = static_cast<uint8_t>(iv);
+      }
+      lua_pop(L, 1);
+      return v;
+    };
+    c.r = ch("r", 0); c.g = ch("g", 0); c.b = ch("b", 0); c.a = ch("a", 255);
+    return c;
+  }
+  if (lua_isuserdata(L, idx)) {
+    // Aseprite Color: has .red .green .blue .alpha integer getters.
+    fxd::Color c{0, 0, 0, 255};
+    auto ch = [&](const char* k) -> uint8_t {
+      lua_getfield(L, idx, k);
+      const lua_Integer v = luaL_checkinteger(L, -1);
+      lua_pop(L, 1);
+      if (v < 0 || v > 255) luaL_error(L, "fxd.color: channel %s must be 0..255", k);
+      return static_cast<uint8_t>(v);
+    };
+    c.r = ch("red"); c.g = ch("green"); c.b = ch("blue"); c.a = ch("alpha");
+    return c;
+  }
+  luaL_argerror(L, idx, "expected a Color or a {r,g,b,a} table");
+  return fxd::Color{};
+}
+
+void pushColorTable(lua_State* L, const fxd::Color& c)
+{
+  lua_newtable(L);
+  lua_pushinteger(L, c.r); lua_setfield(L, -2, "r");
+  lua_pushinteger(L, c.g); lua_setfield(L, -2, "g");
+  lua_pushinteger(L, c.b); lua_setfield(L, -2, "b");
+  lua_pushinteger(L, c.a); lua_setfield(L, -2, "a");
+}
+
+// fxd.color.toOklab(c) -> {L=, a=, b=} in 0..1 / -0.4..0.4
+int FxColor_toOklab(lua_State* L)
+{
+  const fxd::Color c = colorArg(L, 1);
+  const fxd::OkLab lab = fxd::rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+  lua_newtable(L);
+  lua_pushnumber(L, lab.L); lua_setfield(L, -2, "L");
+  lua_pushnumber(L, lab.a); lua_setfield(L, -2, "a");
+  lua_pushnumber(L, lab.b); lua_setfield(L, -2, "b");
+  return 1;
+}
+
+// fxd.color.fromOklab(L, a, b [, alpha]) -> {r,g,b,a}
+int FxColor_fromOklab(lua_State* L)
+{
+  const double Lv = luaL_checknumber(L, 1), a = luaL_checknumber(L, 2), b = luaL_checknumber(L, 3);
+  if (!std::isfinite(Lv) || !std::isfinite(a) || !std::isfinite(b))
+    return luaL_error(L, "fxd.color.fromOklab: L, a, b must be finite numbers");
+  const lua_Integer alpha = luaL_optinteger(L, 4, 255);
+  if (alpha < 0 || alpha > 255) return luaL_error(L, "fxd.color.fromOklab: alpha must be 0..255");
+  pushColorTable(L, fxd::okLabToRgb(Lv, a, b, static_cast<uint8_t>(alpha)));
+  return 1;
+}
+
+// fxd.color.toHsv(c) -> {h=, s=, v=} with h in turns [0,1)
+int FxColor_toHsv(lua_State* L)
+{
+  const fxd::Color c = colorArg(L, 1);
+  const fxd::Hsv hsv = fxd::rgbToHsv(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+  lua_newtable(L);
+  lua_pushnumber(L, hsv.h); lua_setfield(L, -2, "h");
+  lua_pushnumber(L, hsv.s); lua_setfield(L, -2, "s");
+  lua_pushnumber(L, hsv.v); lua_setfield(L, -2, "v");
+  return 1;
+}
+
+// fxd.color.fromHsv(h, s, v [, alpha]) -> {r,g,b,a}; h in turns
+int FxColor_fromHsv(lua_State* L)
+{
+  const double h = luaL_checknumber(L, 1), s = luaL_checknumber(L, 2), v = luaL_checknumber(L, 3);
+  if (!std::isfinite(h) || !std::isfinite(s) || !std::isfinite(v))
+    return luaL_error(L, "fxd.color.fromHsv: h, s, v must be finite numbers");
+  const lua_Integer alpha = luaL_optinteger(L, 4, 255);
+  if (alpha < 0 || alpha > 255) return luaL_error(L, "fxd.color.fromHsv: alpha must be 0..255");
+  pushColorTable(L, fxd::hsvToRgb(h, s, v, static_cast<uint8_t>(alpha)));
+  return 1;
+}
+
+// fxd.color.deltaE(c1, c2) -> CIE76 Delta E over OkLab
+int FxColor_deltaE(lua_State* L)
+{
+  const fxd::Color c1 = colorArg(L, 1), c2 = colorArg(L, 2);
+  const fxd::OkLab l1 = fxd::rgbToOkLab(c1.r / 255.0, c1.g / 255.0, c1.b / 255.0);
+  const fxd::OkLab l2 = fxd::rgbToOkLab(c2.r / 255.0, c2.g / 255.0, c2.b / 255.0);
+  lua_pushnumber(L, fxd::deltaEOkLab(l1, l2));
+  return 1;
+}
+
+// fxd.color.luminance(c) -> Rec.709 luma in 0..1
+int FxColor_luminance(lua_State* L)
+{
+  lua_pushnumber(L, fxd::luminance(colorArg(L, 1)));
+  return 1;
+}
+
+// fxd.color.nearest(palette, c [, space]) -> index (1-based) or nil
+//   palette: array of Color or {r,g,b,a}; space: "oklab" (default) | "rgb" | "yiq"
+//   skip: optional 1-based index to exclude (e.g. transparent slot)
+int FxColor_nearest(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  std::vector<fxd::Color> pal;
+  pal.reserve(size_t(lua_rawlen(L, 1)));
+  for (lua_Integer i = 1;; ++i) {
+    lua_rawgeti(L, 1, i);
+    if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+    pal.push_back(colorArg(L, -1));
+    lua_pop(L, 1);
+  }
+  const fxd::Color c = colorArg(L, 2);
+  fxd::MatchSpace space = fxd::MatchSpace::OkLab;
+  if (!lua_isnoneornil(L, 3)) {
+    const std::string sp = luaL_checkstring(L, 3);
+    if (sp == "oklab") space = fxd::MatchSpace::OkLab;
+    else if (sp == "rgb") space = fxd::MatchSpace::Rgb;
+    else if (sp == "yiq") space = fxd::MatchSpace::Yiq;
+    else return luaL_error(L, "fxd.color.nearest: space must be oklab, rgb, or yiq (got '%s')", sp.c_str());
+  }
+  int skip = -1;
+  if (!lua_isnoneornil(L, 4)) {
+    const lua_Integer s = luaL_checkinteger(L, 4);
+    if (s < 1 || s > lua_Integer(pal.size())) return luaL_error(L, "fxd.color.nearest: skip must be a 1-based palette index");
+    skip = int(s) - 1;
+  }
+  const int idx = fxd::nearestColor(pal, c, space, skip);
+  if (idx < 0) return 0; // nil: nothing selectable
+  lua_pushinteger(L, lua_Integer(idx) + 1);
+  return 1;
+}
+
+const luaL_Reg kColorFunctions[] = {
+  { "toOklab",   FxColor_toOklab   },
+  { "fromOklab", FxColor_fromOklab },
+  { "toHsv",     FxColor_toHsv     },
+  { "fromHsv",   FxColor_fromHsv   },
+  { "deltaE",    FxColor_deltaE    },
+  { "luminance", FxColor_luminance },
+  { "nearest",   FxColor_nearest   },
+  { nullptr, nullptr },
+};
+
 const luaL_Reg kFunctions[] = {
   { "noise",    Fx_noise    },
   { "displace", Fx_displace },
@@ -600,8 +753,39 @@ const luaL_Reg kFunctions[] = {
   { "errdiffuse", Fx_errdiffuse },
   { "autotile", Fx_autotile },
   { "listOps",  Fx_listOps  },
+  { "listNamespaces", Fx_listNamespaces },
+  { "color",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { nullptr, nullptr },
 };
+
+// game-fx (2027-01-01): enumerate the fxd table from kFunctions itself (single
+// source of truth). B66 was a hard-coded copy that silently missed new ops.
+// listOps returns the OPERATIONS only (pure array, stable 8-entry contract):
+// introspection functions and namespaces are excluded from it.
+int Fx_listOps(lua_State* L)
+{
+  lua_newtable(L);
+  int i = 1;
+  for (const luaL_Reg* f = kFunctions; f->name; ++f) {
+    if (f->func == nullptr) continue;                                    // namespace
+    if (f->func == Fx_listOps || f->func == Fx_listNamespaces) continue; // introspection
+    lua_pushstring(L, f->name);
+    lua_rawseti(L, -2, i++);
+  }
+  return 1;
+}
+
+int Fx_listNamespaces(lua_State* L)
+{
+  lua_newtable(L);
+  int i = 1;
+  for (const luaL_Reg* f = kFunctions; f->name; ++f) {
+    if (f->func != nullptr) continue;
+    lua_pushstring(L, f->name);
+    lua_rawseti(L, -2, i++);
+  }
+  return 1;
+}
 
 } // namespace
 
@@ -609,6 +793,11 @@ void register_fxd_module(lua_State* L)
 {
   lua_newtable(L);
   luaL_setfuncs(L, kFunctions, 0);
+  // fxd.color sub-table (the "color" entry in kFunctions is a nil placeholder
+  // so listOps and the LuaLS table stay in sync; overwrite it here).
+  lua_newtable(L);
+  luaL_setfuncs(L, kColorFunctions, 0);
+  lua_setfield(L, -2, "color");
   lua_pushvalue(L, -1);
   lua_setglobal(L, "fxd");
   lua_pop(L, 1);
