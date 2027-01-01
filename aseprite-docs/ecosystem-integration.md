@@ -7,8 +7,8 @@
 
 | 工具 | 关系 | 判断 |
 |---|---|---|
-| **Godot 4.8** | 核心搭档（导出目标 + 真机验收） | 已在跑。`.tres` 真机验证通过（§二）。下一步是 TileSet 碰撞/自定义数据层 + SpriteFrames 从 TS 下沉 kernel |
-| **LDtk 1.5.3** | 高价值搭档，语义同构 | 我们的 `fxd::AutoTileRule` 字段与 LDtk `AutoRuleDef` 几乎一一对应。做「规则 → LDtk 规则 JSON」导出，成本 S-M |
+| **Godot 4.8** | 核心搭档（导出目标 + 真机验收） | 已闭环：`fxd.autotile_godot`（terrain + 碰撞多边形 + 自定义数据层）、`fxd.godot_sprites`（SpriteFrames kernel 化）均真机验证通过（§二） |
+| **LDtk 1.5.3** | 高价值搭档，语义同构 | `fxd.autotile_ldtk` 已导出 `AutoRuleDef` JSON 与完整 `.ldtk` 骨架，通过官方 JSON_SCHEMA 校验；真机 LDtk 导入待本机安装后验证（§三） |
 | **Blender 5.3.1** | 单向管线（3D→2D 资产生成），不写插件 | 无头渲染 → 像素化/量化 → 导入 Aseprite 帧。加"外部编辑器"往返。脚本级，不做 addon |
 | **Pixel Composer** | 邻居，不深绑 | 节点图是它的护城河（拒绝清单已定）。只在文件层（PNG 序列/图集）互操作 |
 | **Resprite / Pixel Studio** | 观察对象 | 学 UX/规则模型，不做互操作 |
@@ -30,9 +30,13 @@
    不是"必须为空"。所以 kernel 的 `pattern 0 -> 省略 bit` 映射成立；`-1 -> bit=-1` 与显式 0 也都不阻挡匹配
    （`probe.gd`：合成全 -1 与全 0 两个瓦片，无论 atlas 顺序，都选中全 -1 的那个）。
 
+4. **2027-01-01 补齐**：`fxd.autotile_godot` 新增 `collision` / `oneWay` / `oneWayMargin` / `collisionLayer` / `collisionMask` / `customData` 选项，
+   生成 `physics_layer_0`（满格四边形碰撞多边形）与 `custom_data_layer_N` + 每瓦片 `custom_data_N`；
+   真机 `verify.gd` 读回物理层数量、碰撞多边形点数与自定义数据值全部一致。
+5. `fxd.godot_sprites` 把 TS `buildGodotTres` 下沉 C++ kernel，与 TS 输出逐字节一致（`try/compare-godot-frames.mjs` 比对通过），
+   生成 `art/sprites.tres` 由 Godot 4.8 真机 `load()` 成功。
+
 后续（未做）：
-- TileSet 的碰撞多边形 / 自定义数据层（`TileData` 里 per-tile 的 `custom_data_*`）——写入 `tres` 是纯文本追加，kernel 侧成本小；
-- SpriteFrames `.tres`：TS 侧 `buildGodotTres` 已有，按"双实现收敛"纪律下沉 kernel；
 - 导出对话框串成一条命令（aseprite 内一键出 `.tres` + 图集）。
 
 ## 三、LDtk（次高价值）
@@ -49,9 +53,17 @@
 | `outValue` | `tileRectsIds`（图集瓦片 id 集合） |
 | `matchValue` | 规则所在 IntGrid 值 / 图层约束 |
 
-建议落点：`fxd.autotile_ldtk(rules, opts)` 输出 LDtk 规则 JSON（以及可选的 `.ldtk` 工程骨架：`defs.layers[].autoRuleGroups` + `levelFields`）。
-**注意**：LDtk 文档注明 `autoLayerRules` 是编辑器内部解析后写回的——手写规则段能否被 LDtk 1.5.3 接受必须真机导入验证（本机未装 LDtk）。
-MCP 侧 `buildLdtkProject`（TS）已能出 `.ldtk` 工程，两个产物可以互相校对。
+**已落地（2027-01-01）**：`fxd.autotile_ldtk(rules, opts)` 在 C++ kernel 实现（`autotileToLdtk`），
+输出 `AutoRuleDef` JSON 数组，并可选 `project=true` 输出完整 `.ldtk` 1.5.3 工程骨架
+（`defs.layers[].autoRuleGroups` / `autoLayerRules` / `tilesetDefs` / `levels[].layerInstances`）。
+- `pattern` 映射：`0`（通配）→ LDtk `AUTO_LAYER_ANYTHING = -1000001`、`-1` → `-1`、`n>0` → `n-1`；
+  `outValue` → `tileRectsIds` 行主序图集索引；`chance`/`checker`/`modX`/`modY`/`modOffsetX`/`modOffsetY`
+  一一对应 `chance`/`checker`/`xModulo`/`yModulo`/`xOffset`/`yOffset`。
+- **验证**：`try/smoke-autotile-ldtk.lua` 真 aseprite 冒烟；`try/validate_ldtk_schema.py` 用 `ref/ldtk/docs/JSON_SCHEMA.json`
+  对 `rules.json`（AutoRuleDef 数组）与 `project.ldtk`（整工程）逐条校验通过。
+- **未闭环**：LDtk 文档注明 `autoLayerRules` 是编辑器内部解析后写回的；本机未装 LDtk，
+  「真机导入后自动层是否按规则生成瓦片」仍待装 LDtk 后验证（与 Godot 4.8 真机验证同级要求）。
+  MCP 侧 `buildLdtkProject`（TS）可继续作为交叉校对源。
 
 ## 四、Blender（单向管线，不做 addon）
 
@@ -82,23 +94,40 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
    `params().place.isSet()` 只在编程调用时覆盖；关窗后只把 `Place/Matrix` 写回 `ConfigSection`。
    所以 UI 执行的命令，`Params` 是空的——录不到有效值。
 
-### 三层渐进设计
+### 三层渐进设计与落地状态
 
-**T1 参数可序列化 + 回写（S-M，L2 + 少量 L3 标记）**
-- `ParamBase` 加 `virtual std::string toString() const = 0`，按 `fromString` 的特化表（`new_params.cpp`）逐一配平，保证 `fromString(toString(x)) == x`；
-- `NewParams` 暴露枚举（`forEachParam(fn)`），`CommandWithNewParamsBase` 提供 `serializeParams()`；
-- 高频对话框命令在"确定/生效"时把实际值写进 `params()`（先做 outline / sprite_size / canvas_size / export_sprite_sheet / invert_color / hue_saturation / brightness_contrast / despeckle…），其余按清单推进。
+**T1 参数可序列化 ✅（2027-01-01 已落地）**
+- `ParamBase::toString()` + `toLuaLiteral()` 全类型配平：`new_params.cpp` 覆盖全部 20+ 特化
+  （`bool`/`int`/`double`/`string`/`Size`/`Rect`/`Color`/`ColorCurve`/`InkType` 与全部枚举），
+  命令局部类型 `AddColorSource`、`ConvertLayerParam` 在各自 cpp 特化；
+  `NewParams::forEachParam(fn)` 去重别名、`CommandWithNewParamsBase::serializeParamsLua(&anySet)` 按参数 id 字典序输出 Lua 表体；
+  `double` 走 `std::to_chars` 最短往返表示（如 `0.47619047619047616`），字符串走 `\000` 安全转义。
+- `m_lastLoadProgrammatic` 标记区分 Lua/显式传参与裸菜单调用；部分命令（如 `SpriteSize`）自身会把计算出的
+  `scaleX`/`scaleY` 写回 `params()`，录制时一并捕获。
 
-**T2 宏记录器（M，`src/fork/macro_recorder.{h,cpp}` 挂 L3 `// game-fx:` 钩子）**
-- 钩子点：`Context::executeCommand`（`BeforeCommandExecution(ev)` 已携带 command+params；`AfterCommandExecution` 判定成功）；
-- 开始录制 → 执行若干命令 → 停止 → 生成 Lua 写入 Scripts 目录（自动出现在菜单里），并可直接绑定/拖进 MCP：
+**T2 宏记录器 ✅（2027-01-01 已落地）**
+- `src/fork/macro_recorder.{h,cpp}`，钩子在 `Context::executeCommand` 成功执行后
+  （`command->execute(this)` 之后，仅记录成功且未被禁用的命令）；挂接点标 `// game-fx:`。
+- Lua API（`fxd.macro.*`，见 `aseprite-docs/lua-api/reference.md`）：
   ```lua
-  -- macro: 录制于 2027-01-01
-  app.command.Outline{ ui=false, place="outside", matrix="circle", color="#000000ff" }
-  app.command.InvertColor{ ui=false }
+  fxd.macro.start()
+  app.command.NewFile{ width = 16, height = 10, colorMode = "rgb", ui = false }
+  app.command.SpriteSize{ width = 10, height = 8, method = "nearest", ui = false }
+  local src = fxd.macro.generateLua()      -- 预览
+  fxd.macro.save("macro.lua")              -- 写文件并停止录制
   ```
-- 录制的是**生效参数**（T1 回写后）。没回写的命令降级为**交互步骤**（回放时弹原对话框）——
-  生成脚本里显式注释标出，不静默。这与 Photoshop Actions 里"打开某对话框"的交互步骤同构。
+- 生成脚本示例（`try/smoke-macro.lua` 真机产出）：
+  ```lua
+  app.command.NewFile{ colorMode = "rgb", height = 10, ui = false, width = 16 }
+  app.command.CanvasSize{ bottom = 4, left = 2, right = 3, top = 1, ui = false }
+  app.command.SpriteSize{ height = 8, method = "nearest", scaleX = 0.47619047619047616, scaleY = 0.5333333333333333, ui = false, width = 10 }
+  ```
+- GUI 对话框命令未捕获到参数时降级为**交互步骤**（`ui = true` + 显式注释说明回放会重开原对话框），不静默伪造数值。
+  这与 Photoshop Actions 的"打开某对话框"步骤同构。
+- **已验证**：`try/smoke-macro.lua` 在真 CLI 录制 → 保存 → `dofile` 回放，精灵尺寸与 cel 字节校验一致；
+  UI 版与 headless 版均编译通过。
+- **范围边界**：只录命令，不录像素/笔刷轨迹、选区拖拽或直接 Lua `Image` 编辑；
+  没有自动写 Scripts 目录或绑定快捷键（写文件路径由调用方指定）。
 - 回放 = 普通 Lua 脚本：Scripts 菜单直接跑；`aseprite -b --script macro.lua` 批处理；MCP `run_lua` 送进实时会话。
 
 **T3 批处理与动作面板（M，UI 层）**
@@ -114,9 +143,11 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 
 | 项 | 收益 | 成本 | 建议 |
 |---|---|---|---|
-| LDtk 规则 JSON 导出（`fxd.autotile_ldtk`） | 高（竞品卖点；语义已对齐） | S-M | 先做，随后真机 LDtk 导入验证 |
-| Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel | 高（补齐 Godot 闭环） | M | 紧随其后 |
-| T1 参数 `toString` + T2 宏记录器 | 高（全市场空白；Adobe Actions 等价且更强） | M | 值得做，是差异化 |
+| ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅ | 高（竞品卖点；语义已对齐） | S-M | 已落地 + schema 校验；剩余真机 LDtk 导入 |
+| ~~Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel~~ ✅ | 高（补齐 Godot 闭环） | M | 已落地 + Godot 4.8 真机验证 |
+| ~~T1 参数 `toString` + T2 宏记录器~~ ✅ | 高（全市场空白；Adobe Actions 等价且更强） | M | 已落地 + CLI 录制→回放验证 |
+| T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键 | 中 | M | 下一步：把已生成的 Lua 接进 GUI |
+| LDtk 真机导入验证（装 LDtk 后） | 高（闭环） | S | 待本机安装 LDtk |
 | Blender 3D→2D 两段脚本样例 | 中 | S | 有空就出 |
 | Pixel Composer 深绑、Unity/Unreal 导出 | 低 | L | 不做 |
 
