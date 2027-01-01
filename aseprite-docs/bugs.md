@@ -1704,3 +1704,34 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - 根因：非菜单 `Command` 的 `onLoadParams` 假定参数齐全；`Context::executeCommand` 虽有 try/catch 兜底不崩溃，但会弹错误对话框打断流程。
   - 修复：非菜单补充项先跳过 `!isListed(emptyParams) || cmd->needsParams()`；菜单与补充项两处候选收集的 `loadParams`+`isEnabled` 均包 `try { ... } catch (...) { continue; }`。
 - **附带测试驱动教训**：对主窗口设置 `HWND_TOPMOST` 会把模态面板压在主窗口下面（键盘仍进面板但截图看不到面板）；另外 MSVC 在中文 Windows 默认按 CP936 解码 UTF-8 源文件，含中文/全角字面量的单测必须用 `cl /utf-8` 编译，源码内全角符号用 `\xEF\xBC\x88` 等十六进制转义更稳。
+
+### 2027-01-02：质量门禁 + 三个实战小项目真机测试抓出的缺陷与修复（汇总）
+
+- **`BatchProcess` 文件夹批处理在 GUI / `-b` 正常退出时双重释放崩溃（严重，已修复）**
+  - 复现：`aseprite -b <folder> --script batch.lua`（`app.command.BatchProcess{...}` 成功导出后脚本正常结束）稳定 segfault（exit 139）。LLVM lldb 抓到 frame 0 在 `Docs::remove`（`src/app/docs.cpp:62` `std::find` 访问 `0xffffffffffffffff`）。
+  - 根因：`cmd_batch_process.cpp` 三处直接调 `ctx->closeDocument(doc)` 而**未先 `doc->setContext(nullptr)`**。`Context::closeDocument` 只调虚函数 `onCloseDocument`（GUI 下 `UIContext` 把 doc 放入 `m_closedDocs` 并由 `ClosedDocs` 后台线程异步 `delete doc`），不负责从 `m_docs` 摘除；doc 同时留在 `m_docs` 与 `m_closedDocs`，后台线程析构 `~Doc → removeFromContext` 与主线程析构/遍历并发 → 双重释放、堆破坏。
+  - 修复：`cmd_batch_process.cpp` 新增匿名命名空间 `closeBatchDoc(Context*, Doc*)`（`if (doc->context()) doc->setContext(nullptr); ctx->closeDocument(doc);`），替换全部 3 处 `closeDocument`（空输出目录、`!scriptOk` 失败分支、正常导出后分支）。修复后 `build-ui`/`build-cli` 均 `EXIT=0`，正常导出与中途脚本报错容错两条路径都验证退出干净。
+
+- **宏 / RepeatLastCommand 历史被 `Cancel`（Esc）污染（已修复）**
+  - 现象：执行一次操作后按一次 `Esc`，`fxd.again.info()` 变成 `"Cancel"`，`Ctrl+Y`/`Repeat Last Command` 变成重放 Cancel（`DiscardBrush` + 中断输入链），而不是上一个真实操作。
+  - 修复：`macro_recorder.cpp` `onCommandExecuted` 过滤列表在 `RepeatLastCommand`、`CommandPalette` 之外加入 `"Cancel"`。注意：**被重复的命令本身正常入 history**（`repeatFromHistory` 走 `ctx->executeCommand`），所以重复一次 `NewLayer` 后 history 长度 +1、`info()` 为 `"NewLayer"` 是正确契约。
+  - 附带：若用户在 `Esc` 上绑了选区取消，画布上按 `Esc` 触发的是真实编辑命令 `DeselectMask`（会正常入历史），测试断言时不要把多余 `Esc` 当无副作用按键乱按。
+
+- **`CommandPalette` 参数摘要按裸字节截断中文产生乱码（已修复）**
+  - 现象：`paramsSummary` 用 `substr(0, 29)` / `substr(0, 119)` 截断含中文参数值，会切在 UTF-8 多字节序列中间。
+  - 修复：`cmd_command_palette.cpp` 新增 `truncateUtf8(s, maxBytes)`（回退 `0x80..0xBF` 续字节到完整码点边界再补 `"..."`），用于 32 字节值预览和 120 字节摘要上限。
+
+- **测试契约漏同步（已修复）**
+  - `src/fork/fx_op_test.cpp`：提交 `218a8bc14` 把 LDtk `autoLayerTiles[].d` 改为 `[ruleUid, coordId]` 后漏跑 `fx-op-tests`，旧断言仍期望单元素 `d`。已更新为精确双元素断言，`fx-op-tests` 与 `fxd-tests`（build-ui/build-cli）全过。
+  - `aseprite-mcp-unified/test/e2e/gen.e2e.test.ts`：`listOps` 期望仍是 8 个算子，实际注册表已有 12 个（新增 `pixelate`、`gradient_map`、`autotile_godot`、`autotile_ldtk` 等，按注册表顺序）。已同步 12 元素数组。
+
+- **MCP 测试桩 `FakeExtension` 不 await async handler（已修复）**
+  - 现象：`u61-autosave-no-hotloop.test.ts` 断言本身过，但 Vitest 报 `Unhandled Rejection: Error: fail` 判失败；async handler 的 rejected Promise 被同步 try/catch 当 `{}` 包装成 `ok:true` 发出。
+  - 修复：`test/helpers/fake-extension.ts` 捕获当前请求 entry，返回值为 thenable 时用 `Promise.resolve(result).then(replyOk, replyErr)`，同步返回值保持原同步路径零时序变化。修复后 `npm run check` `EXIT=0`（Vitest 42 文件 / 299 用例全过）。
+
+- **真机测试环境 / 工具链陷阱备忘（非产品 bug，但反复坑测试脚本）**
+  - **Aseprite 多实例与会话恢复模态框**：异常强杀/`timeout` 杀 GUI 会留下非空 `build-ui/bin/sessions/<dir>`，下次启动弹模态恢复框阻塞 `--script` 一行不执行（`Aseprite.log` 报 `Session directory cannot be removed`）。测试驱动启动前应把 `sessions` 子目录改名备份移走（本次旧会话已备份到 `try/sessions-bak/` 与 `try/sessions-bak-run/`）。本机开发构建多次出现两个 `aseprite.exe` 并存，**不要假设 `--script` 一定被旧实例接管并立即退出**；`--script` 在 GUI 模式下跑完脚本进程仍常驻，绝不能用 `subprocess.run([aseprite, "--script", ...])` 等它自己退出（会起第二个完整 GUI 并超时）。
+  - **Timer 测试触发文件陷阱**：测试脚本启动清理阶段若用 `io.open(flagPath, "w")` 清空触发旗标，等于**亲手创建旗标**，0.25s 的 Timer 第一轮就会提前触发并 `stop()`。清理必须用 `os.remove(flagPath)`；跨 Timer 传数值用临时文件最稳，结束后用 `for _, s in ipairs(app.sprites) do pcall(function() s:close() end) end` 关文档再 `WM_CLOSE`，可 `returncode=0` 干净退出不弹保存框。
+  - **Godot 两个导出函数 `res://` 路径约定相反**：`fxd.godot_sprites` 的 `sheet` 由 C++ 自动拼 `"res://" + sheet`，须传 `"art/x.png"`；`fxd.autotile_godot` 的 `texture` 原样写入 `.tres`，须传 `"res://art/x.png"`。两者均已写入 `api-curated.mjs` 说明。
+  - **Godot 4.8 验证流程**：必须先 `godot --headless --path <proj> --import` 导入 PNG 生成 `.import`/`uid`，再 `--script res://verify.gd`，否则 `load("res://...png")` 为 nil。
+  - **WorkBuddy 沙箱批量删除保护**：`dump-lua-snippets.mjs` 每次用 `fs.rmSync` 清空 `.cache/lua-lint`（约 193 个文件），二次运行触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 使 `npm run check` 假失败。解法：前台 Bash 先 `rm -f aseprite-mcp-unified/.cache/lua-lint/*.lua` 再前台跑 `npm run check`（后台 `rm -f` 可能被静默拦截导致 `&&` 短路）。

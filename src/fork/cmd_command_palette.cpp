@@ -81,6 +81,18 @@ std::string paramsToKey(const app::Params& p)
   return out;
 }
 
+// Truncate at a byte budget without splitting a multi-byte UTF-8 sequence.
+void truncateUtf8(std::string& s, size_t maxBytes)
+{
+  if (s.size() <= maxBytes)
+    return;
+  size_t cut = (maxBytes > 3) ? maxBytes - 3 : 0; // room for "..."
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80)
+    --cut;
+  s.resize(cut);
+  s += "...";
+}
+
 std::string paramsSummary(const app::Params& p)
 {
   std::string out;
@@ -88,11 +100,10 @@ std::string paramsSummary(const app::Params& p)
     if (!out.empty())
       out += "  ";
     std::string v = kv.second;
-    if (v.size() > 32)
-      v = v.substr(0, 29) + "...";
+    truncateUtf8(v, 32);
     out += kv.first + "=" + v;
     if (out.size() > 120) {
-      out = out.substr(0, 117) + "...";
+      truncateUtf8(out, 120);
       break;
     }
   }

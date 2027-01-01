@@ -349,7 +349,10 @@ void MacroRecorder::onCommandExecuted(const Command* command,
     return;
   // T1: never log the repeat action itself - otherwise pressing Repeat Last
   // Command repeatedly would re-run RepeatLastCommand in a loop.
-  if (command->id() == "RepeatLastCommand" || command->id() == "CommandPalette")
+  // Cancel (Esc) is a transient UI gesture; logging it would turn Repeat Last
+  // Command into a no-op/brush-discard after the user presses Esc once.
+  if (command->id() == "RepeatLastCommand" || command->id() == "CommandPalette" ||
+      command->id() == "Cancel")
     return;
 
   Step st;

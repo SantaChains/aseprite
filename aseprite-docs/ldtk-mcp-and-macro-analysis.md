@@ -184,7 +184,7 @@ app.command.SpriteSize{ height = P.height, scaleX = P.scaleX, scaleY = P.scaleY,
   - **不做状态归一化**：微调是在当前文档/当前选区/当前前景色上原地重跑，restore 块会破坏这个意图；
   - `ui = true` 的交互步骤（未回写参数的旧对话框命令）不盲重放，返回 `false, "... requires interactive dialog input"`；
   - 默认每次重复产生一个独立 undo 步（与 Aseprite 撤销栈一致）；不做 Blender 式「替换上一步 undo」；
-  - **重复动作本身不入 history 环**（`onCommandExecuted` 过滤 `RepeatLastCommand`），避免连按快捷键重放 `RepeatLastCommand` 自身造成自指递归；被重复的命令仍正常入环，所以连按即再次重复同一真实命令。
+  - **重复动作本身不入 history 环**（`onCommandExecuted` 过滤 `RepeatLastCommand`、`CommandPalette` 与瞬态手势 `Cancel`，`2027-01-02` 补入 `Cancel`），避免连按快捷键重放 `RepeatLastCommand` 自身造成自指递归或按一次 Esc 就让重复目标退化成取消；被重复的命令仍正常入环（每重复一次 history 追加 1 条相同命令的条目），所以连按即再次重复同一真实命令。
 
 **T2（暂不做，成本 M–L）**：Blender F9 式「调整上次操作」面板。需要给每个 NewParams 命令生成参数元数据（id/类型/范围/标签）并维护一个可编辑浮窗，还要处理 legacy 命令无参数元数据的降级。当前 Aseprite 每次命令的原生对话框本来就承担了「调参」职责，T2 的边际收益低，等 T1 用一段时间再评估。
 

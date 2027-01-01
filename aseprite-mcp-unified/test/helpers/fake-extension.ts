@@ -65,13 +65,31 @@ export class FakeExtension {
           settle();
           this.sent.push({ id: -1, error: "denied" });
         } else if (msg.cmd) {
-          this.sent.push({ id: msg.id, cmd: msg.cmd, args: msg.args, result: undefined, error: undefined });
+          const entry: { id: number; cmd: string; args: any; result: any; error?: string } =
+            { id: msg.id, cmd: msg.cmd, args: msg.args, result: undefined, error: undefined };
+          this.sent.push(entry);
           try {
             const result = this.handlers.get(msg.cmd)?.(msg.args ?? {});
-            this.sent[this.sent.length - 1].result = result;
-            ws.send(JSON.stringify({ id: msg.id, ok: true, result }));
+            const replyOk = (r: unknown) => {
+              entry.result = r;
+              ws.send(JSON.stringify({ id: msg.id, ok: true, result: r }));
+            };
+            const replyErr = (err: unknown) => {
+              const msgText = (err as Error)?.message ?? String(err);
+              entry.error = msgText;
+              ws.send(JSON.stringify({ id: msg.id, ok: false, error: msgText }));
+            };
+            // Async handlers must settle before replying: serializing a pending
+            // Promise sent `{ ok: true, result: {} }` and left a rejected promise
+            // unhandled. Capture `entry` too so concurrent replies don't write
+            // into whichever entry happens to be last in this.sent.
+            if (result && typeof result.then === "function") {
+              Promise.resolve(result).then(replyOk, replyErr);
+            } else {
+              replyOk(result);
+            }
           } catch (err) {
-            this.sent[this.sent.length - 1].error = (err as Error).message;
+            entry.error = (err as Error).message;
             ws.send(JSON.stringify({ id: msg.id, ok: false, error: (err as Error).message }));
           }
         }

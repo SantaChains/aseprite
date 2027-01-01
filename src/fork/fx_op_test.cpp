@@ -878,8 +878,14 @@ int main()
          pos = pj.find("\"px\": [", pos + 1))
       ++tiles;
     expect(tiles == 4, "ldtk project: autoLayerTiles count matches kernel");
-    expect(pj.find("\"t\": 2, \"d\": [2]") != std::string::npos,
-           "ldtk project: tile t = outValue-1 placed at d index");
+    // d = [ruleUid, coordId]: rule a -> uid 1, rule b -> uid 2.
+    // (0,0) value 1 -> rule a (uid 1), coordId = 0; (1,2) value 2 -> rule b
+    // (uid 2), coordId = 1 + 2*3 = 7. Old format [coordId] alone broke LDtk's
+    // autoTilesCache (Ctrl+S wiped baked tiles), so forbid 1-element d.
+    expect(pj.find("\"t\": 0, \"d\": [1, 0]") != std::string::npos,
+           "ldtk project: tile (0,0) d = [ruleUid, coordId]");
+    expect(pj.find("\"t\": 2, \"d\": [2, 7]") != std::string::npos,
+           "ldtk project: tile (1,2) t = outValue-1 and d = [ruleUid, coordId]");
     expect(pj.find("\"src\": [16, 0]") != std::string::npos,
            "ldtk project: src px = (tid % columns)*grid");
     expect(pres.warnings.empty(), "ldtk project: no warnings");

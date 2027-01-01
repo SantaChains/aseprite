@@ -116,6 +116,21 @@ bool matchesPatterns(const std::string& fn, const std::vector<std::string>& patt
   return false;
 }
 
+// Close a document opened by runBatch. Context::closeDocument() does NOT
+// detach the doc from ctx->documents(): UIContext::onCloseDocument hands the
+// Doc* to m_closedDocs for asynchronous deletion by ClosedDocs' background
+// thread (its precondition is doc->context() == nullptr). Detaching first via
+// setContext(nullptr) removes it from m_docs on the main thread so the
+// background thread never races on m_docs and ~Docs() never double-deletes it.
+void closeBatchDoc(Context* ctx, Doc* doc)
+{
+  if (!doc)
+    return;
+  if (doc->context())
+    doc->setContext(nullptr);
+  ctx->closeDocument(doc);
+}
+
 // Resolve a script path: absolute as-is; relative against the Scripts folder.
 std::string resolveScriptPath(const std::string& script)
 {
@@ -198,7 +213,7 @@ BatchStats runBatch(Context* ctx, const BatchConfig& cfg, const ReportFn& report
       if (cfg.outputDir.empty()) {
         if (docStillOpen) {
           // The script is expected to have saved/exported by itself.
-          ctx->closeDocument(doc);
+          closeBatchDoc(ctx, doc);
         }
         ++stats.skipped; // no export requested; script handled saving
         continue;
@@ -212,9 +227,10 @@ BatchStats runBatch(Context* ctx, const BatchConfig& cfg, const ReportFn& report
         stats.errors.push_back(f + ": script failed (see console)");
         // Still close the doc we opened.
         try {
-          ctx->closeDocument(doc);
+          closeBatchDoc(ctx, doc);
         }
         catch (...) {
+          // Document close best-effort on script failure; error already reported.
         }
         continue;
       }
@@ -233,7 +249,7 @@ BatchStats runBatch(Context* ctx, const BatchConfig& cfg, const ReportFn& report
         stats.errors.push_back(out + ": save failed (" + ex.what() + ")");
       }
 
-      ctx->closeDocument(doc);
+      closeBatchDoc(ctx, doc);
     }
     catch (const std::exception& ex) {
       stats.errors.push_back(f + ": " + ex.what());
