@@ -25,6 +25,13 @@ game-fx 自维护 fork 路线图。定稿 2026-12-21。本文件更新 RUNTIME-A
 3. 冲突面纪律，即生存底线：新增代码一律进 src/fork/，命名空间 fxd::，禁止散落上游文件；对上游文件的原位修改必须打 `// game-fx:` 注释标记。每次升级后统计冲突文件数，预算为 fork 全部引擎提交触及文件的 5% 以内，超标即重构收敛。
 4. 提交规范：引擎定制提交与资产提交，含 MCP、文档、构建产物，分区提交，保持引擎史干净可 rebase。
 
+### 上游观察（2027-01-01，基线 v1.3.18.7+/2026-12-14 之后 14 个提交）
+
+- 分叉基 = `a6667e23b`（Lua API v42，2026-12-14）。未吸收 14 提交全部为小改动（2~83 行），**与 fork 冲突面五文件（skin_theme/tabs/timeline/toolbar/window）零交集**，可整批干净 cherry-pick。
+- **2027-01-01 晚已整批吸收 11 个（`-x` 保留来源）**：`9ab6a62` 光标-画笔一点偏移(#6074)、`5297baa` TextEdit 计时器崩溃(#6222)、`5eff5ee` 缩放中松鼠标崩溃(#5857)、`46c0b88` 画布尺寸崩溃(#4312)、`7a2e5d1` RunCommand 外执行(#5982)、`8074b69` Esc 关最后弹出菜单、`84cbc8c` FilenameField 直接开文件选择器(#5395)、`1cbe868` 图标 ButtonSet 空格键、`c1da012` clipboard.content 调色板参数(#6208)、`9c8b682` 删 --version 测试、`a0f930f` CI ccache 全平台。零冲突；build-ui 307 步重链、build-cli 313 步重库、`fx-op-tests: all passed`、`try/smoke-gradient-map.lua` 冒烟通过、两 exe `--version` 正常。**仅剩 `a42748c`（laf 子模块）未动，随季度窗口**。官方 CI `d961cbb`（2026-12-17）与我们 2026-12-31 的 /Zi→/Z7 ccache 修复完全一致，独立验证了 build-pipeline §2.2。
+- 值得盯的 PR：#6226+#6205（ckaiser，Lua require/load/command 权限沙箱——MCP 桥跑脚本的加固参照）；#6158（dacap 平滑缩放，v1.4-beta1）；#6218（integration_tests 进 CTest——fork 门禁可借）；#6167/#6190（3vorp 对话框外观一致性+Outline 对话框重整——与 fork UI 表达性工作同病同类，合并后可整组吸收）；#6224 Wayland（Linux 优先级低）。
+- 社区信号：Auto-outline 图层设置（28 票最高需求，Autoline 扩展商业变现）→ fork 维持破坏性 Outline 但需求真实；Linked cel 独立偏移（SoftCel 扩展）→ 动文档模型，季度窗口再看；导出按锁定图层过滤（fork MCP 导出侧已有等价能力）；索引色模糊限所选颜色 → 可作 fxd kernel 选项；扩展生态活跃：Light Painter（手绘法线贴图）、Sprite Tree（分支对比）、ToolBox（浮动面板）均为 fork 可借鉴方向。
+
 ## 四、阶段路线
 
 ### P0 地基，收尾期
