@@ -1324,6 +1324,28 @@ int FxMacro_save(lua_State* L)
   return 1;
 }
 
+// fxd.macro.saveToScripts(name, [opts]) -> path|nil
+// Writes the macro into the user Scripts folder (File > Scripts menu),
+// auto-suffixing -2/-3... instead of overwriting. opts.transaction wraps
+// the replay in app.transaction. Returns the written path or nil.
+int FxMacro_saveToScripts(lua_State* L)
+{
+  const char* name = luaL_checkstring(L, 1);
+  bool wrapTransaction = false;
+  if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "transaction");
+    wrapTransaction = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+  }
+  const std::string path =
+    app::MacroRecorder::instance().saveToScriptsDir(name, wrapTransaction);
+  if (path.empty())
+    lua_pushnil(L);
+  else
+    lua_pushstring(L, path.c_str());
+  return 1;
+}
+
 int FxMacro_clear(lua_State* L)
 {
   app::MacroRecorder::instance().clear();
@@ -1347,6 +1369,7 @@ const luaL_Reg kMacroFunctions[] = {
   { "fromHistory",  FxMacro_fromHistory  },
   { "generateLua",  FxMacro_generateLua  },
   { "save",         FxMacro_save         },
+  { "saveToScripts", FxMacro_saveToScripts },
   { "clear",        FxMacro_clear        },
   { "recordManual", FxMacro_recordManual },
   { nullptr, nullptr },

@@ -611,7 +611,7 @@ export const PIXEL_COLOR = {
 export const FXD_NAMESPACES = {
   color: ["toOklab", "fromOklab", "toHsv", "fromHsv", "deltaE", "luminance", "nearest"],
   palette: ["sortPermutation", "remapIndexed", "remapRgb"],
-  macro: ["start", "stop", "isRecording", "stepCount", "history", "fromHistory", "generateLua", "save", "clear", "recordManual"],
+  macro: ["start", "stop", "isRecording", "stepCount", "history", "fromHistory", "generateLua", "save", "saveToScripts", "clear", "recordManual"],
 };
 export const FXD_TABLE = {
   autotile: ["grid: table, rules: table, seed?: integer", "table", "IntGrid 自动瓦片规则引擎（LDtk 式；返回输出后的 cells 数组）。grid = `{ w, h, cells = {...} }`：w/h 1..8192 且 w·h ≤ 2^22，cells 长度必须等于 w·h（0=空）。rules 数组每项 `{ matchValue, outValue, pattern, pw, ph, chance, checker, modX, modY, modOffsetX, modOffsetY, groupId }`：pattern 长度必须等于 pw·ph（pw/ph 1..31，乘积 ≤ 961；0=通配、-1=必须为空、n>0=必须等于 n，且中心格必须等于 matchValue；无 pattern 时默认 3×3 通配），chance 0..1。seed 0..4294967295 默认 1。规则按顺序逐格判定，首个匹配生效并写入 outValue。"],
@@ -642,6 +642,7 @@ export const FXD_TABLE = {
     "- `fromHistory(n) -> integer`：把 history 的最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏，返回追加数；\n" +
     "- `generateLua([opts]) -> string`：生成带时间戳/上下文注释、`-- step N: id` 编号的可运行 Lua 脚本；`opts = { transaction = true }` 时整体包进 `app.transaction(function() ... end)`（整个回放=一个 undo 步，仅限单文档步骤序列）；GUI 对话框命令未捕获到参数时降级为带显式注释的 `ui = true` 交互步骤，回放时重开原对话框；\n" +
     "- `save(filename[, opts]) -> boolean`：停止录制并写文件，I/O 失败返回 false；opts 同 generateLua；\n" +
+    "- `saveToScripts(name[, opts]) -> string|nil`：停止录制并把宏写入**用户 Scripts 目录**（File > Scripts 菜单，命令 `SaveMacroAsScript` 同款路径），同名自动加 `-2`/`-3` 后缀不覆盖，返回写入路径或 nil；GUI 另有 File > Scripts > Save Recording as Script... 对话框，保存后自动刷新 Scripts 菜单；\n" +
     "- `recordManual(commandId[, paramsLua])`：手工追加一步（`paramsLua` 是不带花括号的表体，如 `'ui = false, place = \"inside\"'`）。\n" +
     "**范围边界**：只记录命令，不记录像素/笔刷轨迹、选区拖拽或直接 Lua `Image` 编辑；也不录制失败或被禁用的命令。事务回放仅对单文档步骤序列有效（含 `NewFile` 的宏不要包 transaction）。"],
 };

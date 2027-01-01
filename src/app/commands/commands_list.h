@@ -133,6 +133,7 @@ FOR_EACH_COMMAND(RunCommand)
 FOR_EACH_COMMAND(SaveFile)
 FOR_EACH_COMMAND(SaveFileAs)
 FOR_EACH_COMMAND(SaveFileCopyAs)
+FOR_EACH_COMMAND(SaveMacroAsScript) // game-fx: macro recorder -> Scripts menu
 FOR_EACH_COMMAND(SaveMask)
 FOR_EACH_COMMAND(SavePalette)
 FOR_EACH_COMMAND(Screenshot)

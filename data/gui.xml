@@ -741,6 +741,7 @@
           <item command="Refresh" text="@.file_rescan_script_folder" />
           <separator />
           <item command="BatchProcess" text="Batch Process..." group="file_scripts_batch" /> <!-- game-fx -->
+          <item command="SaveMacroAsScript" text="Save Recording as Script..." group="file_scripts_save_macro" /> <!-- game-fx -->
           <item command="Debugger" text="@.file_debugger" />
         </menu>
         <separator group="file_app" />

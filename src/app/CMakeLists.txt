@@ -148,7 +148,8 @@ target_sources(app-lib PRIVATE
 if(ENABLE_SCRIPTING)
   target_sources(app-lib PRIVATE
     ${CMAKE_SOURCE_DIR}/src/fork/fx_lua.cpp
-    ${CMAKE_SOURCE_DIR}/src/fork/cmd_batch_process.cpp)
+    ${CMAKE_SOURCE_DIR}/src/fork/cmd_batch_process.cpp
+    ${CMAKE_SOURCE_DIR}/src/fork/cmd_save_macro.cpp)
 endif()
 
 # game-fx: unit tests for fork modules, gated like the upstream find_tests

@@ -62,6 +62,11 @@ public:
   std::string generateLua(bool wrapTransaction = false) const;
   // Generate and write `filename` (stops recording). False on I/O error.
   bool save(const std::string& filename, bool wrapTransaction = false);
+  // Generate and write the macro into the user Scripts folder (File >
+  // Scripts), auto-suffixing -2/-3... instead of overwriting. Returns the
+  // written path; empty on failure. Stops recording; steps only.
+  std::string saveToScriptsDir(const std::string& name,
+                               bool wrapTransaction = false);
   // Steps only; the history ring is intentionally kept (always-on log).
   void clear();
 

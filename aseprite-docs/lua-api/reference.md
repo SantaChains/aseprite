@@ -345,7 +345,7 @@ WebSocket 消息类型（TEXT=0, OPEN=1, CLOSE=2, ERROR=3, PING=4, PONG=5, FRAGM
 `fxd` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 `fxd`），16 个函数键 + 3 个命名空间。命名空间：
 
 - **`fxd.color`**（子表）：`fxd.color.toOklab`、`fxd.color.fromOklab`、`fxd.color.toHsv`、`fxd.color.fromHsv`、`fxd.color.deltaE`、`fxd.color.luminance`、`fxd.color.nearest`
-- **`fxd.macro`**（子表）：`fxd.macro.start`、`fxd.macro.stop`、`fxd.macro.isRecording`、`fxd.macro.stepCount`、`fxd.macro.history`、`fxd.macro.fromHistory`、`fxd.macro.generateLua`、`fxd.macro.save`、`fxd.macro.clear`、`fxd.macro.recordManual`
+- **`fxd.macro`**（子表）：`fxd.macro.start`、`fxd.macro.stop`、`fxd.macro.isRecording`、`fxd.macro.stepCount`、`fxd.macro.history`、`fxd.macro.fromHistory`、`fxd.macro.generateLua`、`fxd.macro.save`、`fxd.macro.saveToScripts`、`fxd.macro.clear`、`fxd.macro.recordManual`
 - **`fxd.palette`**（子表）：`fxd.palette.sortPermutation`、`fxd.palette.remapIndexed`、`fxd.palette.remapRgb`
 
 | 函数 | 参数 | 返回 | 说明 |

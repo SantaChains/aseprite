@@ -1,112 +1,119 @@
 # 工具生态与自动化（工作流篇）
 
-2027-01-01。回应「Blender / LDtk / Pixel Composer 之类怎么搭、以及 Adobe 式宏/录制/批处理」。
+2027-01-01。回应「Blender / LDtk / Pixel Composer 之类怎么搭、以及 Adobe 式宏/录制/批处理」。  
 定位：fork 不自建孤岛，但也**不跟所有工具做双向深绑**——按数据流向选 3 条主线，其余只在文件层互操作。
 
 ## 一、结论先行
 
-| 工具 | 关系 | 判断 |
-|---|---|---|
-| **Godot 4.8** | 核心搭档（导出目标 + 真机验收） | 已闭环：`fxd.autotile_godot`（terrain + 碰撞多边形 + 自定义数据层）、`fxd.godot_sprites`（SpriteFrames kernel 化）均真机验证通过（§二） |
-| **LDtk 1.5.3** | 高价值搭档，语义同构 | `fxd.autotile_ldtk` 已导出 `AutoRuleDef` JSON 与完整 `.ldtk` 骨架，通过官方 JSON_SCHEMA 校验；真机 LDtk 导入待本机安装后验证（§三） |
-| **Blender 5.3.1** | 单向管线（3D→2D 资产生成），不写插件 | 无头渲染 → 像素化/量化 → 导入 Aseprite 帧。加"外部编辑器"往返。脚本级，不做 addon |
-| **Pixel Composer** | 邻居，不深绑 | 节点图是它的护城河（拒绝清单已定）。只在文件层（PNG 序列/图集）互操作 |
-| **Resprite / Pixel Studio** | 观察对象 | 学 UX/规则模型，不做互操作 |
-| **Spine** | 拒绝（见 design-roadmap P4 结论） | 不动 |
-| **Unity/Unreal** | 低优先 | 通用 sprite sheet JSON 已有，不急 |
+| 工具                          | 关系                         | 判断                                                                                                       |
+| --------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **Godot 4.8**               | 核心搭档（导出目标 + 真机验收）          | 已闭环：`fxd.autotile_godot`（terrain + 碰撞多边形 + 自定义数据层）、`fxd.godot_sprites`（SpriteFrames kernel 化）均真机验证通过（§二） |
+| **LDtk 1.5.3**              | 高价值搭档，语义同构                 | `fxd.autotile_ldtk` 已导出 `AutoRuleDef` JSON 与完整 `.ldtk` 骨架，通过官方 JSON_SCHEMA 校验；真机 LDtk 导入待本机安装后验证（§三）     |
+| **Blender 5.3.1**           | 单向管线（3D→2D 资产生成），不写插件      | 无头渲染 → 像素化/量化 → 导入 Aseprite 帧。加"外部编辑器"往返。脚本级，不做 addon                                                    |
+| **Pixel Composer**          | 邻居，不深绑                     | 节点图是它的护城河（拒绝清单已定）。只在文件层（PNG 序列/图集）互操作                                                                    |
+| **Resprite / Pixel Studio** | 观察对象                       | 学 UX/规则模型，不做互操作                                                                                          |
+| **Spine**                   | 拒绝（见 design-roadmap P4 结论） | 不动                                                                                                       |
+| **Unity/Unreal**            | 低优先                        | 通用 sprite sheet JSON 已有，不急                                                                               |
 
-自动化：**从「重复上一个命令」到「录制→Lua 脚本」，再到「对一批文件跑同一动作」**，分三层做。核心判断是：
+自动化：**从「重复上一个命令」到「录制→Lua 脚本」，再到「对一批文件跑同一动作」**，分三层做。核心判断是：  
 **宏的序列化格式就是 Lua（`app.command.XXX{...}`）**——录制产出的是可读可改的脚本，能直接进 Scripts 菜单、CLI 批处理、MCP/AI 通道。
 
 ## 二、Godot 真机验证（2027-01-01，4.8.stable.steam）
 
-夹具与复现步骤见 `aseprite-docs/scripts/godot-terrain-verify/README.md`（真 aseprite 生成 `.tres` → Godot `--import` → `verify.gd` → `probe.gd`）。
+夹具与复现步骤见 `aseprite-docs/scripts/godot-terrain-verify/README.md`（真 aseprite 生成 `.tres` → Godot `--import` → `verify.gd` → `probe.gd`）。  
 实测结论：
 
-1. `fxd.autotile_godot` 产出的 `.tres` 能被 Godot 4.8 正常 `load()` 成 `TileSet`：
+1. `fxd.autotile_godot` 产出的 `.tres` 能被 Godot 4.8 正常 `load()` 成 `TileSet`：  
+   |  |  |  
+   | --- | --- |  
    `terrain_sets=1`、`terrains=2`、名字 `Grass|Dirt`、颜色、`mode=0`、2 个瓦片及全部 peering bit 读回一致。
 2. `TileMapLayer.set_cells_terrain_connect()` 真能选中我们的瓦片：四格 blob 的中心格落到 atlas `(0,0)`。
-3. **关键语义已探明**：`-1` / 省略的 peering bit 在匹配器里是**通配**（邻居被画上也不阻挡），
-   不是"必须为空"。所以 kernel 的 `pattern 0 -> 省略 bit` 映射成立；`-1 -> bit=-1` 与显式 0 也都不阻挡匹配
+3. **关键语义已探明**：`-1` / 省略的 peering bit 在匹配器里是**通配**（邻居被画上也不阻挡），  
+   不是"必须为空"。所以 kernel 的 `pattern 0 -> 省略 bit` 映射成立；`-1 -> bit=-1` 与显式 0 也都不阻挡匹配  
    （`probe.gd`：合成全 -1 与全 0 两个瓦片，无论 atlas 顺序，都选中全 -1 的那个）。
-
-4. **2027-01-01 补齐**：`fxd.autotile_godot` 新增 `collision` / `oneWay` / `oneWayMargin` / `collisionLayer` / `collisionMask` / `customData` 选项，
-   生成 `physics_layer_0`（满格四边形碰撞多边形）与 `custom_data_layer_N` + 每瓦片 `custom_data_N`；
+4. **2027-01-01 补齐**：`fxd.autotile_godot` 新增 `collision` / `oneWay` / `oneWayMargin` / `collisionLayer` / `collisionMask` / `customData` 选项，  
+   生成 `physics_layer_0`（满格四边形碰撞多边形）与 `custom_data_layer_N` + 每瓦片 `custom_data_N`；  
    真机 `verify.gd` 读回物理层数量、碰撞多边形点数与自定义数据值全部一致。
-5. `fxd.godot_sprites` 把 TS `buildGodotTres` 下沉 C++ kernel，与 TS 输出逐字节一致（`try/compare-godot-frames.mjs` 比对通过），
+5. `fxd.godot_sprites` 把 TS `buildGodotTres` 下沉 C++ kernel，与 TS 输出逐字节一致（`try/compare-godot-frames.mjs` 比对通过），  
    生成 `art/sprites.tres` 由 Godot 4.8 真机 `load()` 成功。
 
 后续（未做）：
+
 - 导出对话框串成一条命令（aseprite 内一键出 `.tres` + 图集）。
 
 ## 三、LDtk（次高价值）
 
 字段对照（`AutoTileRule` ↔ LDtk 1.5.3 `AutoRuleDef`，schema 见 `ref/ldtk/docs/JSON_SCHEMA.json`）：
 
-| fxd::AutoTileRule | LDtk AutoRuleDef |
-|---|---|
-| `pw` / `ph` | `size`（正方形）/ pattern 长度 |
-| `pattern[]`（0 通配, -1 空, n 地形 n-1） | `pattern[]`（LDtk 用同语义整数） |
-| `chance` | `chance` |
-| `checker` | `checker` |
+| fxd::AutoTileRule                       | LDtk AutoRuleDef                        |
+| --------------------------------------- | --------------------------------------- |
+| `pw` / `ph`                             | `size`（正方形）/ pattern 长度                 |
+| `pattern[]`（0 通配, -1 空, n 地形 n-1）       | `pattern[]`（LDtk 用同语义整数）                |
+| `chance`                                | `chance`                                |
+| `checker`                               | `checker`                               |
 | `modX`/`modY`/`modOffsetX`/`modOffsetY` | `xModulo`/`yModulo`/`xOffset`/`yOffset` |
-| `outValue` | `tileRectsIds`（图集瓦片 id 集合） |
-| `matchValue` | 规则所在 IntGrid 值 / 图层约束 |
+| `outValue`                              | `tileRectsIds`（图集瓦片 id 集合）              |
+| `matchValue`                            | 规则所在 IntGrid 值 / 图层约束                   |
 
-**已落地（2027-01-01）**：`fxd.autotile_ldtk(rules, opts)` 在 C++ kernel 实现（`autotileToLdtk`），
-输出 `AutoRuleDef` JSON 数组，并可选 `project=true` 输出完整 `.ldtk` 1.5.3 工程骨架
+**已落地（2027-01-01）**：`fxd.autotile_ldtk(rules, opts)` 在 C++ kernel 实现（`autotileToLdtk`），  
+输出 `AutoRuleDef` JSON 数组，并可选 `project=true` 输出完整 `.ldtk` 1.5.3 工程骨架  
 （`defs.layers[].autoRuleGroups` / `autoLayerRules` / `tilesetDefs` / `levels[].layerInstances`）。
-- `pattern` 映射：`0`（通配）→ LDtk `AUTO_LAYER_ANYTHING = -1000001`、`-1` → `-1`、`n>0` → `n-1`；
-  `outValue` → `tileRectsIds` 行主序图集索引；`chance`/`checker`/`modX`/`modY`/`modOffsetX`/`modOffsetY`
+
+- `pattern` 映射：`0`（通配）→ LDtk `AUTO_LAYER_ANYTHING = -1000001`、`-1` → `-1`、`n>0` → `n-1`；  
+  `outValue` → `tileRectsIds` 行主序图集索引；`chance`/`checker`/`modX`/`modY`/`modOffsetX`/`modOffsetY`  
   一一对应 `chance`/`checker`/`xModulo`/`yModulo`/`xOffset`/`yOffset`。
-- **验证**：`try/smoke-autotile-ldtk.lua` 真 aseprite 冒烟；`try/validate_ldtk_schema.py` 用 `ref/ldtk/docs/JSON_SCHEMA.json`
+- **验证**：`try/smoke-autotile-ldtk.lua` 真 aseprite 冒烟；`try/validate_ldtk_schema.py` 用 `ref/ldtk/docs/JSON_SCHEMA.json`  
   对 `rules.json`（AutoRuleDef 数组）与 `project.ldtk`（整工程）逐条校验通过。
-- **未闭环**：LDtk 文档注明 `autoLayerRules` 是编辑器内部解析后写回的；本机未装 LDtk，
-  「真机导入后自动层是否按规则生成瓦片」仍待装 LDtk 后验证（与 Godot 4.8 真机验证同级要求）。
+- **未闭环**：LDtk 文档注明 `autoLayerRules` 是编辑器内部解析后写回的；本机未装 LDtk，  
+  「真机导入后自动层是否按规则生成瓦片」仍待装 LDtk 后验证（与 Godot 4.8 真机验证同级要求）。  
   MCP 侧 `buildLdtkProject`（TS）可继续作为交叉校对源。
 
 ## 四、Blender（单向管线，不做 addon）
 
-已有定稿（design-roadmap P4）：`blender -b scene.blend -P export.py` 无头 EEVEE 低分辨率渲染 → 像素化 + 最近邻放大 → 量化 →
-Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blendlorama（MIT，WebSocket 同步 Blender↔Pixelorama 的 layers.json 协议）。
+已有定稿（design-roadmap P4）：`blender -b scene.blend -P export.py` 无头 EEVEE 低分辨率渲染 → 像素化 + 最近邻放大 → 量化 →  
+Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blendlorama（MIT，WebSocket 同步 Blender↔Pixelorama 的 layers.json 协议）。  
 **判断：搭，但不写 Blender 插件**——插件要跟进 Blender 每版 API，维护成本远高于收益。只做两段脚本：
+
 1. Blender 侧 `export.py`（渲染 + 输出原始帧）；
-2. Aseprite 侧脚本（导入 + 锁调色板量化 + 描边 + tag 帧），走 `aseprite -b --script`，MCP 可以直接驱动。
-另有一条近乎零代码的互补：Blender 图像编辑器 `Image → Edit Externally`（`image.external_edit`）会用外部程序打开贴图，
-改完存盘 Blender 检测到改动自动重载——把系统关联指向 `aseprite.exe -b --save-as` 之外的 GUI 会话即可做贴图往返（具体外部程序选择以 Blender 5.3 实测为准）。
-本地环境：Blender 5.3.1（Steam），`D:\Steam\steamapps\common\Blender\blender.exe`。
+2. Aseprite 侧脚本（导入 + 锁调色板量化 + 描边 + tag 帧），走 `aseprite -b --script`，MCP 可以直接驱动。  
+   另有一条近乎零代码的互补：Blender 图像编辑器 `Image → Edit Externally`（`image.external_edit`）会用外部程序打开贴图，  
+   改完存盘 Blender 检测到改动自动重载——把系统关联指向 `aseprite.exe -b --save-as` 之外的 GUI 会话即可做贴图往返（具体外部程序选择以 Blender 5.3 实测为准）。  
+   本地环境：Blender 5.3.1（Steam），`D:\Steam\steamapps\common\Blender\blender.exe`。
 
 ## 五、自动化：宏 / 录制 / 批处理（Adobe Actions 的等价物）
 
 ### 现状与差距
 
-| 能力 | Aseprite 现有 | 差距 |
-|---|---|---|
-| 命令系统 | `Command` + `Params`（`NewParams`，20+ 类型各有 `fromString`） | **只进不出**：参数进得去、读不回来 |
-| 脚本 | Lua `app.command.XXX{...}`（`script/app_command_object.cpp`），MCP 也走它 | 录制目标语言现成 |
-| 重复 | `RepeatLastExport`（从 `DocumentPreferences` 取上次设置，`ui=0` 重跑） | 只有导出这一个特例（`cmd_repeat_last_export.cpp`） |
-| 批处理 | CLI `-b --script`、`--save-as`、`--sheet/--data/--split-*`、`--layer/--tag` 过滤 | GUI 没有"对这一批文件跑同一动作" |
-| 快捷键 | 命令可绑快捷键 | 脚本不可绑（待确认） |
+| 能力   | Aseprite 现有                                                                 | 差距                                      |
+| ---- | --------------------------------------------------------------------------- | --------------------------------------- |
+| 命令系统 | `Command` + `Params`（`NewParams`，20+ 类型各有 `fromString`）                     | **只进不出**：参数进得去、读不回来                     |
+| 脚本   | Lua `app.command.XXX{...}`（`script/app_command_object.cpp`），MCP 也走它         | 录制目标语言现成                                |
+| 重复   | `RepeatLastExport`（从 `DocumentPreferences` 取上次设置，`ui=0` 重跑）                 | 只有导出这一个特例（`cmd_repeat_last_export.cpp`） |
+| 批处理  | CLI `-b --script`、`--save-as`、`--sheet/--data/--split-*`、`--layer/--tag` 过滤 | GUI 没有"对这一批文件跑同一动作"                     |
+| 快捷键  | 命令可绑快捷键                                                                     | 脚本不可绑（待确认）                              |
 
 差距的代码根因（`src/app/commands/new_params.h/.cpp`、`cmd_outline.cpp`）：
+
 1. `ParamBase` 只有 `fromString`/`fromLua`，**没有 `toString`** → 命令参数无法序列化，没法「记录」。
-2. **对话框命令不回写 `params()`**：`OutlineCommand::onExecute` 的 UI 路径从 ini / `ColorBar` / `FilterWindow` 取值，
-   `params().place.isSet()` 只在编程调用时覆盖；关窗后只把 `Place/Matrix` 写回 `ConfigSection`。
+2. **对话框命令不回写 `params()`**：`OutlineCommand::onExecute` 的 UI 路径从 ini / `ColorBar` / `FilterWindow` 取值，  
+   `params().place.isSet()` 只在编程调用时覆盖；关窗后只把 `Place/Matrix` 写回 `ConfigSection`。  
    所以 UI 执行的命令，`Params` 是空的——录不到有效值。
 
 ### 三层渐进设计与落地状态
 
 **T1 参数可序列化 ✅（2027-01-01 已落地）**
-- `ParamBase::toString()` + `toLuaLiteral()` 全类型配平：`new_params.cpp` 覆盖全部 20+ 特化
-  （`bool`/`int`/`double`/`string`/`Size`/`Rect`/`Color`/`ColorCurve`/`InkType` 与全部枚举），
-  命令局部类型 `AddColorSource`、`ConvertLayerParam` 在各自 cpp 特化；
-  `NewParams::forEachParam(fn)` 去重别名、`CommandWithNewParamsBase::serializeParamsLua(&anySet)` 按参数 id 字典序输出 Lua 表体；
+
+- `ParamBase::toString()` + `toLuaLiteral()` 全类型配平：`new_params.cpp` 覆盖全部 20+ 特化  
+  （`bool`/`int`/`double`/`string`/`Size`/`Rect`/`Color`/`ColorCurve`/`InkType` 与全部枚举），  
+  命令局部类型 `AddColorSource`、`ConvertLayerParam` 在各自 cpp 特化；  
+  `NewParams::forEachParam(fn)` 去重别名、`CommandWithNewParamsBase::serializeParamsLua(&anySet)` 按参数 id 字典序输出 Lua 表体；  
   `double` 走 `std::to_chars` 最短往返表示（如 `0.47619047619047616`），字符串走 `\000` 安全转义。
-- `m_lastLoadProgrammatic` 标记区分 Lua/显式传参与裸菜单调用；部分命令（如 `SpriteSize`）自身会把计算出的
+- `m_lastLoadProgrammatic` 标记区分 Lua/显式传参与裸菜单调用；部分命令（如 `SpriteSize`）自身会把计算出的  
   `scaleX`/`scaleY` 写回 `params()`，录制时一并捕获。
 
 **T2 宏记录器 ✅（2027-01-01 已落地）**
-- `src/fork/macro_recorder.{h,cpp}`，钩子在 `Context::executeCommand` 成功执行后
+
+- `src/fork/macro_recorder.{h,cpp}`，钩子在 `Context::executeCommand` 成功执行后  
   （`command->execute(this)` 之后，仅记录成功且未被禁用的命令）；挂接点标 `// game-fx:`。
 - Lua API（`fxd.macro.*`，见 `aseprite-docs/lua-api/reference.md`）：
   ```lua
@@ -122,18 +129,21 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
   app.command.CanvasSize{ bottom = 4, left = 2, right = 3, top = 1, ui = false }
   app.command.SpriteSize{ height = 8, method = "nearest", scaleX = 0.47619047619047616, scaleY = 0.5333333333333333, ui = false, width = 10 }
   ```
-- GUI 对话框命令未捕获到参数时降级为**交互步骤**（`ui = true` + 显式注释说明回放会重开原对话框），不静默伪造数值。
+- GUI 对话框命令未捕获到参数时降级为**交互步骤**（`ui = true` + 显式注释说明回放会重开原对话框），不静默伪造数值。  
   这与 Photoshop Actions 的"打开某对话框"步骤同构。
-- **已验证**：`try/smoke-macro.lua` 在真 CLI 录制 → 保存 → `dofile` 回放，精灵尺寸与 cel 字节校验一致；
+- **已验证**：`try/smoke-macro.lua` 在真 CLI 录制 → 保存 → `dofile` 回放，精灵尺寸与 cel 字节校验一致；  
   UI 版与 headless 版均编译通过。
-- **范围边界**：只录命令，不录像素/笔刷轨迹、选区拖拽或直接 Lua `Image` 编辑；
+- **范围边界**：只录命令，不录像素/笔刷轨迹、选区拖拽或直接 Lua `Image` 编辑；  
   没有自动写 Scripts 目录或绑定快捷键（写文件路径由调用方指定）。
 - 回放 = 普通 Lua 脚本：Scripts 菜单直接跑；`aseprite -b --script macro.lua` 批处理；MCP `run_lua` 送进实时会话。
 
 **T3 批处理与动作面板（2027-01-01 已落地）**
-- 原生命令 `BatchProcess`（`src/fork/cmd_batch_process.cpp`，`isListed` → 可在 Edit > Keyboard Shortcuts 绑定快捷键）；
-  File > Scripts 菜单新增 **Batch Process...**（gui.xml 一行，字面文本）。
-- GUI：选脚本 / 输入文件夹 / 通配模式（`;` 或 `|` 分隔多模式）/ 输出文件夹 / 输出格式（png jpg bmp gif aseprite webp），
+
+- 原生命令 `BatchProcess`（`src/fork/cmd_batch_process.cpp`，`isListed` → 可在 Edit > Keyboard Shortcuts 绑定快捷键）；  
+  File > Scripts 菜单新增 **Batch Process...**（gui.xml 一行，字面文本）。  
+  |  |  |  
+  | --- | --- |
+- GUI：选脚本 / 输入文件夹 / 通配模式（`;` 或 `|` 分隔多模式）/ 输出文件夹 / 输出格式（png jpg bmp gif aseprite webp），  
   逐文件 `load_document → setActiveDocument → evalFile(script) → saveCopyAs → closeDocument`，结束弹摘要（成功数/错误列表）。
 - **输出文件夹留空 = 脚本自管保存**（导出雪碧图等场景），循环只负责 open→run→close。
 - 编程等价（headless/CLI 可跑）：
@@ -149,13 +159,19 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
   命令行等价：`for %%f in (*.aseprite) do aseprite -b --script macro.lua --save-as out\%%~nf.png "%%f"`（BatchProcess 是它的 GUI 化 + 脚本可编程化）。
 - 真机验证：`try/smoke-batch.lua`——模式 A（导出反色 PNG，像素级校验）+ 模式 B（脚本自存）各 2 文件全过。
 - 边界：脚本在 UI 上下文执行（会拿到活动精灵），不要在批处理脚本里开对话框；单文件失败不中断批次，错误进摘要。
+- **宏 → Scripts 菜单闭环（同日落地）**：`fxd.macro.saveToScripts(name, {transaction=...}) -> path|nil` 写用户 Scripts 目录
+  （`%APPDATA%/Aseprite/scripts`，即 OpenScriptFolder 同款），同名自动 `-2`/`-3` 后缀不覆盖；
+  GUI 命令 **File > Scripts > Save Recording as Script...**（`SaveMacroAsScript`，无步骤时禁用，可绑快捷键）：
+  名字 + "包进 app.transaction" 复选框 → 保存后自动执行 Refresh 重扫菜单，宏立刻出现在 File > Scripts。
+  真机验证：`try/smoke-save-macro.lua`（7 断言：路径/内容/去重后缀/怪名净化/命令模式/回放尺寸）。
+  途中修了个真 bug：唯一路径循环从 i=2 起步导致首个候选就带 `-2` 后缀。
 
 ### 深化第一批（2027-01-01 晚已落地，提交随宏 T1/T2 之后）
 
-1. **常驻命令日志（抄 Blender Info 编辑器，成本 S）✅**
-   `MacroRecorder` 加 64 条环形 history，**不按录制键也记录**每次成功执行的命令；
-   `fxd.macro.history([n])` 取最近条目（oldest→newest 的 `app.command.X{...}` 字符串，可直接复制成宏），
-   `fxd.macro.fromHistory(n)` 把最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏。
+1. **常驻命令日志（抄 Blender Info 编辑器，成本 S）✅**  
+   `MacroRecorder` 加 64 条环形 history，**不按录制键也记录**每次成功执行的命令；  
+   `fxd.macro.history([n])` 取最近条目（oldest→newest 的 `app.command.X{...}` 字符串，可直接复制成宏），  
+   `fxd.macro.fromHistory(n)` 把最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏。  
    它同时补上了命令发现能力：`fxd.commands()` 能枚举 id，但日志展示的是「真实用过、带真实参数」的调用。
 2. **回放加固 ✅**
    - 上下文注释：`start()` 时快照精灵尺寸/颜色模式/图层名/帧号/选区，写进脚本头（`-- context when recording started: sprite 16x10 rgb, layer "图层 1", frame 1`）；
@@ -165,20 +181,20 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 
 ### 为什么不录"像素/事务级"
 
-录 undo step 或像素变更太碎、不可读、依赖当时选区/图层状态，且体积大；命令级宏像 Photoshop Actions：可读、可改、可参数化、能加循环，
+录 undo step 或像素变更太碎、不可读、依赖当时选区/图层状态，且体积大；命令级宏像 Photoshop Actions：可读、可改、可参数化、能加循环，  
 生成的 Lua 还能让 MCP/AI 直接改写——"录一半让 AI 补全"是 fork 独有的路线（竞品没有任何一家有动作录制 + AI 可编辑宏）。
 
 ## 六、优先级
 
-| 项 | 收益 | 成本 | 建议 |
-|---|---|---|---|
-| ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅ | 高（竞品卖点；语义已对齐） | S-M | 已落地 + schema 校验；剩余真机 LDtk 导入 |
-| ~~Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel~~ ✅ | 高（补齐 Godot 闭环） | M | 已落地 + Godot 4.8 真机验证 |
-| ~~T1 参数 `toString` + T2 宏记录器~~ ✅ | 高（全市场空白；Adobe Actions 等价且更强） | M | 已落地 + CLI 录制→回放验证 |
-| ~~T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键~~ | 中 | M | BatchProcess 已落地（对话框 + 编程调用 + 快捷键可绑）；宏写 Scripts 目录仍待做 |
-| LDtk 真机导入验证（装 LDtk 后） | 高（闭环） | S | 待本机安装 LDtk |
-| Blender 3D→2D 两段脚本样例 | 中 | S | 有空就出 |
-| Pixel Composer 深绑、Unity/Unreal 导出 | 低 | L | 不做 |
+| 项                                                            | 收益                           | 成本  | 建议                                                    |
+| ------------------------------------------------------------ | ---------------------------- | --- | ----------------------------------------------------- |
+| ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅                   | 高（竞品卖点；语义已对齐）                | S-M | 已落地 + schema 校验；剩余真机 LDtk 导入                          |
+| ~~Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel~~ ✅ | 高（补齐 Godot 闭环）               | M   | 已落地 + Godot 4.8 真机验证                                  |
+| ~~T1 参数 `toString` + T2 宏记录器~~ ✅                             | 高（全市场空白；Adobe Actions 等价且更强） | M   | 已落地 + CLI 录制→回放验证                                     |
+| ~~T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键~~                         | 中                            | M   | ✅ BatchProcess + SaveMacroAsScript 已落地（对话框 + 编程调用 + 快捷键可绑 + 自动刷新菜单） |
+| LDtk 真机导入验证（装 LDtk 后）                                        | 高（闭环）                        | S   | 待本机安装 LDtk                                            |
+| Blender 3D→2D 两段脚本样例                                         | 中                            | S   | 有空就出                                                  |
+| Pixel Composer 深绑、Unity/Unreal 导出                            | 低                            | L   | 不做                                                    |
 
-本地环境备忘：Godot `D:\Steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64_console.exe`（4.8，**用 console 版抓 stdout**）；
+本地环境备忘：Godot `D:\Steam\steamapps\common\Godot Engine\godot.windows.opt.tools.64_console.exe`（4.8，**用 console 版抓 stdout**）；  
 Blender 5.3.1（Steam）；Pixel Composer、Resprite 本机 Steam 已装；LDtk 本机未装。

@@ -6,8 +6,12 @@
 #include "app/commands/command.h"
 #include "app/commands/new_params.h"
 #include "app/commands/params.h"
+#include "app/ini_file.h"
+
+#include "base/fs.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -216,6 +220,51 @@ bool MacroRecorder::save(const std::string& filename, bool wrapTransaction)
     return false;
   f.write(src.data(), std::streamsize(src.size()));
   return f.good();
+}
+
+std::string MacroRecorder::saveToScriptsDir(const std::string& name,
+                                            bool wrapTransaction)
+{
+  // Same folder the OpenScriptFolder command uses: <config dir>/scripts.
+  std::string dir = app::main_config_filename();
+  dir = base::get_file_path(dir);
+  dir = base::join_path(dir, "scripts");
+  if (!base::is_directory(dir)) {
+    try {
+      base::make_directory(dir);
+    }
+    catch (...) {
+      return std::string();
+    }
+  }
+
+  // Sanitize: strip any path, drop .lua, keep filename-safe characters.
+  std::string stem = base::get_file_title(name);
+  std::string clean;
+  for (unsigned char c : stem) {
+    if (std::isalnum(c) || c == '_' || c == '-' || c == ' ')
+      clean.push_back(char(c));
+    else
+      clean.push_back('-');
+  }
+  while (!clean.empty() && clean.back() == ' ')
+    clean.pop_back();
+  if (clean.empty())
+    clean = "macro";
+
+  // Unique path: never overwrite an existing script.
+  std::string candidate;
+  for (int i = 1;; ++i) {
+    candidate = base::join_path(
+      dir,
+      clean + (i > 1 ? "-" + std::to_string(i) : "") + ".lua");
+    if (!base::is_file(candidate))
+      break;
+  }
+
+  if (!save(candidate, wrapTransaction))
+    return std::string();
+  return candidate;
 }
 
 } // namespace app
