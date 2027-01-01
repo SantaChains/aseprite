@@ -1224,10 +1224,22 @@ void SkinTheme::initWidget(Widget* widget)
 
     case kMenuBoxWidget: widget->setStyle(styles.menubox()); break;
 
-    case kMenuItemWidget:
+    case kMenuItemWidget: {
       BORDER(2 * scale);
-      widget->setChildSpacing(18 * scale);
+      // game-fx: paintMenuItem() draws the check indicator with its left edge
+      // at client x=0 and the text at childSpacing()/2. The hardcoded
+      // 18*scale assumed the 1x theme's 8px check part; themes shipping a
+      // wider part (modern theme: 16px) clipped the icon and overlapped the
+      // text. For the 8px part 2*w+2*scale is exactly 18*scale, so the
+      // classic theme is pixel-identical. Bar items keep 18*scale because
+      // childSpacing doubles as the gap between menubar entries.
+      bool inBar = (widget->parent() && widget->parent()->parent() &&
+                    widget->parent()->parent()->type() == kMenuBarWidget);
+      int checkW = parts.checkSelected()->bitmap(0)->width();
+      widget->setChildSpacing(
+        std::max(18 * scale, (inBar ? 0 : 2 * checkW + 2 * scale)));
       break;
+    }
 
     case kSplitterWidget:
       widget->setChildSpacing(3 * scale);
@@ -1629,7 +1641,10 @@ void SkinTheme::paintMenuItem(ui::PaintEvent& ev)
     os::Surface* icon = (widget->isEnabled() ? parts.checkSelected()->bitmap(0) :
                                                parts.checkDisabled()->bitmap(0));
 
-    int x = bounds.x + 4 * scale - icon->width() / 2;
+    // game-fx: clamp the left edge. The old formula centered the part in an
+    // 8px slot (4*scale wide each side), which pushed wider check parts
+    // (modern theme: 16px) past the client origin and clipped them.
+    int x = bounds.x + std::max(0, 4 * scale - icon->width() / 2);
     int y = bounds.y + bounds.h / 2 - icon->height() / 2;
     g->drawRgbaSurface(icon, x, y);
   }

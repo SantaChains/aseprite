@@ -1661,3 +1661,12 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - `undo_saved_item` 文本 x=11（1x 时 8px 图标右缘 9+2px 间隙），modern 的 `icon_save` 是 12x12 @ x=1（右缘 13）→ 重叠 2px。
 - **修复**：modern-theme.xml `workspace_check_box` text x 14→22（与 `check_box`/`radio_button` 一致：2+16+4 间隙）；`undo_saved_item` text x 11→15（13+2）。已 `ninja -C build-ui` 重新同步到 build-ui/bin/data 与 build-cli/bin/data。
 - **审计工具**：`try/audit_theme_overlap.py`（解析三套主题 + extends 链，列出 left 对齐 icon 右缘 > text x 的样式）；修后 modern 无真实命中（仅剩 `list_item` 被覆盖层的假阳性）。
+
+### 2027-01-01：菜单勾选图标（附加/网格等 checked 菜单项）左缘裁切 + 文字压图标
+
+- **现象**：modern-dark（ui_scale=2）下，「视图 → 附加 (E)」等被勾选的菜单项，勾选图标被菜单左缘裁掉一半，文字起始位置也压到图标右缘。
+- **根因**：与 checkbox 同病根的另一处硬编码——`SkinTheme::paintMenuItem`（src/app/ui/skin/skin_theme.cpp:1628）按 1x 主题 8px 部件假设几何：`x = bounds.x + 4*scale - icon->width()/2`（中心 4*scale → 8px 部件左缘恰好 =0）。modern 把 `check_selected/check_disabled` 升到 16px 后，scale=2 时位图宽 32 实际 px，x = bounds.x + 8 − 16 = **出界 8px 被裁**；同时文本偏移 `childSpacing()/2 = 9 逻辑px` < 图标右缘 12 逻辑px → 文字压图标 3px。宽度预留来自 `kMenuItemWidget: setChildSpacing(18*scale)`，同样是按 8px 部件拍的。
+- **修复**（两处，均对 8px 部件零变化：2*8*scale+2*scale ≡ 18*scale）：
+  - `paintMenuItem` 图标 x 加下限钳制：`x = bounds.x + std::max(0, 4*scale - icon->width()/2)`。
+  - `kMenuItemWidget` 的 childSpacing 改为 `std::max(18*scale, 2*checkW + 2*scale)`（非菜单栏项；菜单栏项保留 18*scale，因为 childSpacing 兼作 menubar 条目间距，放大会让顶栏变松）。modern 非栏菜单项 childSpacing 34 逻辑px → 文本偏移 17，图标 [0,16)，间隙 1 逻辑px，与 1x 主题节奏一致；菜单整体随之变宽。
+- **验证**：build-ui 与 build-cli 均重编重链（skin_theme.cpp 命中 ccache 后重用）；待真机确认菜单渲染。
