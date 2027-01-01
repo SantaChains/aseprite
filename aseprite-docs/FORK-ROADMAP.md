@@ -17,6 +17,7 @@ game-fx 自维护 fork 路线图。定稿 2026-12-21。本文件更新 RUNTIME-A
 3. 算法库存：OKLCH 色彩、tween 的 shrinkBounds 锚点插值、Bayer dither、调色板排序、BTA 材质通道导出、LDtk 与 Godot 导出，全部在 MCP TS 侧验证过，是下沉 C++/Lua 的蓝本。
 4. 参考仓库：ref/ 下 ldtk、pixel-studio、pixel-composer、aseprite2 已 shallow clone，其中 aseprite2 含未收编的 UI 改造文件，待架构评审。
 5. 文档：pixel-docs 程序化美术研究、aseprite-docs 理论与格式指南，为特性设计提供依据。
+6. 工具生态与自动化：`ecosystem-integration.md`（2027-01-01，Godot/LDtk/Blender 评估 + 宏/录制/批处理三层设计）；Godot 真机验证夹具 `scripts/godot-terrain-verify/`。
 
 ## 三、分支与升级纪律
 
@@ -37,7 +38,8 @@ game-fx 自维护 fork 路线图。定稿 2026-12-21。本文件更新 RUNTIME-A
 - **注意**：上游 PR 多数从 `beta` 分出（含 #5965 Scripting permission system、Skia m151 等 beta 独有提交），整支 `git merge` 会撞 `cmake/FindJpegTurbo.cmake`、`src/app/extensions.{cpp,h}`；正确方式只 pick PR 自己的提交。
 - **干净可 pick（12）**：#5607（Export 按钮禁用修复）、#6068（Contour 工具 dynamics 不一致）、#6100（标签页切换快捷键）、#6169（Invert Color 对话框缩放）、#6176（时间轴右键菜单缺项）、#6187（mini button 焦点图）、#6190（Outline 对话框外观重整）、#6191（New Sprite 像素比标签样式）、#6198（fillText 无字体崩溃）、#6212（工具弹窗移出关闭）、#6216（lua dialog:file 参数校验）、#6218（integration_tests 进 CTest）。
 - **冲突（11）**：#6027（工具集配置，撞 fork toolbar.cpp 等）、#6158（平滑缩放，撞 editor_class/zooming_state/brush_preview）、#6164（首页暗色，撞 dark theme.xml）、#6167（对话框一致性，撞 data/widgets/*.xml）、#6188（亮色游离像素，撞 sheet.png）、#6199（Lua 引擎残留，撞 engine_manager）、#6204（扩展初始化错误，撞 extensions.cpp）、#6205/#6226（Lua 权限沙箱，依赖 beta 的 permission system 基础，撞 engine.{cpp,h} 等）、#6217（Cmd 断言）、#6224（Wayland 拉子模块 laf）。
-- 结论：先吸收干净组里低风险的 bug 修复（#5607/#6068/#6198/#6169/#6191/#6187/#6176/#6216/#6100/#6212）；UI 大改（#6190/#6167）与平滑缩放（#6158）需人工解冲突并真机验证后进；Lua 权限沙箱等上游合并/季度窗口。
+- **2027-01-01 晚：12 个干净 PR 全部吸收（`-x` 保留来源，17 提交，零冲突）**：#5607 `cd1837ff2`、#6068 `674e3b0ec`、#6100 `2309a0d3f`+`51c9bd9ee`（标签快捷键 + clang-format）、#6169 `ad6862d0a`、#6176 `c2b37a1a0`、#6187 `22e033f77`、#6190 `3bb7a95db`、#6191 `d96a0123b`、#6198 `224b82135`+`d39e4abc9`+`c05c08271`+`0aec018eb`（fillText/measureText 空字体崩溃）、#6212 `de95dd9c9`、#6216 `576c08110`、#6218 `42cbc727d`+`b367510d8`（integration_tests 进 CTest + 删 CI 重复步骤）。验证：build-ui 546 步 / build-cli 499 步 RC=0，`fx-op-tests all passed`，两条真机冒烟通过。**真机 Godot 4.8 验证 .tres 也通过**（见下）。
+- 结论：待人工解冲突的大项只剩 #6158（平滑缩放）与 #6167（对话框一致性）；#6205/#6226 Lua 权限沙箱等上游合并/季度窗口。
 
 ## 四、阶段路线
 
