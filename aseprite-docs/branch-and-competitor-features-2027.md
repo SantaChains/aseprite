@@ -305,6 +305,11 @@ fork 现状：`src/fork/fx_op.h` 的 `AutoTileRule` 与 `fx_lua.cpp:577` 的 `re
 
 ### 两周批次建议（避开当前并行会话正在改动的 `editor.cpp` 等文件时，先做纯内核与独立模块）
 
+> **落地进度（2027-01-02，「不影响主线最新功能」批次）**：本轮按用户要求跳过 U1/U2 等一切上游 cherry-pick，**上游 C++ 源码文件零修改**，全部改动限制在 `src/fork/`、`aseprite-docs/lua-api/` 与 `aseprite-mcp-unified` TS 工具层：
+> - **已落地内核 + Lua**：K9 `fxd.ramp`（暗冷亮暖 hue-shift + OkLab L 严格单调）、K3 `fxd.palette.mergePalettes`（频次加权中位切分 + medoid 代表色 + `remaps`）、K2 的 `outsideValue`（`IntGrid.outsideValue` 与 `autotile` 第 4 参 `opts.outsideValue` 两种入口；其余 `excludeValues`/`breakOnMatch`/Perlin 未做）、K4（`stucki`/`burkes`/`sierra` 扩散核、`serpentine`、`quantize`/`gradient_map` 的 `ditherMap` 自定义阈值矩阵）、K5 纯内核（`fxd.height_to_normal` 与 `fxd.height_shadow`，含 `heightScale` 与 `softness`；**接 BTA 材质通道导出尚未做**）。
+> - **额外落地 `fxd.map_palette` 并接入 MCP `quantize_palette`**：支持 `nearest`/`bayer`/`diffuse` 三模式、`space`（`oklab`/`rgb`）、`lweight`（OkLab 亮度权重，MCP 在 OkLab 下默认 0.35 防止亮饱和色被吸到灰/白，C++ 默认 1.0 保持经典 OkLab 契约）。MCP `quantize_palette` **默认参数仍走原 legacy 路径**（默认行为零变化）；新参数开启时走 `map_palette` 并兼容 INDEXED/RGB/GRAY 写回。
+> - **验收**：`fx-op-tests` 全绿（含 Bayer 4×4 等价矩阵逐像素等于默认 Bayer、稀疏色板色相保持、穹顶投影）；Lua API 重导 + `check-luals` 0 告警；`npm run check`（含真机 e2e）全绿；Blender Cycles 渲染→Aseprite 64×64→PICO-8 抖动对比实测与真机目视见 `try/blender-aseprite-mcp/`（`lweight_sheet.png` 等，不入库）。
+
 - **第 1 批（零冲突上游捡漏 + 纯 C++ 小 kernel）**：
   1. U1（空 cel 存取）+ U2（tab 右键属性、Lua canvas hover）cherry-pick，build-cli/build-ui 编译 + `test-fx-op.bat` 全绿；
   2. K9 hue-shifting `fxd.ramp`、K3 `palette.mergePalettes`、K2 里的 `outsideValue`、K4 的 `serpentine` + 新扩散核 + `ditherMap` 参数（全在 `fx_op`/`fx_lua`，互不影响）；

@@ -1781,3 +1781,12 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   2. 恢复走 `setInitialView(scale, gfx::PointF center)`：`setZoom` 后显式 `m_padding = calcExtraPadding(m_proj)` 再 `centerInSpritePoint(center)`，并在首次 `onPaint` 再应用一次；`setScrollAndZoomToFitScreen` / `setScrollToCenter` 居中前也先刷新 `m_padding`。中心点存的是精灵坐标，与窗口/视口尺寸解耦，跨窗口尺寸恢复依然居中。
   3. `restoreDocumentViewState` 增加中心范围兜底：中心点超出 `[-0.5*w, 1.5*w] × [-0.5*h, 1.5*h]` 视为无效条目返回 false 走自适应。
 - **验证**：单测 `file-view-state-tests` 19/19 通过（含 v1 格式拒绝、非有限数拒绝）；GUI 实测 16×16 / 64×64 / 200×60 首开设放大至 32x / 12x / 8x 且居中；旧条目 `1,2134,885` 回退 12x 居中（截图像素与首次打开一致）；设 5x 中心 `(20,40)` 关进程重开精确恢复 `zoom=5.0000 scroll=20.00,40.00` 且 ini 为 `v2,5,20.00,40.00`；v2 离谱中心点也回退 12x。
+
+### 2027-01-02（MCP 抖动扩展批次顺带坐实）：`quantize_palette` legacy 默认路径在 RGB 精灵上误跳 `transparentColor`（未修，仅记录）
+
+- **复现**：RGB 模式精灵画纯黑 `(0,0,0)` 像素，应用任意多色调色板后调用 `quantize_palette`（不传 `dither`/`space`，走 legacy 最近色 Lua 路径）。
+- **实测现象**：纯黑像素被吸到调色板第 2 个颜色（如 PICO-8 下变黑→灰 64），而不是最近的黑色；同图 `fxd.map_palette` 路径输出正确。此外默认 RGB 最近距离下暗紫背景会整块塌缩成 PICO-8 深蓝 `#1D2B53` 或棕 `#AB5236`（10/16 色利用率），属于 legacy 匹配空间局限而非崩溃。
+- **根因**：legacy Lua 模板里无条件计算 `tcol = spr.transparentColor` 并在遍历调色板时跳过 `tcol` 对应色项；`transparentColor` 只对 INDEXED 模式有意义，RGB 模式下默认值是 0（索引 0 的颜色恰好是黑色），于是调色板第 0 色被无条件排除出候选集。正确写法是 `if not (isIdx and i == tcol)`（本批新增的 `fxd.map_palette` 路径已经这么写）。
+- **修复状态**：**未改 legacy 分支**——刻意保留 `quantize_palette` 无新参数时的既有逐像素行为不变（不影响主线/旧脚本预期）；修复只需把 `tcol` 跳过条件加 `isIdx` 判断，留待确认可改默认行为时单独提交。
+- **Lua API 差异补充**：本 fork `Sprite` 除无 `.image` 外也无 `.palette` 属性（用 `get_palette(spr)` 或 `spr.palettes[1]`）；`Sprite` 上没有 `spr.palette` 时 `pal:getColor` 会直接抛 `attempt to index nil`。
+- **`fxd.height_shadow` 量纲教训（本批开发中自测发现并已在提交前修复）**：`luminance()` 返回 0..1，而 ray-march 步距 `t` 是像素；若直接比较 `hs - (h0 + t*tanEl)`，则 `t=1` 处仰角 30° 就抬升 0.577 个高度单位，平滑球面几乎投不出影子。已引入 `opts.heightScale`（h=1 相对 h=0 的世界像素高度，默认 16），高度统一乘 `heightScale` 转为像素单位再比较，`softness` 为占 `heightScale` 的比例；新增平滑穹顶非平凡阴影与 `heightScale` 影长单调性单测。
