@@ -31,6 +31,7 @@
 #include <cctype>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace app { namespace script {
 
@@ -78,6 +79,20 @@ static struct {
 // Map from .lua file name -> sha1
 std::unordered_map<std::string, std::string> g_keys;
 
+// game-fx: while a permission dialog runs its nested modal message loop, timers
+// and callbacks can still fire. Never re-enter ask_access with another modal
+// dialog (it used to stack ~200 nested dialogs -> "C stack overflow" + focus
+// theft every 0.2s making checkboxes impossible to click).
+bool g_accessDialogOpen = false;
+struct AccessDialogGuard {
+  AccessDialogGuard() { g_accessDialogOpen = true; }
+  ~AccessDialogGuard() { g_accessDialogOpen = false; }
+};
+
+// game-fx: scripts for which the user pressed "Stop script" are not re-prompted
+// for the rest of the session (cleared when a script is run again explicitly).
+std::unordered_set<std::string> g_deniedScriptKeys;
+
 std::string get_key(const std::string& source)
 {
   auto it = g_keys.find(source);
@@ -89,19 +104,26 @@ std::string get_key(const std::string& source)
 
 std::string get_script_filename(lua_State* L, int stackLevel)
 {
-  std::string script;
   lua_Debug ar;
-  if (!lua_getstack(L, stackLevel - 1, &ar))
+  const int start = std::max(0, stackLevel - 1);
+
+  // game-fx: skip C frames (pcall, xpcall, C trampolines) so permissions are
+  // keyed by the real .lua script instead of the shared "=[C]" pseudo-source.
+  for (int level = start; level < start + 16 && lua_getstack(L, level, &ar); ++level) {
+    if (!lua_getinfo(L, "S", &ar))
+      continue;
+    if (ar.source && ar.source[0] == '@')
+      return std::string(ar.source + 1);
+  }
+
+  // Fallback for non-file chunks (keep old behavior instead of erroring out).
+  if (lua_getstack(L, start, &ar) && lua_getinfo(L, "S", &ar) && ar.source) {
+    std::string script = ar.source;
+    if (!script.empty() && script[0] == '@')
+      script = script.substr(1);
     return script;
-
-  if (!lua_getinfo(L, "S", &ar))
-    return script;
-
-  script = ar.source;
-  if (!script.empty() && script[0] == '@')
-    script = ar.source + 1;
-
-  return script;
+  }
+  return std::string();
 }
 
 int unsupported(lua_State* L)
@@ -377,6 +399,15 @@ bool ask_access(lua_State* L,
     if ((access & int(mode)) == int(mode))
       return true;
 
+    // game-fx: never stack modal permission dialogs from inside another one's
+    // message loop; refuse immediately so the failing script stops cleanly.
+    if (g_accessDialogOpen)
+      return false;
+
+    // game-fx: respect an earlier "Stop script" decision for this session.
+    if (g_deniedScriptKeys.find(key) != g_deniedScriptKeys.end())
+      return false;
+
     std::string allowButtonText;
     switch (mode) {
       case FileAccessMode::LoadLib:
@@ -400,8 +431,11 @@ bool ask_access(lua_State* L,
       }
     }
 
-    app::gen::ScriptAccess dlg;
-    dlg.script()->setText(script);
+    bool allow = false, dontShowSelected = false, fullSelected = false;
+    { // game-fx: scope for AccessDialogGuard
+      AccessDialogGuard dialogGuard;
+      app::gen::ScriptAccess dlg;
+      dlg.script()->setText(script);
 
     {
       std::string label;
@@ -469,21 +503,31 @@ bool ask_access(lua_State* L,
     }
 
     dlg.openWindowInForeground();
-    const bool allow = (dlg.closer() == dlg.allow());
+    allow = (dlg.closer() == dlg.allow());
+    dontShowSelected = dlg.dontShow()->isSelected();
+    fullSelected = dlg.full()->isSelected();
+    } // game-fx: close AccessDialogGuard/dlg scope
 
     // Save selected option
-    if (allow && dlg.dontShow()->isSelected()) {
-      if (dlg.full()->isSelected())
+    if (allow && dontShowSelected) {
+      if (fullSelected)
         set_config_int(section, key.c_str(), access | int(FileAccessMode::Full));
       else
         set_config_int(section, key.c_str(), access | int(mode));
       flush_config_file();
     }
 
-    if (!allow)
+    if (!allow) {
+      g_deniedScriptKeys.insert(key);
       return false;
+    }
   }
   return true;
+}
+
+void reset_session_denied_scripts()
+{
+  g_deniedScriptKeys.clear();
 }
 
 lua_CFunction get_original_io_open()

@@ -46,6 +46,10 @@ bool ask_access(lua_State* L,
                 // function, or =3 if it's requested from a property.
                 const int stackLevel = 2);
 
+// game-fx: forget "Stop script" denials cached for this process (called when the
+// user explicitly runs a script file again).
+void reset_session_denied_scripts();
+
 }} // namespace app::script
 
 #endif
