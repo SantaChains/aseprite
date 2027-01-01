@@ -197,6 +197,18 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 - 复用常驻结构化 history 环，按 id 查命令、合并覆盖参数后走 `ParamBase::fromString` + `Context::executeCommand`；**不做状态归一化**（在当前选区/前景色原地重跑），`ui = true` 交互步骤显式失败，独立 undo 步，重复动作本身不入 history（避免连按自指递归）。
 - 真机 22 断言全过（`try/smoke-repeat-last.lua`）：覆盖参数合并、独立 undo 步、当前 fgColor 生效、lastN、ui=true 降级、连按重复。方案与取舍见 `ldtk-mcp-and-macro-analysis.md` §五（T2 F9 面板不做）。
 
+### 原生命令面板 Command Palette（Ctrl+Shift+P，第五批 ✅，2027-01-02）
+
+- **入口**：`Edit > Command Palette`（菜单文本 `Command Palette`，快捷键 `Ctrl+Shift+P` / macOS `Cmd+Shift+P`），命令 id `CommandPalette`；Lua/MCP 可调 `app.command.CommandPalette{}` 或 `app.command.CommandPalette{ query = "网格" }` 预填搜索词。批量模式（`-b`）下安全降级打印一行提示并返回，不弹窗不挂死。
+- **候选收集**（`src/fork/cmd_command_palette.cpp`）：遍历 `AppMenus` 递归子菜单得到带参数菜单项（去重键 = `commandId + 参数键`，跳过 `CommandPalette` 自身、`RunScript` 用户脚本项、最近文件项）+ 补齐菜单外 `isListed && !needsParams()` 命令；所有 `loadParams`/`isEnabled` 包在 `try/catch` 内防单条坏命令中断枚举。只收录当前 `isEnabled` 的命令（禁用的直接隐藏，避免选中无效项）。快捷键从菜单项 `key()` / `KeyboardShortcuts` 解析。
+- **匹配与排序内核**（`src/fork/command_palette.{h,cpp}`，纯 C++ 无 UI/app 依赖，可单测）：
+  - 多词 AND、UTF-8 安全标签清洗（去 `&` 助记符并还原 `&&`、剥尾部快捷键提示括号如 `文件 (&F)`→`文件`）、大小写折叠。
+  - 打分优先级：前缀 > 首字母缩写（camelCase/词首，如 `ss` 命中 `Sprite Size`）> 词边界子串 > 子串 > 子序列 > 长度≥4 词的有界 Levenshtein 容错；字段权重 title 100% / commandId 92% / menuPath 70%（支持用菜单路径词搜命令）。
+  - 中英文混排边界自动切词（`精灵size` 拆成 `精灵` + `size`）；MRU 在空查询时置顶最近使用（上限 12 条，MRU 种子 = 本次会话面板执行记录 + `MacroRecorder::history()` 逆序），非空查询只在命中项间加有界 MRU 偏置，绝不把不匹配项塞进结果。
+- **执行与安全**：栈上 `CommandPaletteWindow`（`Window::WithoutTitleBar`）以 `openWindowInForeground()` 模态运行；用户确认后**先关窗退出模态循环，再调 `context->executeCommand(target, params)`**——避开 `executeCommandFromMenuOrShortcut` 的内部命令互斥守卫、拥有干净 undo 步与 `MacroRecorder` 录制。`g_paletteOpen` RAII 守卫拒绝嵌套打开（连按 `Ctrl+Shift+P` 只会有一个面板）。`MacroRecorder` 排除 `CommandPalette` 与 `RepeatLastCommand` 自录制。
+- **交互细节**：`Up/Down/PageUp/PageDown` 从搜索框转发给列表（搜索框保留文本光标焦点），`Home/End/Left/Right` 留给文本编辑；`Enter` 执行、`Esc` 取消、双击执行；无匹配显示占位提示且 `Enter` 不执行任何东西；底部页脚显示 `命令id (参数摘要) | 真实总匹配数`。列表视口高度固定 12 行，不随按键缩窗外框；行控件走「保持挂载、复用改内容、多余尾部直接 delete」行池，规避 `removeAllChildren()` 只摘除不析构/不标脏旧矩形造成的残影与泄漏。
+- **验证**：纯内核单测 `src/fork/command_palette_test.cpp` **73/73 通过**（MSVC `cl /utf-8` 独立编译，CMake `ENABLE_TESTS` 下注册为 `command-palette-tests`）；`build-ui`（GUI）与 `build-cli`（`ENABLE_UI=OFF`）均编译链接通过。真机 Win32 `SendInput` 黑盒测试 14/14 步通过：连按 3 次只开一个面板、`Esc` 关闭、`"Show Grid"`→`Enter` 真实执行（ini `[show] grid` 实测翻转两次）、MRU 置顶且不含 `CommandPalette`、`Down/PgDn` 跨视口滚动、中文 `"网格"` 命中 4 项、无匹配→回宽零残影、Lua `query="网格"` 预填截图验证。真机测试中修掉的关键 UI 陷阱见 `bugs.md`（`setAutoRemap(false)` 导致 0×0 隐形窗口、`loadParams` 抛 `invalid stoi`）。
+
 **宏线到此收口**。可后续按需追加：把回写模式推广到更多 legacy 对话框命令、宏步骤的 UI 管理面板（列表/删除/重排）、T2 F9 参数面板。
 
 ### 为什么不录"像素/事务级"

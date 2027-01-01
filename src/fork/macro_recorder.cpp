@@ -349,7 +349,7 @@ void MacroRecorder::onCommandExecuted(const Command* command,
     return;
   // T1: never log the repeat action itself - otherwise pressing Repeat Last
   // Command repeatedly would re-run RepeatLastCommand in a loop.
-  if (command->id() == "RepeatLastCommand")
+  if (command->id() == "RepeatLastCommand" || command->id() == "CommandPalette")
     return;
 
   Step st;

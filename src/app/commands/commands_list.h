@@ -27,6 +27,7 @@ FOR_EACH_COMMAND(CloseAllFiles)
 FOR_EACH_COMMAND(CloseFile)
 FOR_EACH_COMMAND(ColorCurve)
 FOR_EACH_COMMAND(ColorQuantization)
+FOR_EACH_COMMAND(CommandPalette) // game-fx: Ctrl+Shift+P command palette
 FOR_EACH_COMMAND(ContiguousFill)
 FOR_EACH_COMMAND(ConvertLayer)
 FOR_EACH_COMMAND(ConvolutionMatrix)

@@ -1688,3 +1688,19 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 - **验证**：`try/smoke-autotile-ldtk.lua` 更新断言（`d: [1,0]` / `d: [2,10]`）；LDtk 1.5.3 真机打开修复后工程并 Ctrl+S 重存，`try/compare_ldtk.py` 显示 5 块 `autoLayerTiles` 全部保留（仅输出顺序按规则倒序变化），`fx-op-tests` 全过。
 - **验证材料**：`try/ldtk-out/project-fixed-before-ldtk.ldtk`（修复后导出原件）、`try/compare_ldtk.py`、`try/extract_asar.py`（asar 提取器）、`try/ldtk-renderer.js`、`try/ldtk-mcp-probe.mjs`（`validate_project` 0 错）。
 - **状态**：已修复并真机闭环。结论见 `aseprite-docs/ldtk-mcp-and-macro-analysis.md` §2。
+
+### 2027-01-02：CommandPalette 原生命令面板真机联调暴露的三处 `src/ui` / `Command` 框架陷阱（已修复）
+
+- **陷阱 1（最严重，纯键盘测试会漏掉）：`Window` 设 `setAutoRemap(false)` 后 `openWindowInForeground()` 得到 0×0 隐形窗口。**
+  - 现象：面板能收到全部键盘输入（输入 `"Show Grid"` 回车真的执行了 Show Grid、Esc 正常关闭），但屏幕上完全看不到窗口，`EnumWindows` 也没有独立 HWND。
+  - 根因：`ui::Window` 构造函数初始 `bounds` 为 `(0,0,0,0)` 且 `setVisible(false)`（src/ui/window.cpp:127），尺寸只在 `remapWindow()` 的 `expandWindow(sizeHint())` 里写入；`Manager::_openWindow`（src/ui/manager.cpp:1416-1419）仅在 `m_isAutoRemap == true` 时调 `centerWindow(parentDisplay)`（其内部调 `remapWindow()`），否则只调 `window->layout()`（在 0×0 bounds 内布局子控件）。更隐蔽的是：焦点仍会被 `findMagneticWidget` 设置给子输入框（manager.cpp:1526-1529），于是形成一个「能收键、能执行、但面积 0×0」的隐形窗口。本例是在 `experimental.multipleWindows=false`（内嵌绘制，无独立 HWND）下触发的。
+  - 修复与纪律：保持默认 `m_isAutoRemap=true` 让打开时一次性按 `sizeHint()` 定尺寸并居中；UI 功能测试必须看屏幕截图，不能只看命令副作用。
+- **陷阱 2：`Widget::removeAllChildren()` 只摘除不析构、不隐藏，也不给旧屏幕矩形标脏。**
+  - 现象：过滤列表刷新后，旧行文字/旧页脚残影重叠出现在新行之间（幽灵像素）。
+  - 根因：`removeChild`（src/ui/widget.cpp:600-644）只做 `man->freeWidget(child)`、`child->m_parent = nullptr`、从 `m_children` erase——不 `delete`、不 `deferDelete`、不 `setVisible(false)`，也不 `invalidateRect` 旧位置。被摘下的控件泄漏且旧像素不会被重绘覆盖。
+  - 修复：行池全部保持在 `m_list` 挂载状态——复用 `setContent()` 改内容，多余尾部直接 `delete row`（`~Widget()` 在 `manager()` 有效时自行 `m_parent->removeChild(this)`，析构安全）；析构函数直接 `delete` 池内指针，绝不先 detach 再 `delete`（脱离父链后 `manager()==nullptr`，`~Widget()` 触发 `ASSERT(manager)`）。同时固定列表视口高度，不在每次按键时 `setBounds` 缩放模态窗口。
+- **陷阱 3：`Command::loadParams` 不捕获参数解析异常（`isEnabled` 内部有 try/catch，`loadParams` 没有）。**
+  - 现象：收集候选时调 `cmd->loadParams(emptyParams)`，非菜单命令 `GotoTabIndex` 在 `onLoadParams` 里执行 `std::stoi("")` 抛 `std::invalid_argument`，弹出「An error ocurred executing the command. Details: invalid stoi argument」错误框。
+  - 根因：非菜单 `Command` 的 `onLoadParams` 假定参数齐全；`Context::executeCommand` 虽有 try/catch 兜底不崩溃，但会弹错误对话框打断流程。
+  - 修复：非菜单补充项先跳过 `!isListed(emptyParams) || cmd->needsParams()`；菜单与补充项两处候选收集的 `loadParams`+`isEnabled` 均包 `try { ... } catch (...) { continue; }`。
+- **附带测试驱动教训**：对主窗口设置 `HWND_TOPMOST` 会把模态面板压在主窗口下面（键盘仍进面板但截图看不到面板）；另外 MSVC 在中文 Windows 默认按 CP936 解码 UTF-8 源文件，含中文/全角字面量的单测必须用 `cl /utf-8` 编译，源码内全角符号用 `\xEF\xBC\x88` 等十六进制转义更稳。

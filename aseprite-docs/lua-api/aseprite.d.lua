@@ -56,7 +56,7 @@
 ---@field color table
 --- 查询命令当前是否可用（菜单灰置等价物）：返回 `boolean`；id 不存在或无 GUI 上下文返回 `nil`（区别于 false：`nil`=不存在，`false`=存在但禁用）。id 为数字时按 `luaL_checkstring` 语义转字符串（'5' 不存在 → nil）。
 ---@field commandEnabled fun(id: string): boolean|nil
---- 返回**全部已注册命令 id** 的字节数序数组（2027-01-01 实测 184 个，含滤镜/导出/变换等 `app.command` 可调用的一切）。`app.command` 的 `__index` 是函数，脚本无法枚举——本函数是唯一的发现途径。全部 id 均可经 `app.command[id]{params}` 调用。
+--- 返回**全部已注册命令 id** 的字节数序数组（2027-01-02 实测 188 个，含滤镜/导出/变换/CommandPalette 等 `app.command` 可调用的一切）。`app.command` 的 `__index` 是函数，脚本无法枚举——本函数是唯一的发现途径。全部 id 均可经 `app.command[id]{params}` 调用。
 ---@field commands fun(): table
 --- 置换扭曲：用 map 驱动 src 采样，返回 src 同尺寸新图（两张图都必须是 RGB 模式）。opts: `mode`（`'linear'` 默认、`'vector'`、`'angle'`、`'gradient'`、`'radial'`、`'zoom'`，或 `'0'`..`'5'`）、`strength`（像素默认 16，作为 strengthX/strengthY 缺省）、`strengthX`/`strengthY`（绝对值 ≤ 1e6；angle/radial/zoom 只用 strengthX；Linear/Vector/Gradient 用 strengthY）、`mid`（默认 0.5）、`angleOffset`（单位**度**，默认 0）、`centerX`/`centerY`（默认 0.5）、`wrap`（默认 true）、`nearest`（默认 true；false 为双线性采样）。
 ---@field displace fun(src: Image, map: Image, opts?: table): Image
