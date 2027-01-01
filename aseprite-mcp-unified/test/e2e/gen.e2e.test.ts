@@ -57,6 +57,7 @@ maybe("procedural fxd generators e2e (real Aseprite)", () => {
     expect(r.ok, r.error).toBe(true);
     expect(r.data!.ops).toEqual([
       "noise", "displace", "quantize", "driver", "cable", "pixelate", "errdiffuse",
+      "map_palette", "ramp", "height_to_normal", "height_shadow",
       "gradient_map", "autotile", "autotile_godot", "autotile_ldtk", "godot_sprites",
     ]);
     expect(typeof r.data!.ver).toBe("string");

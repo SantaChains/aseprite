@@ -214,6 +214,79 @@ ok_result({ v0 = im:getPixel(0, 0), v1 = im:getPixel(1, 0), bg = im:getPixel(4, 
     expect(idx.bg).toBe(0);
   });
 
+  it("quantize_palette optional dither modes snap to exact palette via fxd.map_palette", async () => {
+    const qFile = join(dir, "quant-dither.aseprite");
+    expect((await call("create_sprite", { file: qFile, width: 32, height: 16, colorMode: "rgb" })).isError).toBeFalsy();
+    const paintGradient = async () => {
+      await luaOk(`
+${luaOpen(qFile)}
+local pal = Palette(5)
+local shades = { 0, 64, 128, 192, 255 }
+for i = 0, 4 do pal:setColor(i, Color{ r = shades[i + 1], g = shades[i + 1], b = shades[i + 1], a = 255 }) end
+spr:setPalette(pal)
+local l = spr.layers[1]
+local img = Image(32, 16, ColorMode.RGB)
+for y = 0, 15 do for x = 0, 31 do
+  local v = math.floor(x * 255 / 31)
+  img:putPixel(x, y, app.pixelColor.rgba(v, v, v, 255))
+end end
+if l:cel(spr.frames[1]) then spr:deleteCel(l:cel(spr.frames[1])) end
+spr:newCel(l, spr.frames[1], img, Point(0, 0))
+save(spr)
+ok_result({ ok = true })
+`);
+    };
+    const snapshot = async () => luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+local allowed = { [0] = true, [64] = true, [128] = true, [192] = true, [255] = true }
+local allPal = true
+local rows = {}
+local shades = {}
+for y = 0, 15 do
+  local row = {}
+  for x = 0, 31 do
+    local v = im:getPixel(x, y)
+    local g = app.pixelColor.rgbaG(v)
+    if not allowed[g] then allPal = false end
+    if y == 0 then shades[g] = true end
+    row[#row + 1] = g
+  end
+  rows[#rows + 1] = table.concat(row, ",")
+end
+local ndist = 0
+for _ in pairs(shades) do ndist = ndist + 1 end
+ok_result({ s = table.concat(rows, ";"), allPal = allPal, ndist = ndist })
+`);
+
+    // Each mode must start from the un-quantized gradient (snapping twice is idempotent).
+    await paintGradient();
+    const near = await call("quantize_palette", { file: qFile, start_frame: 1 });
+    expect(near.isError, JSON.stringify(near)).toBeFalsy();
+    const nearSnap = await snapshot();
+    expect(nearSnap.allPal).toBe(true);
+
+    await paintGradient();
+    const bayer = await call("quantize_palette", { file: qFile, dither: "bayer", space: "oklab" });
+    expect(bayer.isError, JSON.stringify(bayer)).toBeFalsy();
+    const bayerSnap = await snapshot();
+    expect(bayerSnap.allPal).toBe(true);
+    expect(bayerSnap.s).not.toBe(nearSnap.s);
+    expect(Number(bayerSnap.ndist)).toBeGreaterThanOrEqual(4); // Bayer mixes shades in transitions
+
+    await paintGradient();
+    const atr = await call("quantize_palette", { file: qFile, dither: "atkinson" });
+    expect(atr.isError, JSON.stringify(atr)).toBeFalsy();
+    const atrSnap = await snapshot();
+    expect(atrSnap.allPal).toBe(true);
+    expect(atrSnap.s).not.toBe(bayerSnap.s);
+
+    await paintGradient();
+    const lwOne = await call("quantize_palette", { file: qFile, dither: "stucki", space: "oklab", lweight: 1 });
+    expect(lwOne.isError, JSON.stringify(lwOne)).toBeFalsy();
+    expect((await snapshot()).allPal).toBe(true);
+  });
+
   it("remap_colors matches full RGBA and writes target alpha", async () => {
     const rFile = join(dir, "remap-alpha.aseprite");
     expect((await call("create_sprite", { file: rFile, width: 8, height: 8 })).isError).toBeFalsy();

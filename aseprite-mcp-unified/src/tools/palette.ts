@@ -154,22 +154,125 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     name: "quantize_palette",
     domain: "palette_ext",
     description:
-      "Snap every opaque pixel to the nearest palette color (squared RGB distance). " +
-      "Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
+      "Snap opaque pixels to palette colors. By default uses squared-RGB nearest color with no dithering. " +
+      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra) or space='oklab' to run the C++ fxd.map_palette " +
+      "kernel (perceptual OkLab matching, serpentine error diffusion or Bayer dithering; transparent pixels are kept). " +
+      "In OkLab mode lweight defaults to 0.35 so bright saturated hues are not washed out to grey/white on sparse palettes " +
+      "(pass lweight=1 for classic unweighted OkLab distance). Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       layer: z.string().optional().describe("Layer to quantize (default: all image layers)"),
       start_frame: z.number().int().min(1).default(1).describe("First frame of the range to quantize, 1-based (default 1; pair with end_frame which defaults to last frame)"),
       end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
+      dither: z.enum(["none", "bayer", "fs", "jjn", "atkinson", "stucki", "burkes", "sierra"]).default("none").optional()
+        .describe("Dithering mode: 'none' (default) snaps without dithering; 'bayer' ordered dithering; others are error-diffusion kernels (fs=Floyd-Steinberg, jjn, atkinson, stucki, burkes, sierra)"),
+      space: z.enum(["rgb", "oklab"]).optional()
+        .describe("Color match space for palette snapping: 'rgb' squared distance (legacy default) or 'oklab' perceptual (recommended with dithering; defaults to oklab when dither is used, rgb otherwise)"),
+      serpentine: z.boolean().optional().describe("Snake scan direction on alternate rows for error-diffusion kernels (default true)"),
+      amount: z.number().min(0).max(255).optional().describe("Bayer dithering perturbation strength in 0..255 RGB units (default 64; only used with dither='bayer')"),
+      lweight: z.number().min(0).max(8).optional().describe("OkLab lightness L^2 weight in 0..8 (used when space='oklab'; defaults to 0.35 in fxd.map_palette path to preserve saturated hues on sparse palettes, or 1 for classic OkLab distance)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      const dither = args.dither ?? "none";
+      const space = args.space ?? (dither === "none" ? "rgb" : "oklab");
+      const legacyNearest = dither === "none" && space === "rgb";
+      const startFrame = args.start_frame ?? 1;
+      const endFrameLua = args.end_frame !== undefined ? String(args.end_frame) : "#spr.frames";
+
+      if (!legacyNearest) {
+        const mode = dither === "none" ? "nearest" : (dither === "bayer" ? "bayer" : "diffuse");
+        const optsLua: string[] = [
+          `mode = "${mode}"`,
+          `space = "${space}"`,
+        ];
+        if (dither !== "none" && mode === "diffuse") optsLua.push(`kernel = "${dither}"`);
+        if (args.serpentine !== undefined) optsLua.push(`serpentine = ${args.serpentine ? "true" : "false"}`);
+        if (args.amount !== undefined) optsLua.push(`amount = ${args.amount}`);
+        if (space === "oklab" || args.lweight !== undefined) {
+          const lw = args.lweight ?? 0.35;
+          optsLua.push(`lweight = ${lw}`);
+        }
+        const optsExpr = `{ ${optsLua.join(", ")} }`;
+
+        const body = `
+${luaOpen(file)}
+local pal = get_palette(spr)
+local tcol = spr.transparentColor
+local isIdx = spr.colorMode == ColorMode.INDEXED
+local palInts = {}
+for i = 0, #pal - 1 do
+  if not (isIdx and i == tcol) then
+    local c = pal:getColor(i)
+    if c.alpha > 0 then palInts[#palInts + 1] = app.pixelColor.rgba(c.red, c.green, c.blue, c.alpha) end
+  end
+end
+if #palInts == 0 then error("quantize_palette: palette has no opaque non-transparent colors to snap to") end
+local from = ${startFrame}
+local to = ${endFrameLua}
+if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
+local layers = {}
+${args.layer ? `local l = find_layer(spr, "${luaEscape(args.layer)}")
+if not l then error("Layer not found: ${luaEscape(args.layer)}") end
+if l.isGroup then error("Cannot quantize a group layer") end
+layers[1] = l` : `local function collect(ls)
+  for _, l in ipairs(ls) do
+    if l.isGroup then collect(l.layers)
+    elseif not l.isTilemap then layers[#layers + 1] = l end
+  end
+end
+collect(spr.layers)`}
+local count = 0
+app.transaction(function()
+  for _, layer in ipairs(layers) do
+    for fi = from, to do
+      local cel = layer:cel(spr.frames[fi])
+      if cel then
+        local img, commit = cel_img(cel)
+        local w, h = img.width, img.height
+        -- fxd.map_palette needs an RGB source image; build one from decoded pixels
+        -- unless the cel image is already RGB (map_palette never mutates its input).
+        local rgbIn = cel.image
+        if rgbIn.colorMode ~= ColorMode.RGB then
+          rgbIn = Image(w, h, ColorMode.RGB)
+          for y = 0, h - 1 do
+            for x = 0, w - 1 do
+              local r, g, b, a = pixel_rgba(spr, cel.image:getPixel(x, y))
+              if r then rgbIn:putPixel(x, y, app.pixelColor.rgba(r, g, b, a)) end
+            end
+          end
+        end
+        local out = fxd.map_palette(rgbIn, palInts, ${optsExpr})
+        local cache = {}
+        for y = 0, h - 1 do
+          for x = 0, w - 1 do
+            local v = out:getPixel(x, y)
+            local c = Color{ r = app.pixelColor.rgbaR(v), g = app.pixelColor.rgbaG(v),
+                             b = app.pixelColor.rgbaB(v), a = app.pixelColor.rgbaA(v) }
+            local nv = pixel_value(spr, c, cache)
+            if img:getPixel(x, y) ~= nv then
+              img:putPixel(x, y, nv)
+              count = count + 1
+            end
+          end
+        end
+        commit()
+      end
+    end
+  end
+end)
+save(spr)
+ok_result({ changed = count, layers = #layers, frames = to - from + 1, dither = "${dither}", space = "${space}" })
+`;
+        return bodyResult(ctx, body, { mutating: true });
+      }
+
       const body = `
 ${luaOpen(file)}
 local pal = get_palette(spr)
-local from = ${args.start_frame}
-local to = ${args.end_frame ?? "#spr.frames"}
+local from = ${startFrame}
+local to = ${endFrameLua}
 if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
 local layers = {}
 ${args.layer ? `local l = find_layer(spr, "${luaEscape(args.layer)}")
