@@ -63,9 +63,17 @@ export const MODE_MAP: Record<string, string> = {
 
 // Total read budget per tool call and per internal hex transport strip. A full
 // 1024x1024 hex dump is ~8.6MB of JSON, which would blow through the live WS
-// 8MB maxPayload and drop the bridge; strips stay ~3.2MB of JSON each.
+// 8MB maxPayload and drop the bridge; transport strips are also kept below
+// the live bridge's 5 MiB print clamp (see HEX_CHUNK_PIXELS below).
 export const MAX_READ_PIXELS = 4 * 1024 * 1024;
-const CHUNK_PIXELS = 400_000;
+// Each strip stays under the live bridge's 5 MiB _eval print budget
+// (extension/main.lua PRINT_BUDGET_BYTES): each cell is an 8-hex string in a
+// JSON row and costs up to 14 encoded bytes (quoted hex + escaped quotes +
+// separator). 300k cells * 14 = ~4.2MB, leaving ~1MB headroom. At 400k a
+// 1024-wide strip (390 rows) exceeded 5 MiB and the bridge clamped the result
+// line mid-JSON, failing parseResult on view_sprite/read_pixels of large live
+// sprites (U57).
+export const HEX_CHUNK_PIXELS = 300_000;
 
 export interface HexReadResult {
   rows: string[][]; // token rows from hex_rows (8-char RRGGBBAA, or "." when dotted)
@@ -95,7 +103,7 @@ export async function readHexRowsChunked(
     const row = Array.from({ length: w }, () => token);
     return { ok: true, value: { rows: Array.from({ length: h }, () => [...row]), x, y, w, h } };
   }
-  const rowsPerChunk = Math.max(1, Math.floor(CHUNK_PIXELS / w));
+  const rowsPerChunk = Math.max(1, Math.floor(HEX_CHUNK_PIXELS / w));
   const rows: string[][] = [];
   const dottedLua = dotted ? "true" : "false";
   for (let y0 = y; y0 < y + h; y0 += rowsPerChunk) {

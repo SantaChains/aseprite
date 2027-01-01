@@ -17,7 +17,7 @@ export const viewTools: ToolDef[] = [
       "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x) for judging value and readability.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      file: z.string().describe("Sprite .aseprite file path"),
+      file: z.string().describe("Sprite file path (.aseprite or .png)"),
       frame: z.number().int().min(1).default(1).describe("1-based frame number (range-checked against the sprite)"),
       scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; explicit scale is never silently reduced)"),
       grid: z.boolean().default(false).describe("Draw pixel grid lines"),

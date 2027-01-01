@@ -5,7 +5,7 @@ import { luaColor, luaEscape, resolveUserPath } from "../core/security.js";
 import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
 
-const fileArg = z.string().describe("Sprite .aseprite file path");
+const fileArg = z.string().describe("Sprite file path (.aseprite; a single-frame .png is opened and saved back in place)");
 const layerArg = z.string().optional().describe("Layer name (default: first layer); supports group/child paths");
 const frameArg = z.number().int().min(1).optional().describe("Frame number, 1-based (default 1)");
 
@@ -51,8 +51,8 @@ function encodeGroups(groups: Array<{ frame?: number; pixels: Pixel[] }>) {
   return { colsLua: `{${cols.join(",")}}`, groupsLua: `{${groupsLua}}`, totalDrawn, totalErased };
 }
 
-const paletteShape = z.record(z.string(), z.string()).optional().describe("Single character -> hex color (#rrggbb or #rrggbbaa). '.' and space are reserved for 'leave unchanged'.");
-const rowsShape = z.array(z.string()).optional().describe("One string per pixel row, top to bottom. Each character indexes into palette (except '.'/space).");
+const paletteShape = z.record(z.string(), z.string()).optional().describe("Single character -> hex color (#rrggbb or #rrggbbaa). '.' and space are reserved for 'leave unchanged' (they never erase; map a key to '#00000000' to erase).");
+const rowsShape = z.array(z.string()).optional().describe("One string per pixel row, top to bottom. Each character indexes into palette (except '.'/space, which leave that pixel unchanged — use a #00000000 palette key to erase).");
 const stampsShape = z.record(z.string(), z.object({ rows: z.array(z.string()), palette: paletteShape }))
   .optional().describe("Reusable stamp definitions referenced by place ([stampName, x, y, flip]).");
 const placeShape = z.array(z.tuple([z.string(), z.number().int(), z.number().int(), z.enum(["h", "v", "hv"]).optional()]))
@@ -116,11 +116,14 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
     name: "pixel_map",
     description:
       "Token-efficient drawing: a palette of single-char keys + one text string per pixel row. " +
-      "'.' and space leave a pixel unchanged; map a key to '#00000000' to erase. " +
+      "`file` may be an .aseprite or a single-frame .png (saved back in place; use .aseprite for layers/animation). " +
+      "'.' and space leave a pixel unchanged — they do NOT erase; map a key to '#00000000' to erase. " +
       'Example: palette {"k":"#222034","y":"#fbf236"}, rows ["..kk..",".kyyk.","kyyyyk"]. ' +
+      "Palette keys may be any single characters (not limited to the 62 keys read_pixels emits). " +
       "Repeated parts: define stamps once, place them with [name, x, y, flip]. " +
       "Avoid hand-copying large matrices into tool calls: pass rowsFile (text lines) or jsonFile (JSON payload on disk), " +
       "or draw multiple animation frames in ONE call with `frames` (single transaction + single file save). " +
+      "Cell caps: 65536 per frame and 131072 across frames per call; split larger work into multiple calls. " +
       "Returned `drawn` counts all written cells INCLUDING erase cells (see `erased` for the erase-only count); '.'/space are never counted. " +
       "Compare returned matrixRows/matrixCols with spriteHeight/spriteWidth to spot a dropped row immediately. " +
       "On INDEXED sprites, palette keys outside the palette snap to nearest non-transparent entry and are reported in snappedColors/paletteWarning.",

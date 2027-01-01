@@ -76,6 +76,27 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(data.rows[1][0]).not.toBe(".");
       });
 
+      it("edits a single-frame .png in place: '.' keeps pixels and only #00000000 erases", async () => {
+        const src = join(dir, `${mode}-png-src.aseprite`);
+        const png = join(dir, `${mode}-png-edit.png`);
+        const created = await call(mode, "create_sprite", { file: src, width: 4, height: 4, background: "#112233" });
+        expect(created.isError, JSON.stringify(created)).toBeFalsy();
+        const exported = await call(mode, "export_image", { file: src, output: png });
+        expect(exported.isError, JSON.stringify(exported)).toBeFalsy();
+        const edit = await call(mode, "pixel_map", { file: png, palette: { r: "#ff0000", t: "#00000000" }, rows: ["r.t."] });
+        expect(edit.isError, JSON.stringify(edit)).toBeFalsy();
+        const edited = parseText(edit);
+        expect(edited.drawn).toBe(2);
+        expect(edited.erased).toBe(1);
+        const read = parseText(await call(mode, "read_pixels", { file: png, x: 0, y: 0, width: 4, height: 1 }));
+        expect(read.rows[0]).toHaveLength(4);
+        const hexAt = (i: number) => (read.rows[0][i] === "." ? "#00000000" : read.palette[read.rows[0][i]]);
+        expect(hexAt(0)).toBe("#ff0000ff");
+        expect(hexAt(1)).toBe("#112233ff");
+        expect(hexAt(2)).toBe("#00000000");
+        expect(hexAt(3)).toBe("#112233ff");
+      });
+
       it("adds a layer and draws a line on it", async () => {
         const add = await call(mode, "add_layer", { file: file(), name: "lines" });
         expect(add.isError, JSON.stringify(add)).toBeFalsy();

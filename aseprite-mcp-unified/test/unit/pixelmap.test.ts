@@ -47,4 +47,21 @@ describe("pixelmap", () => {
     expect(palette[key]).toBe("#ff0000ff");
     expect(rows[1][1]).toBe(key);
   });
+
+  it("accepts more than 62 single-char palette keys on input (62-key limit is readback-only)", () => {
+    const keys: string[] = [];
+    for (let cp = 0x21; keys.length < 76; cp++) {
+      const ch = String.fromCodePoint(cp);
+      if (ch !== ".") keys.push(ch);
+    }
+    const palette: Record<string, string> = {};
+    keys.forEach((k, i) => { palette[k] = "#" + (0x100000 + i).toString(16).padStart(6, "0"); });
+    const pixels = composePixelMap({ palette, rows: [keys.join("")] });
+    expect(pixels).toHaveLength(76);
+  });
+
+  it("'.' emits no write (keeps original) while a #00000000 palette key erases", () => {
+    const pixels = composePixelMap({ palette: { k: "#ff0000", t: "#00000000" }, rows: ["k.t"] });
+    expect(pixels).toEqual([[0, 0, "#ff0000ff"], [2, 0, "#00000000"]]);
+  });
 });

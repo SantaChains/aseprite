@@ -10,6 +10,7 @@ import { BatchBackend } from "../../src/backend/batch.js";
 import { BackendRouter } from "../../src/backend/router.js";
 import { seedScriptAccess } from "../../src/cli-setup.js";
 import { drawingTools } from "../../src/tools/drawing.js";
+import { viewTools } from "../../src/tools/view.js";
 import { runLuaTool } from "../../src/tools/script.js";
 import { REPO_GUI, findAseprite } from "../helpers/aseprite-paths.js";
 
@@ -195,5 +196,24 @@ ok_result({ edited = true })
   it("run_lua tool works through the real bridge when allowLua=true", async () => {
     const r = await runLuaTool.handler({ script: `local l = app.activeSprite:newLayer(); l.name = "rl_layer"; ok_result({ added = true })` }, { backend: router } as never);
     expect((r as { isError?: boolean }).isError).toBeFalsy();
+  });
+
+  it("view_sprite renders a 1024x480 live sprite without hitting the bridge 5MiB print clamp (U57)", async () => {
+    const bigFile = join(dir, "big-view.aseprite").replace(/\\/g, "/");
+    const made = await batch.exec(`
+local spr = Sprite(1024, 480, ColorMode.RGB)
+spr:saveAs("${bigFile}")
+ok_result({ width = spr.width, height = spr.height })
+`, { mutating: true });
+    expect(made.ok, String(made.error)).toBe(true);
+    expect(router.kind).toBe("live");
+    const viewSprite = viewTools.find((t) => t.name === "view_sprite")!;
+    const out = await viewSprite.handler({ file: bigFile, frame: 1, grid: false, critique: false }, { backend: router } as never);
+    const res = out as { content: Array<{ type: string; data?: string; text?: string }>; isError?: boolean };
+    expect(res.isError, JSON.stringify(res).slice(0, 300)).toBeFalsy();
+    const png = res.content.find((c) => c.type === "image");
+    expect(png?.data?.startsWith("iVBORw0KGgo")).toBe(true);
+    const note = res.content.find((c) => c.type === "text");
+    expect(note?.text).toContain("1024x480 at 1x");
   });
 });
