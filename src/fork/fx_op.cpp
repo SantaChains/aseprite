@@ -963,6 +963,20 @@ std::string godotQuote(const std::string& s)
   return out;
 }
 
+// Compact Resource number: integral values without fraction, else <= 4 decimals.
+std::string godotNum(double v)
+{
+  if (!std::isfinite(v)) return "0";
+  if (v == std::floor(v) && std::fabs(v) < 1e15)
+    return std::to_string(static_cast<long long>(v));
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.4f", v);
+  std::string s(buf);
+  while (!s.empty() && s.back() == '0') s.pop_back();
+  if (!s.empty() && s.back() == '.') s.pop_back();
+  return s;
+}
+
 } // namespace
 
 GodotTerrainResult autotileToGodotTerrain(const std::vector<AutoTileRule>& rules,
@@ -971,6 +985,26 @@ GodotTerrainResult autotileToGodotTerrain(const std::vector<AutoTileRule>& rules
   GodotTerrainResult res;
   if (opts.columns <= 0) return res; // callers validate; defensive
   int maxTerrain = -1;
+
+  // Sanitize custom data layers up front (renderer uses res.customData).
+  for (size_t li = 0; li < opts.customData.size(); ++li) {
+    const GodotCustomDataLayer& L = opts.customData[li];
+    const std::string tag = "customData[" + std::to_string(li) + "]: ";
+    if (L.name.empty()) {
+      res.warnings.push_back(tag + "empty name; layer skipped");
+      continue;
+    }
+    bool dup = false;
+    for (const auto& e : res.customData)
+      if (e.name == L.name) { dup = true; break; }
+    if (dup) {
+      res.warnings.push_back(tag + "duplicate layer name '" + L.name + "'; layer skipped");
+      continue;
+    }
+    res.customData.push_back(L);
+  }
+  if (opts.collision && (opts.collisionLayer < 1 || opts.collisionMask < 1))
+    res.warnings.push_back("collisionLayer/collisionMask must be >= 1; using 1");
 
   for (size_t ri = 0; ri < rules.size(); ++ri) {
     const AutoTileRule& r = rules[ri];
@@ -1060,12 +1094,46 @@ std::string renderGodotTres(const GodotTerrainResult& r,
       s += key + "/terrains_peering_bit/" + kGodotPeeringKeys[d] + " = " +
            std::to_string(t.bits[d]) + "\n";
     }
+    if (opts.collision) {
+      const std::string tw = std::to_string(opts.tileWidth);
+      const std::string th = std::to_string(opts.tileHeight);
+      s += key + "/physics_layer_0/polygons_count = 1\n";
+      s += key + "/physics_layer_0/polygon_0/points = PackedVector2Array(0, 0, " +
+           tw + ", 0, " + tw + ", " + th + ", 0, " + th + ")\n";
+      if (opts.oneWay) {
+        s += key + "/physics_layer_0/polygon_0/one_way = true\n";
+        s += key + "/physics_layer_0/polygon_0/one_way_margin = " +
+             godotNum(opts.oneWayMargin) + "\n";
+      }
+    }
+    for (size_t i = 0; i < r.customData.size(); ++i) {
+      const GodotCustomDataLayer& L = r.customData[i];
+      const std::string* lit = nullptr;
+      for (const auto& kv : L.values)
+        if (kv.first == t.outValue) { lit = &kv.second; break; }
+      if (!lit && L.hasDefault) lit = &L.defaultValue;
+      if (!lit) continue;
+      s += key + "/custom_data_" + std::to_string(i) + " = " +
+           (L.type == GodotCustomDataType::String ? godotQuote(*lit) : *lit) + "\n";
+    }
   }
 
   s += "\n[resource]\n";
   s += "tile_size = Vector2i(" + std::to_string(opts.tileWidth) + ", " +
        std::to_string(opts.tileHeight) + ")\n";
   s += "terrain_set_0/mode = 0\n";
+  if (opts.collision) {
+    s += "physics_layer_0/collision_layer = " +
+         std::to_string(std::max(1, opts.collisionLayer)) + "\n";
+    s += "physics_layer_0/collision_mask = " +
+         std::to_string(std::max(1, opts.collisionMask)) + "\n";
+  }
+  for (size_t i = 0; i < r.customData.size(); ++i) {
+    s += "custom_data_layer_" + std::to_string(i) + "/name = " +
+         godotQuote(r.customData[i].name) + "\n";
+    s += "custom_data_layer_" + std::to_string(i) + "/type = " +
+         std::to_string(int(r.customData[i].type)) + "\n";
+  }
   char buf[128];
   for (size_t i = 0; i < r.terrainNames.size(); ++i) {
     s += "terrain_set_0/terrain_" + std::to_string(i) + "/name = " +
@@ -1079,6 +1147,619 @@ std::string renderGodotTres(const GodotTerrainResult& r,
   }
   s += "sources/0 = SubResource(\"TileSetAtlasSource_1\")\n";
   return s;
+}
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): LDtk 1.5.3 auto-layer rule export. See fx_op.h for
+// the semantics contract (verified against ref/ldtk AutoLayerRuleDef.hx).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string jsonQuote(const std::string& s)
+{
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out.push_back(char(c));
+        }
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+// Compact JSON number: integers stay integral, fractions up to 6 decimals with
+// trailing zeros trimmed (1.0 -> 1, 0.25 -> 0.25).
+std::string jsonNum(double v)
+{
+  if (!std::isfinite(v)) return "0";
+  if (v == std::floor(v) && std::fabs(v) < 1e15)
+    return std::to_string(static_cast<long long>(v));
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.6f", v);
+  std::string s(buf);
+  while (!s.empty() && s.back() == '0') s.pop_back();
+  if (!s.empty() && s.back() == '.') s.pop_back();
+  return s;
+}
+
+std::string ldtkIdent(const std::string& raw, const std::string& fallback)
+{
+  std::string s;
+  for (unsigned char c : raw) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+      s.push_back(char(c));
+    else
+      s.push_back('_');
+  }
+  if (s.empty()) return fallback;
+  if (s[0] >= '0' && s[0] <= '9') s = "_" + s;
+  return s;
+}
+
+struct LdtkConvertedRule {
+  int uid = 0;
+  int groupId = 0;
+  int size = 3;
+  std::vector<int> pattern; // LDtk encoding: 0 skip, +n equal, -1000001 empty
+  int outTileId = 0;        // outValue - 1
+  double chance = 1.0;
+  int xModulo = 1, yModulo = 1, xOffset = 0, yOffset = 0;
+  std::string checker = "None"; // None | Horizontal | Vertical
+};
+
+// Convert one kernel rule. Empty return = skipped (warning already recorded).
+bool convertRuleForLdtk(const AutoTileRule& r, size_t ri, int uid,
+                        LdtkConvertedRule& out, std::vector<std::string>& warns)
+{
+  const std::string tag = "rules[" + std::to_string(ri) + "]: ";
+  if (r.pw != r.ph || (r.pw != 1 && r.pw != 3 && r.pw != 5 && r.pw != 7)) {
+    warns.push_back(tag + "skipped: LDtk patterns must be square with size 1, 3, 5 or 7");
+    return false;
+  }
+  if (r.pattern.size() < size_t(r.pw) * r.ph) {
+    warns.push_back(tag + "skipped: pattern has fewer than size*size cells");
+    return false;
+  }
+  if (r.outValue <= 0) {
+    warns.push_back(tag + "skipped: outValue must be > 0 (tileId = outValue - 1)");
+    return false;
+  }
+  if (r.matchValue < 0) {
+    warns.push_back(tag + "skipped: matchValue must be >= 0");
+    return false;
+  }
+
+  const int size = r.pw;
+  std::vector<int> pat(size_t(size) * size);
+  for (size_t i = 0; i < pat.size(); ++i) {
+    const int v = r.pattern[i];
+    if (v == 0) pat[i] = 0;
+    else if (v == -1) pat[i] = -kLdtkPatternAnything;
+    else if (v > 0) pat[i] = v;
+    else {
+      warns.push_back(tag + "skipped: unsupported pattern value " + std::to_string(v) +
+                      " (LDtk: 0=any, -1=empty only in kernel form, positive=equal)");
+      return false;
+    }
+  }
+
+  // Center gate: matchValue becomes the LDtk center pattern cell.
+  const size_t ci = size_t(size / 2) * size + size / 2;
+  const int centerLdtk = (r.matchValue == 0 ? -kLdtkPatternAnything : r.matchValue);
+  if (pat[ci] == 0) {
+    pat[ci] = centerLdtk;
+  } else if (pat[ci] != centerLdtk) {
+    const bool centerAllows = (pat[ci] == -kLdtkPatternAnything && r.matchValue == 0);
+    if (!centerAllows) {
+      warns.push_back(tag + "skipped: pattern center conflicts with matchValue");
+      return false;
+    }
+  }
+
+  // checker / modulo mapping.
+  int xMod = r.modX >= 1 ? r.modX : 1;
+  int yMod = r.modY >= 1 ? r.modY : 1;
+  int xOff = r.modOffsetX, yOff = r.modOffsetY;
+  std::string checker = "None";
+  if (r.checker == 1) {
+    if (xMod == 1 && yMod == 1) {
+      xMod = 2; yMod = 1; xOff = 0; yOff = 0;
+      checker = "Horizontal";
+    } else {
+      warns.push_back(tag + "checker 1 combined with modulo cannot be expressed exactly; exported modulo-only");
+    }
+  } else if (r.checker == 2) {
+    if (xMod == 1 && yMod == 1) {
+      xMod = 2; yMod = 1; xOff = 0; yOff = 0;
+    } else {
+      warns.push_back(tag + "checker 2 combined with modulo cannot be expressed exactly; exported modulo-only");
+    }
+  } else if (r.checker == 3) {
+    if (xMod == 1 && yMod == 1) {
+      xMod = 1; yMod = 2; xOff = 0; yOff = 0;
+    } else {
+      warns.push_back(tag + "checker 3 combined with modulo cannot be expressed exactly; exported modulo-only");
+    }
+  } else if (r.checker != 0) {
+    warns.push_back(tag + "unknown checker mode " + std::to_string(r.checker) + " ignored");
+  }
+
+  out.uid = uid;
+  out.groupId = r.groupId;
+  out.size = size;
+  out.pattern = std::move(pat);
+  out.outTileId = r.outValue - 1;
+  out.chance = r.chance < 0.0 ? 0.0 : (r.chance > 1.0 ? 1.0 : r.chance);
+  out.xModulo = xMod; out.yModulo = yMod;
+  out.xOffset = xOff; out.yOffset = yOff;
+  out.checker = checker;
+  return true;
+}
+
+std::string renderLdtkRuleJson(const LdtkConvertedRule& r)
+{
+  std::string s = "{\n";
+  s += "  \"uid\": " + std::to_string(r.uid) + ",\n";
+  s += "  \"active\": true,\n";
+  s += "  \"size\": " + std::to_string(r.size) + ",\n";
+  s += "  \"tileRectsIds\": [[" + std::to_string(r.outTileId) + "]],\n";
+  s += "  \"alpha\": 1,\n";
+  s += "  \"chance\": " + jsonNum(r.chance) + ",\n";
+  s += "  \"breakOnMatch\": true,\n";
+  s += "  \"pattern\": [";
+  for (size_t i = 0; i < r.pattern.size(); ++i) {
+    if (i) s += ",";
+    s += std::to_string(r.pattern[i]);
+  }
+  s += "],\n";
+  s += "  \"flipX\": false,\n";
+  s += "  \"flipY\": false,\n";
+  s += "  \"xModulo\": " + std::to_string(r.xModulo) + ",\n";
+  s += "  \"yModulo\": " + std::to_string(r.yModulo) + ",\n";
+  s += "  \"xOffset\": " + std::to_string(r.xOffset) + ",\n";
+  s += "  \"yOffset\": " + std::to_string(r.yOffset) + ",\n";
+  s += "  \"tileXOffset\": 0,\n";
+  s += "  \"tileYOffset\": 0,\n";
+  s += "  \"tileRandomXMin\": 0,\n";
+  s += "  \"tileRandomXMax\": 0,\n";
+  s += "  \"tileRandomYMin\": 0,\n";
+  s += "  \"tileRandomYMax\": 0,\n";
+  s += "  \"checker\": " + jsonQuote(r.checker) + ",\n";
+  s += "  \"tileMode\": \"Single\",\n";
+  s += "  \"pivotX\": 0,\n";
+  s += "  \"pivotY\": 0,\n";
+  s += "  \"outOfBoundsValue\": 0,\n";
+  s += "  \"invalidated\": false,\n";
+  s += "  \"perlinActive\": false,\n";
+  s += "  \"perlinSeed\": " + std::to_string(r.uid) + ",\n";
+  s += "  \"perlinScale\": 0.2,\n";
+  s += "  \"perlinOctaves\": 2\n";
+  s += "}";
+  return s;
+}
+
+std::string ldtkColorForIndex(int i)
+{
+  const double hue = std::fmod(double(i) * 0.6180339887498949, 1.0);
+  const Color c = hsvToRgb(hue, 0.55, 0.85, 255);
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", int(c.r), int(c.g), int(c.b));
+  return buf;
+}
+
+} // namespace
+
+LdtkExportResult autotileToLdtk(const std::vector<AutoTileRule>& rules,
+                                const LdtkExportOptions& opts)
+{
+  LdtkExportResult res;
+  if (opts.gridSize <= 0 || opts.columns <= 0 || opts.rows <= 0 || opts.levelW <= 0 || opts.levelH <= 0) {
+    res.warnings.push_back("invalid options: gridSize, columns, rows, levelW and levelH must be > 0");
+    return res;
+  }
+
+  // ---- Convert rules ----
+  std::vector<LdtkConvertedRule> conv;
+  conv.reserve(rules.size());
+  for (size_t i = 0; i < rules.size(); ++i) {
+    LdtkConvertedRule c;
+    if (convertRuleForLdtk(rules[i], i, opts.firstRuleUid + int(conv.size()), c, res.warnings))
+      conv.push_back(std::move(c));
+  }
+  res.ruleCount = int(conv.size());
+
+  // ---- Rules JSON (flat AutoRuleDef array) ----
+  {
+    std::string s = "[";
+    for (size_t i = 0; i < conv.size(); ++i) {
+      s += (i ? ",\n" : "\n");
+      std::string one = renderLdtkRuleJson(conv[i]);
+      // Indent nested object by 2 spaces.
+      std::string ind = "  ";
+      for (char ch : one) {
+        ind.push_back(ch);
+        if (ch == '\n') ind += "  ";
+      }
+      s += ind;
+    }
+    s += (conv.empty() ? "]" : "\n]");
+    res.rulesJson = s;
+  }
+
+  if (!opts.project) return res;
+
+  // ---- Full .ldtk project skeleton ----
+  const int g = opts.gridSize;
+  std::vector<int> grid;
+  if (int(opts.intGrid.size()) == opts.levelW * opts.levelH) {
+    grid = opts.intGrid;
+  } else {
+    if (!opts.intGrid.empty())
+      res.warnings.push_back("intGrid size mismatch: expected levelW*levelH cells, using zeros");
+    grid.assign(size_t(opts.levelW) * opts.levelH, 0);
+  }
+
+  // Positive IntGrid values referenced anywhere (matchValue, pattern, intGrid data).
+  std::vector<int> values;
+  auto addValue = [&](int v) {
+    if (v <= 0) return;
+    for (int e : values) if (e == v) return;
+    values.push_back(v);
+  };
+  for (int v : grid) addValue(v);
+  for (const auto& r : rules) {
+    addValue(r.matchValue);
+    for (int p : r.pattern) addValue(p);
+  }
+  std::sort(values.begin(), values.end());
+
+  // Distinct rule groups (for uid allocation) and next-uid bound.
+  int groupCount = 0;
+  {
+    std::vector<int> gids;
+    for (const auto& r : conv)
+      if (std::find(gids.begin(), gids.end(), r.groupId) == gids.end())
+        gids.push_back(r.groupId);
+    groupCount = int(gids.size());
+  }
+  int maxUid = std::max({ opts.tilesetUid, opts.layerUid, opts.levelUid,
+                          opts.firstRuleUid + std::max(0, res.ruleCount - 1),
+                          opts.groupUid + std::max(0, groupCount - 1) });
+  const int nextUid = maxUid + 1;
+
+  std::string p;
+  p += "{\n";
+  p += "  \"__header__\": {\n";
+  p += "    \"fileType\": \"LDtk Project JSON\",\n";
+  p += "    \"app\": \"LDtk\",\n";
+  p += "    \"doc\": \"https://ldtk.io/json\",\n";
+  p += "    \"schema\": \"https://ldtk.io/files/JSON_SCHEMA.json\",\n";
+  p += "    \"appAuthor\": \"Sebastien 'deepnight' Benard\",\n";
+  p += "    \"appVersion\": \"1.5.3\",\n";
+  p += "    \"url\": \"https://ldtk.io\"\n";
+  p += "  },\n";
+  p += "  \"iid\": \"00000000-0000-4000-8000-000000000001\",\n";
+  p += "  \"jsonVersion\": \"1.5.3\",\n";
+  p += "  \"appBuildId\": 0,\n";
+  p += "  \"nextUid\": " + std::to_string(nextUid) + ",\n";
+  p += "  \"identifierStyle\": \"Capitalize\",\n";
+  p += "  \"toc\": [],\n";
+  p += "  \"worlds\": [],\n";
+  p += "  \"dummyWorldIid\": \"00000000-0000-4000-8000-000000000004\",\n";
+  p += "  \"worldLayout\": \"Free\",\n";
+  p += "  \"worldGridWidth\": " + std::to_string(g) + ",\n";
+  p += "  \"worldGridHeight\": " + std::to_string(g) + ",\n";
+  p += "  \"defaultLevelWidth\": " + std::to_string(opts.levelW * g) + ",\n";
+  p += "  \"defaultLevelHeight\": " + std::to_string(opts.levelH * g) + ",\n";
+  p += "  \"defaultPivotX\": 0,\n";
+  p += "  \"defaultPivotY\": 0,\n";
+  p += "  \"defaultGridSize\": " + std::to_string(g) + ",\n";
+  p += "  \"defaultEntityWidth\": 16,\n";
+  p += "  \"defaultEntityHeight\": 16,\n";
+  p += "  \"bgColor\": \"#404055\",\n";
+  p += "  \"defaultLevelBgColor\": \"#474B67\",\n";
+  p += "  \"minifyJson\": false,\n";
+  p += "  \"externalLevels\": false,\n";
+  p += "  \"exportTiled\": false,\n";
+  p += "  \"simplifiedExport\": false,\n";
+  p += "  \"imageExportMode\": \"None\",\n";
+  p += "  \"exportLevelBg\": true,\n";
+  p += "  \"pngFilePattern\": null,\n";
+  p += "  \"backupOnSave\": false,\n";
+  p += "  \"backupLimit\": 10,\n";
+  p += "  \"backupRelPath\": null,\n";
+  p += "  \"levelNamePattern\": \"%world_Level_%idx\",\n";
+  p += "  \"tutorialDesc\": null,\n";
+  p += "  \"customCommands\": [],\n";
+  p += "  \"flags\": [],\n";
+
+  // defs
+  p += "  \"defs\": {\n";
+  p += "    \"layers\": [\n      {\n";
+  p += "        \"__type\": \"IntGrid\",\n";
+  p += "        \"identifier\": " + jsonQuote(opts.layerIdentifier) + ",\n";
+  p += "        \"type\": \"IntGrid\",\n";
+  p += "        \"uid\": " + std::to_string(opts.layerUid) + ",\n";
+  p += "        \"doc\": null,\n";
+  p += "        \"uiColor\": null,\n";
+  p += "        \"gridSize\": " + std::to_string(g) + ",\n";
+  p += "        \"guideGridWid\": 0,\n";
+  p += "        \"guideGridHei\": 0,\n";
+  p += "        \"displayOpacity\": 1,\n";
+  p += "        \"inactiveOpacity\": 1,\n";
+  p += "        \"hideInList\": false,\n";
+  p += "        \"hideFieldsWhenInactive\": true,\n";
+  p += "        \"canSelectWhenInactive\": true,\n";
+  p += "        \"renderInWorldView\": true,\n";
+  p += "        \"pxOffsetX\": 0,\n";
+  p += "        \"pxOffsetY\": 0,\n";
+  p += "        \"parallaxFactorX\": 0,\n";
+  p += "        \"parallaxFactorY\": 0,\n";
+  p += "        \"parallaxScaling\": true,\n";
+  p += "        \"requiredTags\": [],\n";
+  p += "        \"excludedTags\": [],\n";
+  p += "        \"autoTilesKilledByOtherLayerUid\": null,\n";
+  p += "        \"uiFilterTags\": [],\n";
+  p += "        \"useAsyncRender\": false,\n";
+  p += "        \"intGridValues\": [";
+  for (size_t i = 0; i < values.size(); ++i) {
+    const int v = values[i];
+    const std::string fallback = "Value" + std::to_string(v);
+    const std::string name =
+      (size_t(v - 1) < opts.intGridNames.size() && !opts.intGridNames[size_t(v - 1)].empty())
+        ? ldtkIdent(opts.intGridNames[size_t(v - 1)], fallback)
+        : fallback;
+    if (i) p += ",";
+    p += "\n          {\"value\": " + std::to_string(v) + ", \"identifier\": " + jsonQuote(name) +
+         ", \"color\": " + jsonQuote(ldtkColorForIndex(int(i))) + ", \"tile\": null, \"groupUid\": 0}";
+  }
+  p += (values.empty() ? "],\n" : "\n        ],\n");
+  p += "        \"intGridValuesGroups\": [],\n";
+
+  // Rule groups: one LDtk AutoLayerRuleGroup per distinct kernel groupId,
+  // ordered by first appearance.
+  struct Group { int id; std::vector<const LdtkConvertedRule*> rules; };
+  std::vector<Group> groups;
+  for (const auto& r : conv) {
+    Group* gp = nullptr;
+    for (auto& e : groups) if (e.id == r.groupId) { gp = &e; break; }
+    if (!gp) { groups.push_back(Group{ r.groupId, {} }); gp = &groups.back(); }
+    gp->rules.push_back(&r);
+  }
+  p += "        \"autoRuleGroups\": [";
+  for (size_t gi = 0; gi < groups.size(); ++gi) {
+    const Group& gr = groups[gi];
+    const std::string gname = gr.id == 0 ? opts.groupName
+                                          : opts.groupName + " " + std::to_string(gr.id);
+    p += gi ? ",\n          {\n" : "\n          {\n";
+    p += "            \"uid\": " + std::to_string(opts.groupUid + int(gi)) + ",\n";
+    p += "            \"name\": " + jsonQuote(gname) + ",\n";
+    p += "            \"color\": null,\n";
+    p += "            \"icon\": null,\n";
+    p += "            \"active\": true,\n";
+    p += "            \"isOptional\": false,\n";
+    p += "            \"rules\": [";
+    for (size_t ri = 0; ri < gr.rules.size(); ++ri) {
+      p += ri ? ",\n" : "\n";
+      std::string one = renderLdtkRuleJson(*gr.rules[ri]);
+      std::string ind = "              ";
+      for (char ch : one) {
+        ind.push_back(ch);
+        if (ch == '\n') ind += "              ";
+      }
+      p += ind;
+    }
+    p += gr.rules.empty() ? "],\n" : "\n            ],\n";
+    p += "            \"usesWizard\": false,\n";
+    p += "            \"requiredBiomeValues\": [],\n";
+    p += "            \"biomeRequirementMode\": 0\n";
+    p += "          }";
+  }
+  p += groups.empty() ? "],\n" : "\n        ],\n";
+  p += "        \"autoSourceLayerDefUid\": null,\n";
+  p += "        \"tilesetDefUid\": " + std::to_string(opts.tilesetUid) + ",\n";
+  p += "        \"tilePivotX\": 0,\n";
+  p += "        \"tilePivotY\": 0,\n";
+  p += "        \"biomeFieldUid\": null\n";
+  p += "      }\n    ],\n";
+
+  p += "    \"entities\": [],\n";
+  p += "    \"tilesets\": [\n      {\n";
+  p += "        \"__cWid\": " + std::to_string(opts.columns) + ",\n";
+  p += "        \"__cHei\": " + std::to_string(opts.rows) + ",\n";
+  p += "        \"identifier\": " + jsonQuote(opts.tilesetIdentifier) + ",\n";
+  p += "        \"uid\": " + std::to_string(opts.tilesetUid) + ",\n";
+  p += "        \"relPath\": " + jsonQuote(opts.tilesetRelPath) + ",\n";
+  p += "        \"embedAtlas\": null,\n";
+  p += "        \"pxWid\": " + std::to_string(opts.columns * g) + ",\n";
+  p += "        \"pxHei\": " + std::to_string(opts.rows * g) + ",\n";
+  p += "        \"tileGridSize\": " + std::to_string(g) + ",\n";
+  p += "        \"spacing\": 0,\n";
+  p += "        \"padding\": 0,\n";
+  p += "        \"tags\": [],\n";
+  p += "        \"tagsSourceEnumUid\": null,\n";
+  p += "        \"enumTags\": [],\n";
+  p += "        \"customData\": [],\n";
+  p += "        \"savedSelections\": []\n";
+  p += "      }\n    ],\n";
+  p += "    \"enums\": [],\n";
+  p += "    \"externalEnums\": [],\n";
+  p += "    \"levelFields\": []\n";
+  p += "  },\n";
+
+  // levels
+  p += "  \"levels\": [\n    {\n";
+  p += "      \"identifier\": " + jsonQuote(opts.levelIdentifier) + ",\n";
+  p += "      \"iid\": \"00000000-0000-4000-8000-000000000002\",\n";
+  p += "      \"uid\": " + std::to_string(opts.levelUid) + ",\n";
+  p += "      \"worldX\": 0,\n";
+  p += "      \"worldY\": 0,\n";
+  p += "      \"worldDepth\": 0,\n";
+  p += "      \"pxWid\": " + std::to_string(opts.levelW * g) + ",\n";
+  p += "      \"pxHei\": " + std::to_string(opts.levelH * g) + ",\n";
+  p += "      \"__bgColor\": \"#474B67\",\n";
+  p += "      \"bgColor\": null,\n";
+  p += "      \"useAutoIdentifier\": false,\n";
+  p += "      \"bgRelPath\": null,\n";
+  p += "      \"bgPos\": null,\n";
+  p += "      \"bgPivotX\": 0.5,\n";
+  p += "      \"bgPivotY\": 0.5,\n";
+  p += "      \"__smartColor\": \"#9A9CAB\",\n";
+  p += "      \"__bgPos\": null,\n";
+  p += "      \"externalRelPath\": null,\n";
+  p += "      \"fieldInstances\": [],\n";
+  p += "      \"layerInstances\": [\n        {\n";
+  p += "          \"__identifier\": " + jsonQuote(opts.layerIdentifier) + ",\n";
+  p += "          \"__type\": \"IntGrid\",\n";
+  p += "          \"__cWid\": " + std::to_string(opts.levelW) + ",\n";
+  p += "          \"__cHei\": " + std::to_string(opts.levelH) + ",\n";
+  p += "          \"__gridSize\": " + std::to_string(g) + ",\n";
+  p += "          \"__opacity\": 1,\n";
+  p += "          \"__pxTotalOffsetX\": 0,\n";
+  p += "          \"__pxTotalOffsetY\": 0,\n";
+  p += "          \"__tilesetDefUid\": " + std::to_string(opts.tilesetUid) + ",\n";
+  p += "          \"__tilesetRelPath\": " + jsonQuote(opts.tilesetRelPath) + ",\n";
+  p += "          \"iid\": \"00000000-0000-4000-8000-000000000003\",\n";
+  p += "          \"levelId\": " + std::to_string(opts.levelUid) + ",\n";
+  p += "          \"layerDefUid\": " + std::to_string(opts.layerUid) + ",\n";
+  p += "          \"pxOffsetX\": 0,\n";
+  p += "          \"pxOffsetY\": 0,\n";
+  p += "          \"visible\": true,\n";
+  p += "          \"optionalRules\": [],\n";
+  p += "          \"seed\": 1,\n";
+  p += "          \"intGridCsv\": [";
+  for (size_t i = 0; i < grid.size(); ++i) {
+    if (i) p += ",";
+    p += std::to_string(grid[i]);
+  }
+  p += "],\n";
+
+  // Pre-baked autoLayerTiles from the kernel (same result LDtk recomputes).
+  IntGrid ig;
+  ig.w = opts.levelW; ig.h = opts.levelH; ig.cells = grid;
+  const std::vector<int> painted = autotileApply(ig, rules, 1);
+  p += "          \"autoLayerTiles\": [";
+  bool firstTile = true;
+  for (int y = 0; y < opts.levelH; ++y) {
+    for (int x = 0; x < opts.levelW; ++x) {
+      const int outV = painted[size_t(y) * opts.levelW + x];
+      if (outV <= 0) continue;
+      const int tid = outV - 1;
+      if (tid >= opts.columns * opts.rows) {
+        res.warnings.push_back("intGrid cell (" + std::to_string(x) + "," + std::to_string(y) +
+                               "): outValue " + std::to_string(outV) + " outside tileset (" +
+                               std::to_string(opts.columns * opts.rows) + " tiles), skipped");
+        continue;
+      }
+      const int sx = (tid % opts.columns) * g;
+      const int sy = (tid / opts.columns) * g;
+      if (!firstTile) p += ",";
+      firstTile = false;
+      p += "\n            {\"px\": [" + std::to_string(x * g) + ", " + std::to_string(y * g) +
+           "], \"src\": [" + std::to_string(sx) + ", " + std::to_string(sy) +
+           "], \"f\": 0, \"t\": " + std::to_string(tid) +
+           ", \"d\": [" + std::to_string(x + y * opts.levelW) + "], \"a\": 1}";
+    }
+  }
+  p += firstTile ? "],\n" : "\n          ],\n";
+  p += "          \"entityInstances\": [],\n";
+  p += "          \"gridTiles\": []\n";
+  p += "        }\n      ],\n";
+  p += "      \"__neighbours\": []\n";
+  p += "    }\n  ]\n";
+  p += "}\n";
+  res.projectJson = std::move(p);
+  return res;
+}
+
+GodotSpriteFramesResult buildGodotSpriteFrames(const GodotSpriteFramesOptions& opts)
+{
+  GodotSpriteFramesResult res;
+  if (opts.rects.empty()) {
+    res.error = "no sheet frames";
+    return res;
+  }
+  if (opts.animations.empty()) {
+    res.error = "no animations";
+    return res;
+  }
+  for (const auto& a : opts.animations) {
+    if (a.frames.size() != a.durationMs.size()) {
+      res.error = "animation '" + a.name + "': frames/durations length mismatch";
+      return res;
+    }
+    if (a.frames.empty()) {
+      res.error = "animation '" + a.name + "' is empty";
+      return res;
+    }
+    for (int i : a.frames) {
+      if (i < 0 || i >= int(opts.rects.size())) {
+        res.error = "animation '" + a.name + "': frame index " + std::to_string(i) + " out of range";
+        return res;
+      }
+    }
+    for (double d : a.durationMs) {
+      if (!(d > 0.0)) {
+        res.error = "animation '" + a.name + "': duration must be > 0";
+        return res;
+      }
+    }
+  }
+
+  // Rect reuse across animations: one sub-resource per distinct rect index.
+  std::vector<int> used;
+  for (const auto& a : opts.animations)
+    for (int i : a.frames)
+      if (std::find(used.begin(), used.end(), i) == used.end()) used.push_back(i);
+  std::sort(used.begin(), used.end());
+
+  std::string s;
+  s += "[gd_resource type=\"SpriteFrames\" load_steps=" + std::to_string(used.size() + 2) +
+       " format=3]\n\n";
+  s += "[ext_resource type=\"Texture2D\" path=\"res://" + opts.sheet + "\" id=\"1\"]\n\n";
+  for (int idx : used) {
+    const GodotRect& r = opts.rects[size_t(idx)];
+    s += "[sub_resource type=\"AtlasTexture\" id=\"AtlasTexture_" + std::to_string(idx) + "\"]\n";
+    s += "atlas = ExtResource(\"1\")\n";
+    s += "region = Rect2(" + std::to_string(r.x) + ", " + std::to_string(r.y) + ", " +
+         std::to_string(r.w) + ", " + std::to_string(r.h) + ")\n\n";
+  }
+  s += "[resource]\n";
+  s += "animations = [";
+  for (size_t ai = 0; ai < opts.animations.size(); ++ai) {
+    const GodotAnimation& a = opts.animations[ai];
+    const double base = *std::min_element(a.durationMs.begin(), a.durationMs.end());
+    if (ai) s += ", ";
+    s += "{\n\"frames\": [";
+    for (size_t k = 0; k < a.frames.size(); ++k) {
+      if (k) s += ", ";
+      s += "{\n\"duration\": " + godotNum(a.durationMs[k] / base) +
+           ",\n\"texture\": SubResource(\"AtlasTexture_" + std::to_string(a.frames[k]) + "\")\n}";
+    }
+    s += "],\n\"loop\": ";
+    s += a.loop ? "true" : "false";
+    s += ",\n\"name\": &" + godotQuote(a.name);
+    s += ",\n\"speed\": " + godotNum(1000.0 / base);
+    s += "\n}";
+  }
+  s += "]\n";
+  res.tres = std::move(s);
+  return res;
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 // images in place, so callers write back via cel.image setter for one undo
 // step.
 #include "fork/fx_op.h"
+#include "fork/macro_recorder.h"
 
 #include "app/app.h"
 #include "app/commands/command.h"
@@ -722,6 +723,72 @@ int Fx_autotile_godot(lua_State* L)
       }
     }
     lua_pop(L, 1);
+    // game-fx (2027-01-01): physics + custom data.
+    lua_getfield(L, 2, "collision");
+    o.collision = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "oneWay");
+    o.oneWay = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    o.oneWayMargin = optNum(L, 2, "oneWayMargin", o.oneWayMargin);
+    o.collisionLayer = optInt(L, 2, "collisionLayer", o.collisionLayer);
+    o.collisionMask = optInt(L, 2, "collisionMask", o.collisionMask);
+    lua_getfield(L, 2, "customData");
+    if (lua_istable(L, -1)) {
+      const lua_Integer nl = lua_rawlen(L, -1);
+      for (lua_Integer li = 1; li <= nl; ++li) {
+        lua_rawgeti(L, -1, li);
+        if (lua_istable(L, -1)) {
+          fxd::GodotCustomDataLayer layer;
+          lua_getfield(L, -1, "name");
+          if (lua_isstring(L, -1)) layer.name = lua_tostring(L, -1);
+          lua_pop(L, 1);
+          lua_getfield(L, -1, "type");
+          const std::string ts = lua_isstring(L, -1) ? lua_tostring(L, -1) : "int";
+          lua_pop(L, 1);
+          if (ts == "int") layer.type = fxd::GodotCustomDataType::Int;
+          else if (ts == "bool") layer.type = fxd::GodotCustomDataType::Bool;
+          else if (ts == "float") layer.type = fxd::GodotCustomDataType::Float;
+          else if (ts == "string") layer.type = fxd::GodotCustomDataType::String;
+          else if (ts == "color") layer.type = fxd::GodotCustomDataType::Color;
+          else if (ts == "vector2i") layer.type = fxd::GodotCustomDataType::Vector2i;
+          else {
+            lua_pop(L, 2);
+            luaL_error(L, "fxd.autotile_godot: customData[%d].type must be int, bool, float, string, color or vector2i", int(li));
+            return 0;
+          }
+          lua_getfield(L, -1, "values");
+          if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2) != 0) {
+              if (lua_type(L, -2) == LUA_TNUMBER) {
+                const int outV = int(lua_tointeger(L, -2));
+                std::string lit;
+                if (lua_isboolean(L, -1)) lit = lua_toboolean(L, -1) ? "true" : "false";
+                else if (lua_isstring(L, -1) || lua_isnumber(L, -1)) lit = lua_tostring(L, -1);
+                layer.values.push_back(std::make_pair(outV, lit));
+              }
+              lua_pop(L, 1);
+            }
+          }
+          lua_pop(L, 1);
+          lua_getfield(L, -1, "default");
+          if (!lua_isnil(L, -1)) {
+            layer.hasDefault = true;
+            if (lua_isboolean(L, -1)) layer.defaultValue = lua_toboolean(L, -1) ? "true" : "false";
+            else if (lua_isstring(L, -1) || lua_isnumber(L, -1)) layer.defaultValue = lua_tostring(L, -1);
+          }
+          lua_pop(L, 1);
+          std::sort(layer.values.begin(), layer.values.end(),
+                    [](const std::pair<int, std::string>& a, const std::pair<int, std::string>& b) {
+                      return a.first < b.first;
+                    });
+          o.customData.push_back(layer);
+        }
+        lua_pop(L, 1);
+      }
+    }
+    lua_pop(L, 1);
   }
   if (o.tileWidth < 1 || o.tileHeight < 1)
     return luaL_error(L, "fxd.autotile_godot: tileW and tileH must be >= 1");
@@ -766,6 +833,179 @@ int Fx_autotile_godot(lua_State* L)
     lua_rawseti(L, -2, lua_Integer(i + 1));
   }
   lua_setfield(L, -2, "tiles");
+  return 1;
+}
+
+// game-fx (2027-01-01): fxd.autotile_ldtk(rules, opts?) -> result table
+// Exports autotile rules as LDtk 1.5.3 AutoRuleDef JSON (and optionally a
+// full .ldtk project skeleton).
+//   opts = { groupName="Rules", groupUid=1, firstRuleUid=1,
+//            project=false, identifier="AsepriteExport",
+//            levelIdentifier="Level_0", layerIdentifier="AutoLayer",
+//            tilesetIdentifier="Tiles", tilesetRelPath="tiles.png",
+//            gridSize=16, tilesetUid=1, layerUid=2, levelUid=1,
+//            columns=8, rows=8, levelW=16, levelH=16,
+//            intGrid={...} (levelW*levelH cells), intGridNames={"Grass",...} }
+// result = { rules = "<JSON array>", count = n, warnings = {...},
+//            project = "<full .ldtk JSON>" }  -- project only when opts.project
+int Fx_autotile_ldtk(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const std::vector<fxd::AutoTileRule> rules =
+      readAutoTileRules(L, 1, "fxd.autotile_ldtk");
+
+  fxd::LdtkExportOptions o;
+  if (lua_istable(L, 2)) {
+    o.groupName = optStr(L, 2, "groupName", o.groupName.c_str());
+    o.groupUid = optInt(L, 2, "groupUid", o.groupUid);
+    o.firstRuleUid = optInt(L, 2, "firstRuleUid", o.firstRuleUid);
+    lua_getfield(L, 2, "project");
+    o.project = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    o.identifier = optStr(L, 2, "identifier", o.identifier.c_str());
+    o.levelIdentifier = optStr(L, 2, "levelIdentifier", o.levelIdentifier.c_str());
+    o.layerIdentifier = optStr(L, 2, "layerIdentifier", o.layerIdentifier.c_str());
+    o.tilesetIdentifier = optStr(L, 2, "tilesetIdentifier", o.tilesetIdentifier.c_str());
+    o.tilesetRelPath = optStr(L, 2, "tilesetRelPath", o.tilesetRelPath.c_str());
+    o.gridSize = optInt(L, 2, "gridSize", o.gridSize);
+    o.tilesetUid = optInt(L, 2, "tilesetUid", o.tilesetUid);
+    o.layerUid = optInt(L, 2, "layerUid", o.layerUid);
+    o.levelUid = optInt(L, 2, "levelUid", o.levelUid);
+    o.columns = optInt(L, 2, "columns", o.columns);
+    o.rows = optInt(L, 2, "rows", o.rows);
+    o.levelW = optInt(L, 2, "levelW", o.levelW);
+    o.levelH = optInt(L, 2, "levelH", o.levelH);
+    lua_getfield(L, 2, "intGrid");
+    if (lua_istable(L, -1)) {
+      const lua_Integer n = lua_rawlen(L, -1);
+      o.intGrid.reserve(size_t(n));
+      for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -1, i);
+        o.intGrid.push_back(int(luaL_optinteger(L, -1, 0)));
+        lua_pop(L, 1);
+      }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "intGridNames");
+    if (lua_istable(L, -1)) {
+      const lua_Integer n = lua_rawlen(L, -1);
+      for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -1, i);
+        o.intGridNames.push_back(lua_isstring(L, -1) ? lua_tostring(L, -1) : "");
+        lua_pop(L, 1);
+      }
+    }
+    lua_pop(L, 1);
+  }
+  if (o.gridSize < 1 || o.columns < 1 || o.rows < 1 || o.levelW < 1 || o.levelH < 1)
+    return luaL_error(L, "fxd.autotile_ldtk: gridSize, columns, rows, levelW and levelH must be >= 1");
+  if (o.groupUid < 1 || o.firstRuleUid < 1 || o.tilesetUid < 1 || o.layerUid < 1 || o.levelUid < 1)
+    return luaL_error(L, "fxd.autotile_ldtk: uid values must be >= 1");
+
+  const fxd::LdtkExportResult res = fxd::autotileToLdtk(rules, o);
+
+  lua_newtable(L);
+  lua_pushlstring(L, res.rulesJson.data(), res.rulesJson.size());
+  lua_setfield(L, -2, "rules");
+  lua_pushinteger(L, res.ruleCount);
+  lua_setfield(L, -2, "count");
+  lua_newtable(L);
+  for (size_t i = 0; i < res.warnings.size(); ++i) {
+    lua_pushlstring(L, res.warnings[i].data(), res.warnings[i].size());
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  lua_setfield(L, -2, "warnings");
+  if (o.project) {
+    lua_pushlstring(L, res.projectJson.data(), res.projectJson.size());
+    lua_setfield(L, -2, "project");
+  }
+  return 1;
+}
+
+// game-fx (2027-01-01): fxd.godot_sprites(opts) -> { tres = "..." }
+// Godot 4 SpriteFrames .tres (kernel port of the TS buildGodotTres).
+//   opts = { sheet="sheet.png",
+//            rects = { {x=, y=, w=, h=}, ... },
+//            anims = { { name="walk", frames={1, 2}, durations={100, 150},
+//                        loop=true }, ... } }
+// frames are 1-based indices into rects (converted to 0-based AtlasTexture ids
+// AtlasTexture_<rectIndex>, same as the TS builder). durations default to 100
+// ms per frame when omitted; loop defaults to true.
+int Fx_godot_sprites(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  fxd::GodotSpriteFramesOptions o;
+  o.sheet = optStr(L, 1, "sheet", o.sheet.c_str());
+
+  lua_getfield(L, 1, "rects");
+  if (lua_istable(L, -1)) {
+    const lua_Integer n = lua_rawlen(L, -1);
+    for (lua_Integer i = 1; i <= n; ++i) {
+      lua_rawgeti(L, -1, i);
+      if (!lua_istable(L, -1)) {
+        lua_pop(L, 2);
+        return luaL_error(L, "fxd.godot_sprites: rects[%d] must be a table", int(i));
+      }
+      fxd::GodotRect r;
+      r.x = optInt(L, -1, "x", 0);
+      r.y = optInt(L, -1, "y", 0);
+      r.w = optInt(L, -1, "w", 0);
+      r.h = optInt(L, -1, "h", 0);
+      lua_pop(L, 1);
+      o.rects.push_back(r);
+    }
+  }
+  lua_pop(L, 1);
+
+  lua_getfield(L, 1, "anims");
+  if (lua_istable(L, -1)) {
+    const lua_Integer na = lua_rawlen(L, -1);
+    for (lua_Integer ai = 1; ai <= na; ++ai) {
+      lua_rawgeti(L, -1, ai);
+      if (!lua_istable(L, -1)) {
+        lua_pop(L, 2);
+        return luaL_error(L, "fxd.godot_sprites: anims[%d] must be a table", int(ai));
+      }
+      fxd::GodotAnimation a;
+      a.name = optStr(L, -1, "name", "default");
+      lua_getfield(L, -1, "loop");
+      a.loop = lua_isnil(L, -1) ? true : (lua_toboolean(L, -1) != 0);
+      lua_pop(L, 1);
+      lua_getfield(L, -1, "frames");
+      if (lua_istable(L, -1)) {
+        const lua_Integer nf = lua_rawlen(L, -1);
+        for (lua_Integer k = 1; k <= nf; ++k) {
+          lua_rawgeti(L, -1, k);
+          a.frames.push_back(int(luaL_checkinteger(L, -1)) - 1); // Lua 1-based -> rect index
+          lua_pop(L, 1);
+        }
+      }
+      lua_pop(L, 1);
+      lua_getfield(L, -1, "durations");
+      if (lua_istable(L, -1)) {
+        const lua_Integer nd = lua_rawlen(L, -1);
+        for (lua_Integer k = 1; k <= nd; ++k) {
+          lua_rawgeti(L, -1, k);
+          a.durationMs.push_back(luaL_checknumber(L, -1));
+          lua_pop(L, 1);
+        }
+      } else {
+        a.durationMs.assign(a.frames.size(), 100.0);
+      }
+      lua_pop(L, 1);
+      lua_pop(L, 1); // anim table
+      o.animations.push_back(a);
+    }
+  }
+  lua_pop(L, 1);
+
+  const fxd::GodotSpriteFramesResult res = fxd::buildGodotSpriteFrames(o);
+  if (!res.error.empty())
+    return luaL_error(L, "fxd.godot_sprites: %s", res.error.c_str());
+
+  lua_newtable(L);
+  lua_pushlstring(L, res.tres.data(), res.tres.size());
+  lua_setfield(L, -2, "tres");
   return 1;
 }
 
@@ -957,6 +1197,77 @@ int Fx_commandEnabled(lua_State* L)
 }
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-01): fxd.macro - command-level macro recorder (T2).
+// start() clears previous steps and begins capturing executed commands;
+// save(path) stops and writes a runnable Lua script. GUI dialog steps whose
+// values were not captured are emitted as `ui = true` with an explanatory
+// comment so replay is honest about needing user input.
+// ---------------------------------------------------------------------------
+
+int FxMacro_start(lua_State* L)
+{
+  app::MacroRecorder::instance().start();
+  return 0;
+}
+
+int FxMacro_stop(lua_State* L)
+{
+  app::MacroRecorder::instance().stop();
+  return 0;
+}
+
+int FxMacro_isRecording(lua_State* L)
+{
+  lua_pushboolean(L, app::MacroRecorder::instance().isRecording());
+  return 1;
+}
+
+int FxMacro_stepCount(lua_State* L)
+{
+  lua_pushinteger(L, app::MacroRecorder::instance().stepCount());
+  return 1;
+}
+
+int FxMacro_generateLua(lua_State* L)
+{
+  lua_pushstring(L, app::MacroRecorder::instance().generateLua().c_str());
+  return 1;
+}
+
+int FxMacro_save(lua_State* L)
+{
+  const char* filename = luaL_checkstring(L, 1);
+  lua_pushboolean(L, app::MacroRecorder::instance().save(filename));
+  return 1;
+}
+
+int FxMacro_clear(lua_State* L)
+{
+  app::MacroRecorder::instance().clear();
+  return 0;
+}
+
+int FxMacro_recordManual(lua_State* L)
+{
+  const char* commandId = luaL_checkstring(L, 1);
+  const char* paramsLua = luaL_optstring(L, 2, "");
+  app::MacroRecorder::instance().recordManual(commandId, paramsLua);
+  return 0;
+}
+
+const luaL_Reg kMacroFunctions[] = {
+  { "start",        FxMacro_start        },
+  { "stop",         FxMacro_stop         },
+  { "isRecording",  FxMacro_isRecording  },
+  { "stepCount",    FxMacro_stepCount    },
+  { "generateLua",  FxMacro_generateLua  },
+  { "save",         FxMacro_save         },
+  { "clear",        FxMacro_clear        },
+  { "recordManual", FxMacro_recordManual },
+  { nullptr, nullptr },
+};
+
+// ---------------------------------------------------------------------------
 // game-fx (2027-01-01): fxd.palette - palette sort permutation + fast pixel
 // remap. These walk the image buffer row-by-row (getPixelAddress) so indexed
 // remaps are a byte LUT per pixel and RGB remaps a per-pixel compare, instead
@@ -1090,12 +1401,15 @@ const luaL_Reg kFunctions[] = {
   { "gradient_map", Fx_gradientmap },
   { "autotile", Fx_autotile },
   { "autotile_godot", Fx_autotile_godot },
+  { "autotile_ldtk", Fx_autotile_ldtk },
+  { "godot_sprites", Fx_godot_sprites },
   { "listOps",  Fx_listOps  },
   { "listNamespaces", Fx_listNamespaces },
   { "commands", Fx_commands },
   { "commandEnabled", Fx_commandEnabled },
   { "color",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { "palette",  nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
+  { "macro",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { nullptr, nullptr },
 };
 
@@ -1152,6 +1466,9 @@ void register_fxd_module(lua_State* L)
   lua_newtable(L);
   luaL_setfuncs(L, kPaletteFunctions, 0);
   lua_setfield(L, -2, "palette");
+  lua_newtable(L);
+  luaL_setfuncs(L, kMacroFunctions, 0);
+  lua_setfield(L, -2, "macro");
   lua_pushvalue(L, -1);
   lua_setglobal(L, "fxd");
   lua_pop(L, 1);

@@ -7,14 +7,18 @@
 2. 每个 peering bit 读回来与 kernel 写入一致；
 3. `TileMapLayer.set_cells_terrain_connect()` 真的能选中我们生成的瓦片；
 4. 语义探针 `probe.gd`：证明 Godot 的 `-1` / 省略 peering bit 是**通配**（不约束邻居），
-   所以 kernel 的 `pattern 0 -> 省略 bit` 映射是对的。
+   所以 kernel 的 `pattern 0 -> 省略 bit` 映射是对的；
+5. `tiles_physics.tres`：物理层、满格四边形碰撞多边形、单向属性与两层自定义数据（`int` / `string`）读回一致；
+6. `sprites.tres`：`fxd.godot_sprites` 产出的 SpriteFrames 能被 `load()` 成 `SpriteFrames`，动画/帧/AtlasTexture 全部落地。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `generate-tres.lua` | 用真 aseprite 跑 `fxd.autotile_godot`，写 `art/tiles.tres`（顺带断言 kernel 输出） |
+| `generate-tres.lua` | 用真 aseprite 跑 `fxd.autotile_godot` / `fxd.godot_sprites`，写三个 `.tres`（顺带断言 kernel 输出） |
 | `art/tiles.tres` | 生成的样例 TileSet（2 瓦片：草 terrain 0 / 泥 terrain 1） |
+| `art/tiles_physics.tres` | 带碰撞多边形 + 自定义数据层的 TileSet |
+| `art/sprites.tres` | `fxd.godot_sprites` 生成的 SpriteFrames |
 | `art/tiles.png` | 64x16 四格测试贴图（`res://art/tiles.png` 被 tres 引用） |
 | `verify.gd` | `SceneTree` 脚本：加载 tres + 位检查 + terrain 连接测试，失败退出码 1 |
 | `probe.gd` | `SceneTree` 脚本：合成 TileSet 探针，验证 -1/省略 = 通配 |

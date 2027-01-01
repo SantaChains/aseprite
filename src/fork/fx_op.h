@@ -283,6 +283,30 @@ inline constexpr const char* kGodotPeeringKeys[8] = {
   "bottom_side", "bottom_left_corner", "left_side", "top_left_corner"
 };
 
+// Custom data types; the numeric values are Godot's Variant::Type enum ids
+// (used verbatim in `custom_data_layer_N/type`).
+enum class GodotCustomDataType {
+  Bool = 1,
+  Int = 2,
+  Float = 3,
+  String = 4,
+  Vector2i = 6,
+  Color = 20,
+};
+
+// One TileSet custom data layer. `values` maps outValue -> literal. String
+// values are raw text and get quoted by the renderer; every other type is a
+// raw Resource literal (e.g. "1", "1.5", "true", "Color(1, 0, 0, 1)",
+// "Vector2i(1, 2)"). Tiles without an entry fall back to `defaultValue` when
+// `hasDefault` is set, otherwise the key is omitted (Godot default).
+struct GodotCustomDataLayer {
+  std::string name;
+  GodotCustomDataType type = GodotCustomDataType::Int;
+  std::vector<std::pair<int, std::string>> values;
+  bool hasDefault = false;
+  std::string defaultValue;
+};
+
 struct GodotTerrainOptions {
   std::string texture = "res://tiles.png";
   int tileWidth = 16;
@@ -291,6 +315,17 @@ struct GodotTerrainOptions {
   int margin = 0;
   int separation = 0;
   std::vector<std::string> terrainNames; // index = terrain index (value-1)
+  // game-fx (2027-01-01): physics + custom data layers.
+  // collision: emit one full-tile quad collision polygon on physics_layer_0
+  // for every exported tile: (0,0) (w,0) (w,h) (0,h) in tile-local pixels.
+  bool collision = false;
+  bool oneWay = false;
+  double oneWayMargin = 1.0;
+  int collisionLayer = 1; // TileSet physics_layer_0/collision_layer
+  int collisionMask = 1;  // TileSet physics_layer_0/collision_mask
+  // Per-tile custom data (TileSet custom_data_layer_N + TileData custom_data_N).
+  // Layer entries with an empty or duplicate name are dropped with a warning.
+  std::vector<GodotCustomDataLayer> customData;
 };
 
 struct GodotTerrainTile {
@@ -308,12 +343,114 @@ struct GodotTerrainResult {
   std::vector<GodotTerrainTile> tiles;
   std::vector<std::string> warnings;
   std::vector<std::string> terrainNames; // resolved names, index = terrain
+  std::vector<GodotCustomDataLayer> customData; // sanitized layers actually written
 };
 
 GodotTerrainResult autotileToGodotTerrain(const std::vector<AutoTileRule>& rules,
                                           const GodotTerrainOptions& opts = {});
 std::string renderGodotTres(const GodotTerrainResult& r,
                             const GodotTerrainOptions& opts = {});
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): export auto-tile rules as LDtk 1.5.3 auto-layer rules
+// (JSON `AutoRuleDef` objects + optional full `.ldtk` project skeleton).
+//
+// Semantics (verified against LDtk 1.5.3 source: AutoLayerRuleDef.hx matches()):
+//   LDtk pattern cell  0          -> no constraint (skip)
+//   LDtk pattern cell +n (1..999) -> IntGrid value MUST equal n
+//   LDtk pattern cell -n (1..999) -> IntGrid value must NOT equal n   (NOT "empty"!)
+//   LDtk pattern cell -1000001    -> MUST be empty (value == 0, AUTO_LAYER_ANYTHING negated)
+// So our kernel cells map: 0 -> 0, -1 -> -1000001, n>0 -> n. (LDtk's -1 means
+// "not value 1", which is NOT our -1; do not copy raw patterns.)
+//
+// The kernel's `matchValue` center gate becomes the pattern center cell
+// (matchValue>0 -> +matchValue, matchValue==0 -> -1000001). If the input
+// pattern center already constrains a different value the rule can never
+// fire and is skipped with a warning.
+// `outOfBoundsValue` is always 0 so LDtk treats out-of-bounds cells as empty,
+// matching IntGrid::get() == 0. `breakOnMatch` is always true (our
+// first-match-wins == LDtk "lock the cell for later rules").
+// `tileRectsIds` is [[outValue-1]] (LDtk tileId == row-major tileset index).
+// checker/modulo: kernel checker 1 ((x+y) even) -> checker "Horizontal",
+// xModulo=2; checker 2 (x even) / 3 (y even) -> checker "None", mod 2 on that
+// axis; checker combined with explicit modulo cannot be expressed exactly and
+// is exported modulo-only with a warning.
+// Rules that are not square with size 1/3/5/7, have outValue<=0, unsupported
+// pattern values (< -1), or a conflicting center are skipped with a warning.
+// ---------------------------------------------------------------------------
+constexpr int kLdtkPatternAnything = 1000001;
+
+struct LdtkExportOptions {
+  // Rule group (project skeleton only; the rules JSON is a flat array).
+  std::string groupName = "Rules";
+  int groupUid = 1;
+  int firstRuleUid = 1;
+  // Emit a complete `.ldtk` 1.5.3 project skeleton (schema-valid) in addition
+  // to the rules JSON.
+  bool project = false;
+  std::string identifier = "AsepriteExport";
+  std::string levelIdentifier = "Level_0";
+  std::string layerIdentifier = "AutoLayer";
+  std::string tilesetIdentifier = "Tiles";
+  std::string tilesetRelPath = "tiles.png";
+  int gridSize = 16;
+  int tilesetUid = 1;
+  int layerUid = 2;
+  int levelUid = 1;
+  int columns = 8; // tileset columns -> tileset pxWid = columns * gridSize
+  int rows = 8;
+  int levelW = 16, levelH = 16; // level size in cells
+  std::vector<int> intGrid;     // optional level IntGrid values (row-major, empty = zeros)
+  std::vector<std::string> intGridNames; // optional IntGrid value names for 1..N
+};
+
+struct LdtkExportResult {
+  std::string rulesJson;   // JSON array of AutoRuleDef objects
+  std::string projectJson; // full .ldtk project (only when opts.project)
+  int ruleCount = 0;
+  std::vector<std::string> warnings;
+};
+
+LdtkExportResult autotileToLdtk(const std::vector<AutoTileRule>& rules,
+                                const LdtkExportOptions& opts = {});
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): Godot 4 SpriteFrames `.tres` builder. Kernel port of
+// the TypeScript `buildGodotTres` (aseprite-mcp-unified/src/core/godot.ts) so
+// both implementations emit identical documents:
+//   - one AtlasTexture sub-resource per distinct referenced sheet rect (sorted
+//     by rect index), ids AtlasTexture_<rectIndex>;
+//   - animation speed = 1000 / min(durationMs) fps;
+//   - per-frame duration multiplier = durationMs / min(durationMs);
+//   - animations in input order, loops preserved as true/false;
+//   - load_steps = distinct rects + 2.
+// Frame indices are 0-based into `rects` (the Lua binding exposes 1-based).
+// Invalid input sets `error` (non-empty) and leaves `tres` empty; the TS
+// version throws in the same cases.
+// ---------------------------------------------------------------------------
+struct GodotRect {
+  int x = 0, y = 0, w = 0, h = 0;
+};
+
+struct GodotAnimation {
+  std::string name;
+  std::vector<int> frames;        // 0-based indices into rects
+  std::vector<double> durationMs; // parallel to frames, all > 0
+  bool loop = true;
+};
+
+struct GodotSpriteFramesOptions {
+  std::string sheet = "sheet.png"; // res-relative texture file name
+  std::vector<GodotRect> rects;
+  std::vector<GodotAnimation> animations;
+};
+
+struct GodotSpriteFramesResult {
+  std::string tres;
+  std::string error;
+};
+
+GodotSpriteFramesResult buildGodotSpriteFrames(const GodotSpriteFramesOptions& opts);
 
 // Parameter drivers. frame is 0-based, totalFrames >= 1. Both drivers are
 // strictly periodic with period totalFrames.

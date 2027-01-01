@@ -740,6 +740,322 @@ int main()
     expect(tres.find("margins =") == std::string::npos, "tres: no margins when zero");
   }
 
+  // game-fx (2027-01-01): LDtk 1.5.3 AutoRuleDef export.
+  {
+    // Pattern encoding: kernel 0 wildcard -> 0, kernel -1 empty -> -1000001,
+    // n>0 -> n; center wildcard is filled with matchValue; OOB value 0.
+    AutoTileRule r;
+    r.pw = r.ph = 3;
+    r.matchValue = 1;
+    r.outValue = 5;
+    r.pattern = { 0, -1, 0,  1, 0, 0,  0, -1, 0 };
+    r.chance = 0.25;
+    LdtkExportOptions o;
+    o.project = false;
+    const LdtkExportResult res = autotileToLdtk({ r }, o);
+    expect(res.ruleCount == 1 && res.warnings.empty(), "ldtk: one rule exported cleanly");
+    const std::string& j = res.rulesJson;
+    expect(j.find("\"pattern\": [0,-1000001,0,1,1,0,0,-1000001,0]") != std::string::npos,
+           "ldtk: pattern 0/-1/n mapped to 0/-1000001/n and center filled with matchValue");
+    expect(j.find("\"tileRectsIds\": [[4]]") != std::string::npos, "ldtk: tileId = outValue - 1");
+    expect(j.find("\"outOfBoundsValue\": 0") != std::string::npos, "ldtk: OOB value 0");
+    expect(j.find("\"breakOnMatch\": true") != std::string::npos, "ldtk: breakOnMatch true");
+    expect(j.find("\"chance\": 0.25") != std::string::npos, "ldtk: chance preserved");
+    expect(j.find("\"size\": 3") != std::string::npos, "ldtk: size 3");
+    expect(j.find("\"checker\": \"None\"") != std::string::npos, "ldtk: default checker None");
+    expect(j.find("\"perlinActive\": false") != std::string::npos, "ldtk: perlin off");
+
+    // Explicit center equal to matchValue is accepted; conflicting center is skipped.
+    AutoTileRule c = r;
+    c.pattern = { 0, 0, 0,  0, 1, 0,  0, 0, 0 };
+    expect(autotileToLdtk({ c }, o).ruleCount == 1, "ldtk: center == matchValue accepted");
+    AutoTileRule bad = r;
+    bad.pattern = { 0, 0, 0,  0, 2, 0,  0, 0, 0 };
+    const LdtkExportResult resBad = autotileToLdtk({ bad }, o);
+    expect(resBad.ruleCount == 0 && resBad.warnings.size() == 1,
+           "ldtk: conflicting center skipped with warning");
+    // kernel -1 center with matchValue 0 is compatible.
+    AutoTileRule em = r;
+    em.matchValue = 0;
+    em.pattern = { 0, 0, 0,  0, -1, 0,  0, 0, 0 };
+    expect(autotileToLdtk({ em }, o).ruleCount == 1, "ldtk: empty center with matchValue 0 accepted");
+    em.matchValue = 1;
+    expect(autotileToLdtk({ em }, o).ruleCount == 0, "ldtk: empty center with matchValue 1 skipped");
+
+    // Size rules: 1/3/5/7 square accepted; even or too large skipped.
+    AutoTileRule s5 = r;
+    s5.pw = s5.ph = 5;
+    s5.pattern.assign(25, 0);
+    s5.pattern[12] = 1;
+    expect(autotileToLdtk({ s5 }, o).ruleCount == 1, "ldtk: 5x5 accepted");
+    AutoTileRule s1 = r;
+    s1.pw = s1.ph = 1;
+    s1.pattern = { 1 };
+    expect(autotileToLdtk({ s1 }, o).ruleCount == 1, "ldtk: 1x1 accepted");
+    AutoTileRule s4 = r;
+    s4.pw = s4.ph = 4;
+    s4.pattern.assign(16, 0);
+    expect(autotileToLdtk({ s4 }, o).ruleCount == 0, "ldtk: 4x4 skipped");
+    AutoTileRule s9 = r;
+    s9.pw = s9.ph = 9;
+    s9.pattern.assign(81, 0);
+    expect(autotileToLdtk({ s9 }, o).ruleCount == 0, "ldtk: 9x9 skipped");
+    AutoTileRule rect = r;
+    rect.pw = 3; rect.ph = 5;
+    rect.pattern.assign(15, 0);
+    expect(autotileToLdtk({ rect }, o).ruleCount == 0, "ldtk: non-square skipped");
+    AutoTileRule zeroOut = r;
+    zeroOut.outValue = 0;
+    expect(autotileToLdtk({ zeroOut }, o).ruleCount == 0, "ldtk: outValue 0 skipped");
+    AutoTileRule negPat = r;
+    negPat.pattern = { 0, -2, 0,  0, 1, 0,  0, 0, 0 };
+    expect(autotileToLdtk({ negPat }, o).ruleCount == 0, "ldtk: pattern -2 skipped");
+
+    // checker / modulo mapping.
+    AutoTileRule ch1 = r;
+    ch1.checker = 1;
+    const std::string j1 = autotileToLdtk({ ch1 }, o).rulesJson;
+    expect(j1.find("\"checker\": \"Horizontal\"") != std::string::npos &&
+           j1.find("\"xModulo\": 2") != std::string::npos &&
+           j1.find("\"yModulo\": 1") != std::string::npos,
+           "ldtk: checker 1 -> Horizontal xModulo 2");
+    AutoTileRule ch2 = r;
+    ch2.checker = 2;
+    const std::string j2 = autotileToLdtk({ ch2 }, o).rulesJson;
+    expect(j2.find("\"checker\": \"None\"") != std::string::npos &&
+           j2.find("\"xModulo\": 2") != std::string::npos,
+           "ldtk: checker 2 -> None xModulo 2");
+    AutoTileRule ch3 = r;
+    ch3.checker = 3;
+    const std::string j3 = autotileToLdtk({ ch3 }, o).rulesJson;
+    expect(j3.find("\"yModulo\": 2") != std::string::npos, "ldtk: checker 3 -> yModulo 2");
+    AutoTileRule mix = r;
+    mix.checker = 1; mix.modX = 3; mix.modOffsetX = 1;
+    const LdtkExportResult resMix = autotileToLdtk({ mix }, o);
+    expect(resMix.warnings.size() == 1 &&
+           resMix.rulesJson.find("\"xModulo\": 3") != std::string::npos &&
+           resMix.rulesJson.find("\"xOffset\": 1") != std::string::npos &&
+           resMix.rulesJson.find("\"checker\": \"None\"") != std::string::npos,
+           "ldtk: checker+modulo degrades to modulo-only with warning");
+
+    // Project skeleton: groups by groupId, IntGrid values, auto tiles.
+    AutoTileRule a = r;
+    a.chance = 1.0;
+    a.groupId = 0; a.outValue = 1; a.matchValue = 1;
+    a.pattern = { 0, 0, 0,  0, 1, 0,  0, 0, 0 };
+    AutoTileRule b = r;
+    b.chance = 1.0;
+    b.groupId = 7; b.outValue = 3; b.matchValue = 2;
+    b.pattern = { 0, 0, 0,  0, 2, 0,  0, 0, 0 };
+    LdtkExportOptions po;
+    po.project = true;
+    po.gridSize = 8;
+    po.columns = 4; po.rows = 4;
+    po.levelW = 3; po.levelH = 3;
+    po.intGrid = { 1, 0, 2,  0, 1, 0,  0, 2, 0 };
+    po.intGridNames = { "Grass", "Dirt" };
+    po.tilesetRelPath = "art/tiles.png";
+    const LdtkExportResult pres = autotileToLdtk({ a, b }, po);
+    const std::string& pj = pres.projectJson;
+    expect(!pj.empty() && pres.ruleCount == 2, "ldtk project: emitted");
+    expect(pj.find("\"jsonVersion\": \"1.5.3\"") != std::string::npos, "ldtk project: jsonVersion");
+    expect(pj.find("\"__type\": \"IntGrid\"") != std::string::npos, "ldtk project: IntGrid layer");
+    expect(pj.find("\"autoRuleGroups\": [") != std::string::npos, "ldtk project: autoRuleGroups");
+    expect(pj.find("\"name\": \"Rules\"") != std::string::npos &&
+           pj.find("\"name\": \"Rules 7\"") != std::string::npos,
+           "ldtk project: one group per distinct groupId");
+    expect(pj.find("\"identifier\": \"Grass\"") != std::string::npos &&
+           pj.find("\"identifier\": \"Dirt\"") != std::string::npos,
+           "ldtk project: intGridValues names");
+    expect(pj.find("\"relPath\": \"art/tiles.png\"") != std::string::npos,
+           "ldtk project: tileset relPath");
+    expect(pj.find("\"intGridCsv\": [1,0,2,0,1,0,0,2,0]") != std::string::npos,
+           "ldtk project: intGridCsv");
+    // Painted cells: (0,0)=1 -> outValue 1 -> tid 0; (1,1)=1 -> tid 0; (2,2)=0 none;
+    // (2,0)=2 -> outValue 3 -> tid 2; (1,2)=2 -> tid 2. 4 auto tiles, 8px grid.
+    size_t tiles = 0;
+    for (size_t pos = pj.find("\"px\": ["); pos != std::string::npos;
+         pos = pj.find("\"px\": [", pos + 1))
+      ++tiles;
+    expect(tiles == 4, "ldtk project: autoLayerTiles count matches kernel");
+    expect(pj.find("\"t\": 2, \"d\": [2]") != std::string::npos,
+           "ldtk project: tile t = outValue-1 placed at d index");
+    expect(pj.find("\"src\": [16, 0]") != std::string::npos,
+           "ldtk project: src px = (tid % columns)*grid");
+    expect(pres.warnings.empty(), "ldtk project: no warnings");
+
+    // Invalid project options -> warning, empty outputs.
+    LdtkExportOptions badOpts;
+    badOpts.gridSize = 0;
+    const LdtkExportResult badRes = autotileToLdtk({ r }, badOpts);
+    expect(badRes.warnings.size() == 1 && badRes.rulesJson.empty(), "ldtk: invalid options warned");
+  }
+
+  // game-fx (2027-01-01): Godot TileSet physics/custom data + SpriteFrames.
+  {
+    AutoTileRule r;
+    r.pw = r.ph = 3;
+    r.matchValue = 1;
+    r.outValue = 9;
+    r.pattern = { -1, 0, -1,  1, 1, 0,  1, 1, 0 };
+    AutoTileRule r2 = r;
+    r2.outValue = 10;
+
+    GodotTerrainOptions o;
+    o.columns = 8;
+    o.collision = true;
+    o.oneWay = true;
+    o.oneWayMargin = 0.5;
+    o.collisionLayer = 2;
+    o.collisionMask = 4;
+    {
+      GodotCustomDataLayer L;
+      L.name = "terrain";
+      L.type = GodotCustomDataType::Int;
+      L.values.push_back({ 9, "0" });
+      L.hasDefault = true;
+      L.defaultValue = "1";
+      o.customData.push_back(L);
+      GodotCustomDataLayer S;
+      S.name = "label";
+      S.type = GodotCustomDataType::String;
+      S.values.push_back({ 9, "grass" });
+      o.customData.push_back(S);
+      // Invalid layers: empty name and duplicate name are dropped with warnings.
+      GodotCustomDataLayer bad;
+      bad.name = "";
+      o.customData.push_back(bad);
+      GodotCustomDataLayer dup;
+      dup.name = "terrain";
+      o.customData.push_back(dup);
+    }
+    const GodotTerrainResult res = autotileToGodotTerrain({ r, r2 }, o);
+    expect(res.warnings.size() == 2, "godot physics/custom: two sanitize warnings");
+    expect(res.customData.size() == 2, "godot physics/custom: two valid layers kept");
+    const std::string tres = renderGodotTres(res, o);
+    expect(tres.find("0:1/0/physics_layer_0/polygons_count = 1") != std::string::npos,
+           "godot physics: polygons_count");
+    expect(tres.find("0:1/0/physics_layer_0/polygon_0/points = PackedVector2Array(0, 0, 16, 0, 16, 16, 0, 16)") != std::string::npos,
+           "godot physics: full-tile quad points");
+    expect(tres.find("0:1/0/physics_layer_0/polygon_0/one_way = true") != std::string::npos,
+           "godot physics: one_way");
+    expect(tres.find("0:1/0/physics_layer_0/polygon_0/one_way_margin = 0.5") != std::string::npos,
+           "godot physics: one_way_margin");
+    expect(tres.find("physics_layer_0/collision_layer = 2") != std::string::npos,
+           "godot physics: collision_layer");
+    expect(tres.find("physics_layer_0/collision_mask = 4") != std::string::npos,
+           "godot physics: collision_mask");
+    expect(tres.find("custom_data_layer_0/name = \"terrain\"") != std::string::npos,
+           "godot custom: layer 0 name");
+    expect(tres.find("custom_data_layer_0/type = 2") != std::string::npos,
+           "godot custom: layer 0 type Int");
+    expect(tres.find("custom_data_layer_1/name = \"label\"") != std::string::npos,
+           "godot custom: layer 1 name");
+    expect(tres.find("custom_data_layer_1/type = 4") != std::string::npos,
+           "godot custom: layer 1 type String");
+    expect(tres.find("0:1/0/custom_data_0 = 0") != std::string::npos,
+           "godot custom: value from outValue map");
+    expect(tres.find("0:1/0/custom_data_1 = \"grass\"") != std::string::npos,
+           "godot custom: string value quoted");
+    expect(tres.find("1:1/0/custom_data_0 = 1") != std::string::npos,
+           "godot custom: default fallback for outValue 10");
+    expect(tres.find("1:1/0/custom_data_1 =") == std::string::npos,
+           "godot custom: no default -> key omitted");
+    // Without collision the physics layer is absent.
+    GodotTerrainOptions o2 = o;
+    o2.collision = false;
+    const std::string tres2 = renderGodotTres(res, o2);
+    expect(tres2.find("physics_layer_0") == std::string::npos,
+           "godot physics: no physics lines when collision=false");
+    // Layer numbering follows sanitized index: two kept layers -> only 0/1.
+    expect(tres.find("custom_data_layer_2") == std::string::npos,
+           "godot custom: dropped layer occupies no index");
+  }
+
+  {
+    GodotSpriteFramesOptions so;
+    so.sheet = "sheet.png";
+    so.rects = { { 0, 0, 16, 16 }, { 16, 0, 16, 32 } };
+    GodotAnimation walk;
+    walk.name = "walk";
+    walk.frames = { 0, 1 };
+    walk.durationMs = { 100, 250 };
+    walk.loop = true;
+    GodotAnimation idle;
+    idle.name = "idle";
+    idle.frames = { 0 };
+    idle.durationMs = { 200 };
+    idle.loop = false;
+    so.animations = { walk, idle };
+    const GodotSpriteFramesResult sr = buildGodotSpriteFrames(so);
+    expect(sr.error.empty(), "godot frames: valid input has no error");
+    const std::string expected =
+      "[gd_resource type=\"SpriteFrames\" load_steps=4 format=3]\n\n"
+      "[ext_resource type=\"Texture2D\" path=\"res://sheet.png\" id=\"1\"]\n\n"
+      "[sub_resource type=\"AtlasTexture\" id=\"AtlasTexture_0\"]\n"
+      "atlas = ExtResource(\"1\")\n"
+      "region = Rect2(0, 0, 16, 16)\n\n"
+      "[sub_resource type=\"AtlasTexture\" id=\"AtlasTexture_1\"]\n"
+      "atlas = ExtResource(\"1\")\n"
+      "region = Rect2(16, 0, 16, 32)\n\n"
+      "[resource]\n"
+      "animations = [{\n"
+      "\"frames\": [{\n"
+      "\"duration\": 1,\n"
+      "\"texture\": SubResource(\"AtlasTexture_0\")\n"
+      "}, {\n"
+      "\"duration\": 2.5,\n"
+      "\"texture\": SubResource(\"AtlasTexture_1\")\n"
+      "}],\n"
+      "\"loop\": true,\n"
+      "\"name\": &\"walk\",\n"
+      "\"speed\": 10\n"
+      "}, {\n"
+      "\"frames\": [{\n"
+      "\"duration\": 1,\n"
+      "\"texture\": SubResource(\"AtlasTexture_0\")\n"
+      "}],\n"
+      "\"loop\": false,\n"
+      "\"name\": &\"idle\",\n"
+      "\"speed\": 5\n"
+      "}]\n";
+    expect(sr.tres == expected, "godot frames: exact golden output (matches TS builder format)");
+    if (sr.tres != expected) std::fprintf(stderr, "--- got ---\n%s\n", sr.tres.c_str());
+
+    // Name escaping (same as TS escName: backslash + quote).
+    GodotSpriteFramesOptions esc = so;
+    esc.animations[0].name = "a\"b\\c";
+    const GodotSpriteFramesResult escr = buildGodotSpriteFrames(esc);
+    expect(escr.tres.find("\"name\": &\"a\\\"b\\\\c\"") != std::string::npos,
+           "godot frames: name escaped");
+
+    // Errors mirror the TS builder's throws.
+    GodotSpriteFramesOptions bad = so;
+    bad.rects.clear();
+    expect(buildGodotSpriteFrames(bad).error == "no sheet frames", "godot frames: no sheet frames");
+    bad = so;
+    bad.animations.clear();
+    expect(buildGodotSpriteFrames(bad).error == "no animations", "godot frames: no animations");
+    bad = so;
+    bad.animations[0].durationMs.pop_back();
+    expect(buildGodotSpriteFrames(bad).error.find("length mismatch") != std::string::npos,
+           "godot frames: length mismatch");
+    bad = so;
+    bad.animations[0].frames.push_back(9);
+    bad.animations[0].durationMs.push_back(10);
+    expect(buildGodotSpriteFrames(bad).error.find("out of range") != std::string::npos,
+           "godot frames: out of range");
+    bad = so;
+    bad.animations[0].durationMs[0] = 0;
+    expect(buildGodotSpriteFrames(bad).error.find("duration must be > 0") != std::string::npos,
+           "godot frames: zero duration");
+    bad = so;
+    bad.animations[0].frames.clear();
+    bad.animations[0].durationMs.clear();
+    expect(buildGodotSpriteFrames(bad).error.find("is empty") != std::string::npos,
+           "godot frames: empty animation");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

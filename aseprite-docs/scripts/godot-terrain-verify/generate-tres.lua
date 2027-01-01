@@ -66,5 +66,52 @@ local res2 = fxd.autotile_godot({ { matchValue = 1, outValue = 2, chance = 0.5 }
 assert(#res2.warnings == 1, "chance warning expected, got " .. #res2.warnings)
 assert(#res2.tiles == 1, "dynamic rule still exports a tile")
 
-print("OK: autotile_godot smoke passed; wrote " .. out)
+-- 2027-01-01: physics collision polygon + custom data layers -> tiles_physics.tres
+local res3 = fxd.autotile_godot(rules, {
+  texture = "res://art/tiles.png",
+  tileW = 16, tileH = 16, columns = 4,
+  terrainNames = { "Grass", "Dirt" },
+  collision = true, oneWay = true, oneWayMargin = 0.5,
+  collisionLayer = 2, collisionMask = 4,
+  customData = {
+    { name = "terrain", type = "int", values = { [1] = 0, [4] = 1 } },
+    { name = "label", type = "string", values = { [1] = "grass", [4] = "dirt" } },
+  },
+})
+assert(#res3.warnings == 0, "physics/customData export has no warnings, got " .. #res3.warnings)
+contains(res3.tres, "0:0/0/physics_layer_0/polygons_count = 1", "physics polygons_count")
+contains(res3.tres, "0:0/0/physics_layer_0/polygon_0/points = PackedVector2Array(0, 0, 16, 0, 16, 16, 0, 16)", "physics points")
+contains(res3.tres, "physics_layer_0/collision_layer = 2", "collision_layer")
+contains(res3.tres, "custom_data_layer_0/name = \"terrain\"", "custom data 0 name")
+contains(res3.tres, "3:0/0/custom_data_1 = \"dirt\"", "custom data string value")
+local out3 = "aseprite-docs/scripts/godot-terrain-verify/art/tiles_physics.tres"
+local f3 = assert(io.open(out3, "w"))
+f3:write(res3.tres)
+f3:close()
+
+-- 2027-01-01: SpriteFrames .tres (kernel port of TS buildGodotTres) -> sprites.tres
+local res4 = fxd.godot_sprites({
+  sheet = "art/tiles.png",
+  rects = {
+    { x = 0, y = 0, w = 16, h = 16 },
+    { x = 16, y = 0, w = 16, h = 16 },
+    { x = 48, y = 0, w = 16, h = 16 },
+  },
+  anims = {
+    { name = "walk", frames = { 1, 2 }, durations = { 100, 250 }, loop = true },
+    { name = "idle", frames = { 1 }, durations = { 200 }, loop = false },
+  },
+})
+contains(res4.tres, '[gd_resource type="SpriteFrames" load_steps=4 format=3]', "SpriteFrames header")
+contains(res4.tres, "animations = [{", "SpriteFrames animations")
+local out4 = "aseprite-docs/scripts/godot-terrain-verify/art/sprites.tres"
+local f4 = assert(io.open(out4, "w"))
+f4:write(res4.tres)
+f4:close()
+
+-- godot_sprites validation errors surface as Lua errors.
+local okBad, errBad = pcall(fxd.godot_sprites, { rects = {}, anims = {} })
+assert(not okBad and string.find(errBad, "no sheet frames", 1, true), "empty rects must raise")
+
+print("OK: autotile_godot smoke passed; wrote " .. out .. ", " .. out3 .. ", " .. out4)
 return "OK"
