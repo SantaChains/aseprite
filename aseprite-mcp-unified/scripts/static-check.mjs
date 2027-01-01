@@ -293,7 +293,11 @@ async function main() {
         for (const n of names) if (!ALLOWED_GLOBALS.has(n)) errors.push(`${rel}: new _G export '${n}' is not in ALLOWED_GLOBALS`);
       }
     }
-    const LUA_HINT = /\b(local|spr|app\.|cel|function|Image|Color)\b/;
+    // "Is this a Lua template?" must NOT be a guess from a few hint words: a
+    // template like `ok_result({ label = "${args.label}" })` contains none of
+    // local/spr/app./function yet embeds a raw user string in a Lua statement
+    // (verified: the gate passed it silently). Match any Lua statement feature.
+    const LUA_HINT = /\b(local|spr|app\.|cel|function|Image|Color|ok_result|error|return|pcall|then|end|nil|true|false|ipairs|pairs|math|table|string|Point|Rectangle)\b|--|==|~=|\(\)/;
     for (const span of spans) {
       if (!span.templateText || !LUA_HINT.test(span.templateText)) continue;
       for (const m of span.expr.matchAll(/\bargs\.([A-Za-z_0-9]+)\b/g)) {

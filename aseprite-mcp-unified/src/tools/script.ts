@@ -19,6 +19,7 @@ export const runLuaTool: ToolDef = {
     "Tag quirk (this build): spr:newTag(from, to) takes frames only and defaults the name to 'Tag' — use " +
     "new_tag(spr, from, to, name, direction) or assign tag.name yourself; tags ending on the last frame grow when you add frames. " +
     "Colors: build with Color{r=,g=,b=,a=} or parse_color('#hex') — this build has no app.color. " +
+    "Cel image contract: `local img, wb = cel_img(cel)` returns a COPY plus a writeback closure — draw with pset(img, ...) then CALL wb() (`cel.image = img`) or every pixel lands in the discarded copy and nothing commits. " +
     "WARNING: runs unrestricted code on the host — only pass scripts you trust.",
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   schema: {
