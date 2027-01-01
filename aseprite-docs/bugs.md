@@ -1632,3 +1632,13 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 - A5 `Palette:sort`/`spr:remapPalette`（MCP 的 `sort_palette`/`remap_colors` 是 Lua 循环）。
 - A2 `fxd.filter(img, name, opts)` 带返回值的离线滤镜。
 - U2 洋葱皮参数化（`ToggleOnionSkin` 对 Lua 不可达）；A4 笔刷扩展；U1 Dock 面板。
+
+### 能力增强续（2027-01-01）：A1 命令发现落地
+
+- **A1 `fxd.commands()` / `fxd.commandEnabled(id)`**（方案 §一.A1）| 已实现（源码 + 真机 + lua-api 重生成）
+  - 实测前提：`app.command` 的 `__index` 是函数不可枚举；112 个已知 id 探测 48 个不可达。
+  - 实现：`Commands::instance()->getAllIds()`（上游 public API，零侵入）→ 字节序排序数组；`commandEnabled` 用 `Command::isEnabled`，未知 id 返回 `nil`（区分"存在但禁用"与"不存在"）。本机 183 个命令，全部可经 `app.command[id]` 解析（183/183 实测）。
+  - `listOps` 契约保持 8 项纯数组：内省函数（listOps/listNamespaces/commands/commandEnabled）与命名空间排除在外。
+  - 教训入档：Lua 字符串 `<` 是 `strcoll`（locale 感知，Windows 中文 collation 大小写不敏感），**不是字节序**——验证字节序排序必须手写字节比较，用 `<` 会误报（实测 `SelectionAsGrid`/`SelectTile` 在两种规则下顺序相反，各自都对）。
+  - `lua-api/` 重生成；`npm run check` 42 文件 299/299。
+  - 参数名枚举暂不做：`NewParams::m_params` 是 private，需给上游 `new_params.h` 加虚方法（侵入），收益边际；`fxd.commands()` 已解决"发现"的根本问题。
