@@ -11,6 +11,7 @@
 #include "app/context.h"
 #include "app/doc.h"
 #include "app/commands/command.h"
+#include "app/commands/commands.h"
 #include "app/commands/new_params.h"
 #include "app/commands/params.h"
 #include "app/ini_file.h"
@@ -73,6 +74,73 @@ std::string timestampNow()
                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
                 tm.tm_hour, tm.tm_min, tm.tm_sec);
   return buf;
+}
+
+// Convert a Lua literal (as stored in StepParam / paramsLua) into the string
+// form expected by ParamBase::fromString / legacy Params::set.
+std::string luaLiteralToParamString(const std::string& lit)
+{
+  if (lit.size() >= 2 && lit.front() == '"' && lit.back() == '"') {
+    std::string out;
+    for (size_t i = 1; i + 1 < lit.size(); ++i) {
+      if (lit[i] == '\\' && i + 2 < lit.size()) {
+        const char c = lit[++i];
+        switch (c) {
+          case 'n': out += '\n'; break;
+          case 'r': out += '\r'; break;
+          case 't': out += '\t'; break;
+          default: out += c; break;
+        }
+      }
+      else {
+        out += lit[i];
+      }
+    }
+    return out;
+  }
+  return lit;
+}
+
+// Minimal `key = literal, ...` splitter for legacy/manual steps (NewParams
+// steps carry structured Step.params and never need this).
+std::vector<std::pair<std::string, std::string>> parseParamsLua(
+  const std::string& body)
+{
+  std::vector<std::pair<std::string, std::string>> out;
+  size_t i = 0;
+  const auto skipSpace = [&] {
+    while (i < body.size() && std::isspace((unsigned char)body[i])) ++i;
+  };
+  while (i < body.size()) {
+    skipSpace();
+    if (i >= body.size()) break;
+    const size_t ks = i;
+    while (i < body.size() &&
+           (std::isalnum((unsigned char)body[i]) || body[i] == '_')) ++i;
+    const std::string key = body.substr(ks, i - ks);
+    skipSpace();
+    if (i >= body.size() || body[i] != '=' || key.empty()) break;
+    ++i;
+    skipSpace();
+    const size_t vs = i;
+    int depth = 0;
+    bool inStr = false;
+    while (i < body.size()) {
+      const char c = body[i];
+      if (inStr) {
+        if (c == '\\' && i + 1 < body.size()) { i += 2; continue; }
+        if (c == '"') inStr = false;
+      }
+      else if (c == '"') inStr = true;
+      else if (c == '{' || c == '[' || c == '(') ++depth;
+      else if (c == '}' || c == ']' || c == ')') --depth;
+      else if (c == ',' && depth == 0) break;
+      ++i;
+    }
+    out.push_back({ key, body.substr(vs, i - vs) });
+    if (i < body.size() && body[i] == ',') ++i;
+  }
+  return out;
 }
 
 } // namespace
@@ -279,6 +347,10 @@ void MacroRecorder::onCommandExecuted(const Command* command,
 {
   if (!command)
     return;
+  // T1: never log the repeat action itself - otherwise pressing Repeat Last
+  // Command repeatedly would re-run RepeatLastCommand in a loop.
+  if (command->id() == "RepeatLastCommand")
+    return;
 
   Step st;
   st.commandId = command->id();
@@ -332,6 +404,97 @@ void MacroRecorder::onCommandExecuted(const Command* command,
   pushHistory(std::move(st));
   if (m_recording)
     m_steps.push_back(std::move(hist));
+}
+
+void MacroRecorder::clearHistory()
+{
+  m_history.clear();
+}
+
+MacroRecorder::RepeatResult MacroRecorder::repeatFromHistory(
+  int n, const std::map<std::string, std::string>& overrides)
+{
+  RepeatResult res;
+  if (n < 1) {
+    res.error = "n must be >= 1";
+    return res;
+  }
+
+  // Defensive: ignore RepeatLastCommand itself even if an old build logged one.
+  std::vector<Step> pool;
+  pool.reserve(m_history.size());
+  for (const auto& st : m_history)
+    if (st.commandId != "RepeatLastCommand")
+      pool.push_back(st);
+
+  if (int(pool.size()) < n) {
+    res.error = "history has fewer than " + std::to_string(n) + " commands";
+    return res;
+  }
+
+  Context* ctx = App::instance() ? App::instance()->context() : nullptr;
+  if (!ctx) {
+    res.error = "no app context";
+    return res;
+  }
+
+  const size_t first = pool.size() - size_t(n);
+  for (size_t hi = first; hi < pool.size(); ++hi) {
+    const Step& st = pool[hi];
+    res.commandId = st.commandId;
+    if (st.interactive) {
+      res.error = st.commandId + " requires interactive dialog input";
+      return res;
+    }
+    Command* cmd = Commands::instance()->byId(st.commandId.c_str());
+    if (!cmd) {
+      res.error = "unknown command " + st.commandId;
+      return res;
+    }
+    if (!cmd->isEnabled(ctx)) {
+      res.error = st.commandId + " is disabled";
+      return res;
+    }
+
+    std::map<std::string, std::string> merged;
+    if (st.params.empty()) {
+      for (const auto& kv : parseParamsLua(st.paramsLua))
+        merged[kv.first] = kv.second;
+    }
+    else {
+      for (const auto& p : st.params)
+        merged[p.id] = p.luaLiteral;
+    }
+    for (const auto& kv : overrides)
+      merged[kv.first] = kv.second;
+
+    // Explicit ui = true (from a manual/legacy interactive step) cannot be
+    // repeated blindly: fail with a clear reason instead of opening a dialog.
+    if (merged["ui"] == "true") {
+      res.error = st.commandId + " requires interactive dialog input";
+      return res;
+    }
+
+    // Force the programmatic path for NewParams commands so a repeat never
+    // pops up a dialog unless the recorded step was explicitly interactive.
+    if (const auto* cnp = dynamic_cast<const CommandWithNewParamsBase*>(cmd);
+        cnp && cnp->hasParamId("ui") && !merged.count("ui"))
+      merged["ui"] = "false";
+
+    Params p;
+    for (const auto& kv : merged) {
+      const std::string val = luaLiteralToParamString(kv.second);
+      p.set(kv.first.c_str(), val.c_str());
+    }
+
+    ctx->executeCommand(cmd, p);
+    if (ctx->commandResult().type() != CommandResult::kOk) {
+      res.error = st.commandId + " failed";
+      return res;
+    }
+  }
+  res.ok = true;
+  return res;
 }
 
 std::string MacroRecorder::generateLua(bool wrapTransaction,

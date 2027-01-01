@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,21 @@ public:
   // Copy the last `n` history entries into the step list (so work done
   // without recording can still become a macro). Returns how many appended.
   int recordFromHistory(int n);
+
+  // T1 "repeat last command" (with optional per-id overrides, id -> Lua
+  // literal string). Runs the last n history commands directly through
+  // Context::executeCommand in the CURRENT context (selection / fg color /
+  // layer / frame are untouched - that is the point of a micro-adjustment).
+  // Interactive steps fail explicitly instead of blindly reopening dialogs.
+  // The repeat action itself is never appended to history (no self-recursion).
+  struct RepeatResult {
+    bool ok = false;
+    std::string commandId;
+    std::string error;
+  };
+  RepeatResult repeatFromHistory(
+    int n, const std::map<std::string, std::string>& overrides = {});
+  void clearHistory();
 
   // Generated Lua script (header comment + optional state-restore block +
   // recorded steps). When wrapTransaction, the body is wrapped in

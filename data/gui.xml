@@ -41,6 +41,7 @@
       <key command="Redo" shortcut="Ctrl+Y" mac="Cmd+Y" />
       <key command="Redo" shortcut="Ctrl+R" mac="Cmd+R" />
       <key command="Redo" shortcut="Ctrl+Shift+Z" mac="Cmd+Shift+Z" />
+      <key command="RepeatLastCommand" shortcut="Ctrl+Shift+Y" mac="Cmd+Shift+Y" /> <!-- game-fx -->
       <key command="Cut" shortcut="Ctrl+X" mac="Cmd+X" />
       <key command="Cut" shortcut="Shift+Del" />
       <key command="Copy" shortcut="Ctrl+C" mac="Cmd+C" />
@@ -751,6 +752,7 @@
         <item command="Undo" text="@.edit_undo" />
         <item command="Redo" text="@.edit_redo" />
         <item command="UndoHistory" text="@.edit_undo_history" group="edit_undo" />
+        <item command="RepeatLastCommand" text="Repeat Last Command" group="edit_repeat" /> <!-- game-fx -->
         <separator group="edit_clipboard" />
         <item command="Cut" text="@.edit_cut" />
         <item command="Copy" text="@.edit_copy" />

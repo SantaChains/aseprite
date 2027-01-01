@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cmath>
 #include <climits>
+#include <map>
 #include <string>
 #include <cstdio>
 #include <vector>
@@ -1377,6 +1378,110 @@ const luaL_Reg kMacroFunctions[] = {
 };
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-01): fxd.again - T1 "repeat last command, with optional
+// overrides". Reuses the structured history ring; no state normalization so
+// micro-adjustments apply to the current selection / fg color / layer / frame.
+// (`repeat` is a Lua reserved word, so `fxd.repeat.last` is not valid Lua.)
+// ---------------------------------------------------------------------------
+
+std::string repeatLuaQuote(const std::string& s)
+{
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\%03d", int(c));
+          out += buf;
+        }
+        else out.push_back(char(c));
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::map<std::string, std::string> repeatOverridesFromLua(lua_State* L, int idx)
+{
+  std::map<std::string, std::string> out;
+  if (!lua_istable(L, idx))
+    return out;
+  lua_pushnil(L);
+  while (lua_next(L, idx) != 0) {
+    if (const char* k = lua_tostring(L, -2)) {
+      std::string lit;
+      if (lua_type(L, -1) == LUA_TSTRING) {
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -1, &len);
+        lit = repeatLuaQuote(std::string(s ? s : "", len));
+      }
+      else {
+        const char* s = luaL_tolstring(L, -1, nullptr);
+        lit = s ? s : "";
+        lua_pop(L, 1);
+      }
+      out[k] = lit;
+    }
+    lua_pop(L, 1);
+  }
+  return out;
+}
+
+int FxRepeat_run(lua_State* L, int n, int overridesIdx)
+{
+  const auto ov = repeatOverridesFromLua(L, overridesIdx);
+  const auto res = app::MacroRecorder::instance().repeatFromHistory(n, ov);
+  lua_pushboolean(L, res.ok);
+  if (!res.ok)
+    lua_pushstring(L, res.error.c_str());
+  return res.ok ? 1 : 2;
+}
+
+// fxd.again.last([overrides]) -> true | false, error
+int FxRepeat_last(lua_State* L)
+{
+  return FxRepeat_run(L, 1, 1);
+}
+
+// fxd.again.lastN(n, [overrides]) -> true | false, error
+int FxRepeat_lastN(lua_State* L)
+{
+  const lua_Integer n = luaL_checkinteger(L, 1);
+  return FxRepeat_run(L, int(n), 2);
+}
+
+// fxd.again.info() -> commandId|nil (last history entry for verification)
+int FxRepeat_info(lua_State* L)
+{
+  const auto& hist = app::MacroRecorder::instance().history();
+  if (hist.empty())
+    lua_pushnil(L);
+  else
+    lua_pushstring(L, hist.back().commandId.c_str());
+  return 1;
+}
+
+int FxRepeat_clear(lua_State* L)
+{
+  app::MacroRecorder::instance().clearHistory();
+  return 0;
+}
+
+const luaL_Reg kRepeatFunctions[] = {
+  { "last",  FxRepeat_last  },
+  { "lastN", FxRepeat_lastN },
+  { "info",  FxRepeat_info  },
+  { "clear", FxRepeat_clear },
+  { nullptr, nullptr },
+};
+
+// ---------------------------------------------------------------------------
 // game-fx (2027-01-01): fxd.palette - palette sort permutation + fast pixel
 // remap. These walk the image buffer row-by-row (getPixelAddress) so indexed
 // remaps are a byte LUT per pixel and RGB remaps a per-pixel compare, instead
@@ -1519,6 +1624,7 @@ const luaL_Reg kFunctions[] = {
   { "color",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { "palette",  nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { "macro",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
+  { "again",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { nullptr, nullptr },
 };
 
@@ -1578,6 +1684,9 @@ void register_fxd_module(lua_State* L)
   lua_newtable(L);
   luaL_setfuncs(L, kMacroFunctions, 0);
   lua_setfield(L, -2, "macro");
+  lua_newtable(L);
+  luaL_setfuncs(L, kRepeatFunctions, 0);
+  lua_setfield(L, -2, "again");
   lua_pushvalue(L, -1);
   lua_setglobal(L, "fxd");
   lua_pop(L, 1);

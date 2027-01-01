@@ -125,6 +125,7 @@ FOR_EACH_COMMAND(RemoveLayer)
 FOR_EACH_COMMAND(RemoveSlice)
 FOR_EACH_COMMAND(ReopenClosedFile)
 FOR_EACH_COMMAND(RepeatLastExport)
+FOR_EACH_COMMAND(RepeatLastCommand) // game-fx: T1 repeat last command
 FOR_EACH_COMMAND(ReplaceColor)
 FOR_EACH_COMMAND(ReselectMask)
 FOR_EACH_COMMAND(ReverseFrames)

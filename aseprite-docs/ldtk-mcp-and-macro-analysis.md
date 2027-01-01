@@ -175,16 +175,16 @@ app.command.SpriteSize{ height = P.height, scaleX = P.scaleX, scaleY = P.scaleY,
 
 **T0（已落地，零成本）**：不改代码。常驻 history 环 + 参数化已经覆盖「事后微调」——只要愿意跑一段脚本。
 
-**T1（推荐做，成本 S）**：新增「重复上一个命令，可带覆盖参数」。
+**T1（已落地，提交见下）**：新增「重复上一个命令，可带覆盖参数」。
 
-- 原生命令 `RepeatLastCommand`（`src/fork/cmd_repeat_last.cpp`），File/Edit 菜单 + 可绑快捷键（建议 `Ctrl+Shift+Y`，避开 Aseprite 现有撤销/重做）；`isListed=true`。
-- Lua API：`fxd.repeat.last([overrides]) -> boolean`，以及 `fxd.repeat.lastN(n, [overrides]) -> boolean`（可选，重复最后 N 条）。
-- 实现直接复用 `MacroRecorder::history()` 的 `Step`（含 `params` 三元组）与 `CommandsList` 按 id 查 Command + `fromLua` 构造 `NewParams`；覆盖表合并进原参数后调用 `Context::executeCommand`。
+- 原生命令 `RepeatLastCommand`（`src/fork/cmd_repeat_last.cpp`），Edit > Repeat Last Command + 快捷键 `Ctrl+Shift+Y`（避开 Aseprite 的 Ctrl+Y=Redo）；`isListed=true`，支持 `app.command.RepeatLastCommand{width=48}` 覆盖参数。
+- Lua API：`fxd.again.last([overrides]) -> true | false, error`、`fxd.again.lastN(n[, overrides])`、`fxd.again.info() -> commandId|nil`、`fxd.again.clear()`。**`repeat` 是 Lua 保留字**，不能写 `fxd.repeat.last`，故命名空间定为 `again`。
+- 实现复用 `MacroRecorder::history()` 的 `Step`（NewParams 用结构化 `params`，legacy/manual 用 `parseParamsLua` 解析 `paramsLua`），按 id 查 `Commands::instance()->byId()`，合并覆盖表后以 `Params::set` 走 `ParamBase::fromString` → `Context::executeCommand`（与 `app.command.X{...}` 等价的程序化路径，NewParams 自动补 `ui = false`）。
 - 行为约定：
   - **不做状态归一化**：微调是在当前文档/当前选区/当前前景色上原地重跑，restore 块会破坏这个意图；
-  - `ui=true` 的交互步骤（未回写参数的旧对话框命令）不盲重放，返回 `false` 并提示「该命令需交互输入」，或可选重开对话框；
-  - 默认每次重复产生一个独立 undo 步（与 Aseprite 撤销栈一致）；不做 Blender 式「替换上一步 undo」（需要 undo 栈写权限，风险高）；
-  - 重复本身作为一次命令执行，天然会追加进 history 环——`fxd.repeat.last` 连按即「重复重复」，符合 Word 直觉。
+  - `ui = true` 的交互步骤（未回写参数的旧对话框命令）不盲重放，返回 `false, "... requires interactive dialog input"`；
+  - 默认每次重复产生一个独立 undo 步（与 Aseprite 撤销栈一致）；不做 Blender 式「替换上一步 undo」；
+  - **重复动作本身不入 history 环**（`onCommandExecuted` 过滤 `RepeatLastCommand`），避免连按快捷键重放 `RepeatLastCommand` 自身造成自指递归；被重复的命令仍正常入环，所以连按即再次重复同一真实命令。
 
 **T2（暂不做，成本 M–L）**：Blender F9 式「调整上次操作」面板。需要给每个 NewParams 命令生成参数元数据（id/类型/范围/标签）并维护一个可编辑浮窗，还要处理 legacy 命令无参数元数据的降级。当前 Aseprite 每次命令的原生对话框本来就承担了「调参」职责，T2 的边际收益低，等 T1 用一段时间再评估。
 
@@ -192,16 +192,16 @@ app.command.SpriteSize{ height = P.height, scaleX = P.scaleX, scaleY = P.scaleY,
 
 ### 5.3 风险与边界
 
-1. **历史来源**：history 环记录所有成功执行的命令（含脚本/API 调用），`fxd.repeat.last` 可能重放一条由别的脚本发起的隐蔽命令。需提供 `fxd.repeat.clear()` 或在返回里带 `commandId` 让用户可核对。
+1. **历史来源**：history 环记录所有成功执行的命令（含脚本/API 调用），`fxd.again.last` 可能重放一条由别的脚本发起的隐蔽命令。已提供 `fxd.again.info()` 核对 commandId 与 `fxd.again.clear()` 清空。
 2. **文档切换**：历史是进程级的，不含文档绑定。跨文档后按重复可能把命令打到另一个精灵上——这是 Word 也有的语义，靠 undo 兜底；可选加 `docId` 校验。
-3. **`ui=true` 交互步骤**：不能静默失败，必须显式返回失败原因；目前 6 个 NewParams 对话框已回写，剩余 legacy 对话框仍属此类。
-4. **事务/宏互斥**：重复命令本身进 history 环，若在宏录制期间触发，会被录成一步——这是合理行为，但需在文档中说明。
+3. **`ui = true` 交互步骤**：不能静默失败，已显式返回 `false, error`；目前 6 个 NewParams 对话框已回写，剩余 legacy 对话框仍属此类。
+4. **录制互斥**：`RepeatLastCommand` 本身不入 history、不入录制步骤（避免自指递归）；被重复执行的那条命令正常入环与入步骤。
 
 ---
 
 ## 六、下一步清单
 
 1. ✅【已完成】`autoLayerTiles` 归零根因：提取 LDtk renderer.js 确证 `d=[ruleUid, coordId]`，修 `autotileToLdtk` 并真机 Ctrl+S 闭环。
-2. 【S】实现 T1 `RepeatLastCommand` + `fxd.repeat.last`，补冒烟（覆盖参数合并、undo 步数、ui=true 降级、连按重复）。
+2. ✅【已完成】实现 T1 `RepeatLastCommand` + `fxd.again.last/lastN/info/clear`，`try/smoke-repeat-last.lua` 22 断言全过（覆盖参数合并、独立 undo 步、不归一化状态、ui=true 降级、连按重复、不自指入环）。
 3. 【S】GUI 真人验证一次 Sprite Size 对话框录制，确认回写参数精确无 `ui=true` 降级。
 4. 【可选】评估 `helloworldiesc/ldtk-mcp-lite` 完整版自带的 LDtk 规则引擎移植，用于替代真机 GUI 做自动层规则回归。

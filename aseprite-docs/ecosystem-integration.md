@@ -190,7 +190,14 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 1. **宏参数化 ✅**：`generateLua{ parameterize = true }` 把标量参数（bool/int/double，`ui` 除外）提到脚本顶部共享表 `local P = { ... }`（默认值 = 录制值），步骤以 `P.<id>` 引用——改一个值重跑即生效；同 id 跨步骤共享；无标量时静默退化。实现走结构化路线：`CommandWithNewParamsBase::serializedParamsList()` 产出 id/literal/scalar 列表，`Step.params` 持结构化数据（legacy/手工步骤仍用原始字符串，不参与参数化）。真机 12 断言全过（`try/smoke-macro-params.lua`）：含「改 P.width 32→48 重放 48x8」的核心闭环。
 2. **对话框参数回写 ✅（NewParams 命令全量清点）**：对话框确认后把实际值写回 `params()`，录制得到精确步骤并自动补 `ui = false`（不再降级为 `ui = true` 交互步骤）。审计全部对话框命令：CanvasSize、ChangePixelFormat 原本就回写；本轮补 SpriteSize（width/height/method）、ColorQuantization（maxColors/withAlpha/algorithm）、PasteText（text/color/fontName/fontSize）、NewLayer（name）；ConvertLayer 的 tileset 高级选项无参数表示，维持交互步骤（已知边界）。过滤类对话框（HueSaturation 等）走 filter prefs 非 NewParams，属另一体系不在此列。
 
-**宏线到此收口**。可后续按需追加：把回写模式推广到更多 legacy 对话框命令、宏步骤的 UI 管理面板（列表/删除/重排）。
+### T1 重复上一个命令（Word 式微调，第四批 ✅）
+
+- 原生命令 `RepeatLastCommand`（`src/fork/cmd_repeat_last.cpp`）：Edit > Repeat Last Command，快捷键 `Ctrl+Shift+Y`，可 `app.command.RepeatLastCommand{[overrides]}` 带覆盖参数。
+- Lua API `fxd.again.*`（`repeat` 是 Lua 保留字）：`last([overrides]) -> true|false, error`、`lastN(n[, overrides])`、`info() -> commandId|nil`、`clear()`。
+- 复用常驻结构化 history 环，按 id 查命令、合并覆盖参数后走 `ParamBase::fromString` + `Context::executeCommand`；**不做状态归一化**（在当前选区/前景色原地重跑），`ui = true` 交互步骤显式失败，独立 undo 步，重复动作本身不入 history（避免连按自指递归）。
+- 真机 22 断言全过（`try/smoke-repeat-last.lua`）：覆盖参数合并、独立 undo 步、当前 fgColor 生效、lastN、ui=true 降级、连按重复。方案与取舍见 `ldtk-mcp-and-macro-analysis.md` §五（T2 F9 面板不做）。
+
+**宏线到此收口**。可后续按需追加：把回写模式推广到更多 legacy 对话框命令、宏步骤的 UI 管理面板（列表/删除/重排）、T2 F9 参数面板。
 
 ### 为什么不录"像素/事务级"
 
