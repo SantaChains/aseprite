@@ -642,6 +642,8 @@ export const FXD_TABLE = {
     "- `fromHistory(n) -> integer`：把 history 的最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏，返回追加数；\n" +
     "- `generateLua([opts]) -> string`：生成带时间戳/上下文注释、`-- step N: id` 编号的可运行 Lua 脚本；`opts = { transaction = true }` 时整体包进 `app.transaction(function() ... end)`（整个回放=一个 undo 步，仅限单文档步骤序列）；GUI 对话框命令未捕获到参数时降级为带显式注释的 `ui = true` 交互步骤，回放时重开原对话框；\n" +
     "- **回放状态归一化**（默认开启，`opts.restore = false` 关闭）：`start()` 抓取前景色/活动图层/活动帧/选区快照，`generateLua` 在步骤前发出可执行恢复代码（`app.fgColor = Color{...}`、按索引恢复图层帧、`Selection(Rectangle{...})` 或 `Selection()` 清除杂散选区），全部包在 `if app.activeSprite then` 守卫里，回放从录制时的状态起步；\n" +
+    "- **参数化**（`opts.parameterize = true`）：标量参数（bool/int/double，`ui` 除外）提到脚本顶部共享表 `local P = { ... }`（默认值 = 录制值），步骤里以 `P.<id>` 引用——改一个值重跑，所有引用该参数的步骤一起变；同 id 跨步骤共享一个条目；无标量参数时静默退化为普通脚本；legacy 命令（值是带引号字符串）与手工步骤不参与参数化；\n" +
+    "- **对话框回写**：SpriteSize / CanvasSize / ColorQuantization / Paste Text / New Layer / Change Pixel Format 的 GUI 对话框确认后把实际值写回参数，录制得到精确步骤（自动补 `ui = false`）而非 `ui = true` 交互步骤；\n" +
     "- `save(filename[, opts]) -> boolean`：停止录制并写文件，I/O 失败返回 false；opts 同 generateLua；\n" +
     "- `saveToScripts(name[, opts]) -> string|nil`：停止录制并把宏写入**用户 Scripts 目录**（File > Scripts 菜单，命令 `SaveMacroAsScript` 同款路径），同名自动加 `-2`/`-3` 后缀不覆盖，返回写入路径或 nil；GUI 另有 File > Scripts > Save Recording as Script... 对话框，保存后自动刷新 Scripts 菜单；\n" +
     "- `recordManual(commandId[, paramsLua])`：手工追加一步（`paramsLua` 是不带花括号的表体，如 `'ui = false, place = \"inside\"'`）。\n" +

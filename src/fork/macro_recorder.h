@@ -29,10 +29,23 @@ class Params;
 
 class MacroRecorder {
 public:
+  // One structured param of a recorded step (macro parameterization needs
+  // id/literal pairs; only scalar bool/int/double params are extracted into
+  // the parameter table).
+  struct StepParam {
+    std::string id;
+    std::string luaLiteral;
+    bool scalar = false;
+  };
+
   struct Step {
     std::string commandId;
     std::string paramsLua; // table body, e.g. `ui = false, place = "inside"`
     bool interactive = false;
+    // Structured copy of the recorded params (NewParams commands only).
+    // Empty for legacy/manual steps; parameterize() falls back to
+    // `paramsLua` for those.
+    std::vector<StepParam> params;
   };
 
   // State captured when start() was called; generateLua() turns it into
@@ -81,19 +94,25 @@ public:
   // app.transaction(function() ... end) so the whole replay becomes one undo
   // step (may fail for document-creating steps; caller decides). When
   // restore (default true), executable code restores the start() snapshot
-  // (fg color, active layer/frame, selection) before the steps run.
+  // (fg color, active layer/frame, selection) before the steps run. When
+  // parameterize (default false), scalar params (bool/int/double) are
+  // extracted into a shared `local P = { ... }` table at the top: edit one
+  // value, re-run, all steps referencing it follow.
   std::string generateLua(bool wrapTransaction = false,
-                          bool restore = true) const;
+                          bool restore = true,
+                          bool parameterize = false) const;
   // Generate and write `filename` (stops recording). False on I/O error.
   bool save(const std::string& filename,
             bool wrapTransaction = false,
-            bool restore = true);
+            bool restore = true,
+            bool parameterize = false);
   // Generate and write the macro into the user Scripts folder (File >
   // Scripts), auto-suffixing -2/-3... instead of overwriting. Returns the
   // written path; empty on failure. Stops recording; steps only.
   std::string saveToScriptsDir(const std::string& name,
                                bool wrapTransaction = false,
-                               bool restore = true);
+                               bool restore = true,
+                               bool parameterize = false);
   // Steps only; the history ring is intentionally kept (always-on log).
   void clear();
 

@@ -937,6 +937,21 @@ void CommandWithNewParamsBase::loadParamsFromLuaTable(lua_State* L, int index)
 
 #endif // ENABLE_SCRIPTING
 
+std::vector<SerializedParamLua>
+CommandWithNewParamsBase::serializedParamsList(bool* anySet) const
+{
+  std::vector<SerializedParamLua> out;
+  forEachParam([&](const std::string& id, const ParamBase& p) {
+    if (!p.isSet())
+      return;
+    out.push_back(
+      SerializedParamLua{ id, p.toLuaLiteral(), p.isScalarValue() });
+  });
+  if (anySet)
+    *anySet = !out.empty();
+  return out;
+}
+
 std::string CommandWithNewParamsBase::serializeParamsLua(bool* anySet) const
 {
   std::string out;

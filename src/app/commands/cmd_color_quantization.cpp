@@ -131,6 +131,11 @@ void ColorQuantizationCommand::onExecute(Context* ctx)
     withAlpha = window.alphaChannel()->isSelected();
     algorithm = window.algorithm();
 
+    // game-fx (2027-01-01): dialog write-back for macro recording.
+    params().maxColors(maxColors);
+    params().withAlpha(withAlpha);
+    params().algorithm(algorithm);
+
     pref.quantization.withAlpha(withAlpha);
     pref.quantization.advanced(window.advancedCheck()->isSelected());
 

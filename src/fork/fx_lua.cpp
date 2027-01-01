@@ -1279,15 +1279,20 @@ int FxMacro_generateLua(lua_State* L)
 {
   bool wrapTransaction = false;
   bool restore = true;
+  bool parameterize = false;
   if (lua_istable(L, 1)) {
     lua_getfield(L, 1, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
     lua_getfield(L, 1, "restore");
     restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 2);
+    lua_getfield(L, 1, "parameterize");
+    parameterize = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 3);
   }
-  lua_pushstring(
-    L, app::MacroRecorder::instance().generateLua(wrapTransaction, restore).c_str());
+  lua_pushstring(L,
+                 app::MacroRecorder::instance()
+                   .generateLua(wrapTransaction, restore, parameterize)
+                   .c_str());
   return 1;
 }
 
@@ -1296,15 +1301,19 @@ int FxMacro_save(lua_State* L)
   const char* filename = luaL_checkstring(L, 1);
   bool wrapTransaction = false;
   bool restore = true;
+  bool parameterize = false;
   if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
     lua_getfield(L, 2, "restore");
     restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 2);
+    lua_getfield(L, 2, "parameterize");
+    parameterize = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 3);
   }
   lua_pushboolean(
-    L, app::MacroRecorder::instance().save(filename, wrapTransaction, restore));
+    L,
+    app::MacroRecorder::instance().save(filename, wrapTransaction, restore, parameterize));
   return 1;
 }
 
@@ -1312,21 +1321,25 @@ int FxMacro_save(lua_State* L)
 // Writes the macro into the user Scripts folder (File > Scripts menu),
 // auto-suffixing -2/-3... instead of overwriting. opts.transaction wraps
 // the replay in app.transaction; opts.restore (default true) emits the
-// state-restore block. Returns the written path or nil.
+// state-restore block; opts.parameterize extracts scalar params into a
+// `local P = { ... }` table. Returns the written path or nil.
 int FxMacro_saveToScripts(lua_State* L)
 {
   const char* name = luaL_checkstring(L, 1);
   bool wrapTransaction = false;
   bool restore = true;
+  bool parameterize = false;
   if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
     lua_getfield(L, 2, "restore");
     restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 2);
+    lua_getfield(L, 2, "parameterize");
+    parameterize = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 3);
   }
   const std::string path =
-    app::MacroRecorder::instance().saveToScriptsDir(name, wrapTransaction, restore);
+    app::MacroRecorder::instance().saveToScriptsDir(name, wrapTransaction, restore, parameterize);
   if (path.empty())
     lua_pushnil(L);
   else

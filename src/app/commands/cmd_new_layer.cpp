@@ -237,6 +237,8 @@ void NewLayerCommand::onExecute(Context* context)
       return;
 
     name = window.name()->text();
+    // game-fx (2027-01-01): dialog write-back for macro recording.
+    params().name(name);
     if (tilesetSelector) {
       tilesetInfo = tilesetSelector->getInfo();
 

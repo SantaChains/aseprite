@@ -36,6 +36,9 @@ public:
   virtual std::string toString() const = 0;
   virtual std::string toLuaLiteral() const = 0;
   virtual bool isSet() const = 0;
+  // game-fx (2027-01-01): true for scalar params (bool/int/double) that are
+  // worth extracting into a macro's parameter table.
+  virtual bool isScalarValue() const { return false; }
 #ifdef ENABLE_SCRIPTING
   virtual void fromLua(lua_State* L, int index) = 0;
 #endif
@@ -109,6 +112,9 @@ public:
   // fromString for the few command-local param enums).
   std::string toString() const override;
   std::string toLuaLiteral() const override;
+  // game-fx (2027-01-01): false by default; specialized inline below for
+  // bool/int/double (macro parameterization markers).
+  bool isScalarValue() const override { return false; }
 #ifdef ENABLE_SCRIPTING
   void fromLua(lua_State* L, int index) override;
 #endif
@@ -130,6 +136,31 @@ private:
   bool m_isSet = false;
 };
 
+// game-fx (2027-01-01): scalar markers for macro parameterization.
+template<>
+inline bool Param<bool>::isScalarValue() const
+{
+  return true;
+}
+template<>
+inline bool Param<int>::isScalarValue() const
+{
+  return true;
+}
+template<>
+inline bool Param<double>::isScalarValue() const
+{
+  return true;
+}
+
+// game-fx (2027-01-01): one serialized param entry (macro parameterization
+// needs id/literal pairs, not just the joined body string).
+struct SerializedParamLua {
+  std::string id;
+  std::string luaLiteral;
+  bool scalar = false;
+};
+
 class CommandWithNewParamsBase : public Command {
 public:
   template<typename... Args>
@@ -144,6 +175,9 @@ public:
   // Lua table body: `key = <literal>, ...`. Used by macro recording and
   // param introspection (fxd.macro / fxd.commandParams).
   std::string serializeParamsLua(bool* anySet = nullptr) const;
+  // Structured form of the same data (id / literal / scalar flag), in
+  // serialization order. Macro parameterization consumes this.
+  std::vector<SerializedParamLua> serializedParamsList(bool* anySet = nullptr) const;
   bool anyParamSet() const;
   bool hasParamId(const std::string& id) const
   {

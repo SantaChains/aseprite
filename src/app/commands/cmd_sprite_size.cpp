@@ -464,6 +464,13 @@ void SpriteSizeCommand::onExecute(Context* context)
     new_height = window.heightPx()->textInt();
     resize_method = (ResizeMethod)window.method()->getSelectedItemIndex();
 
+    // game-fx (2027-01-01): dialog write-back so macro recording captures
+    // the exact values the user confirmed instead of falling back to an
+    // interactive `ui = true` step.
+    params.width(new_width);
+    params.height(new_height);
+    params.method(resize_method);
+
     set_config_int("SpriteSize", "Method", resize_method);
     set_config_bool("SpriteSize", "LockRatio", window.lockRatio()->isSelected());
   }

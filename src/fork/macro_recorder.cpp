@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <map>
 
 namespace app {
 
@@ -289,6 +290,15 @@ void MacroRecorder::onCommandExecuted(const Command* command,
       // Effective values were provided programmatically (Lua table, CLI, or
       // dialog write-back) -> exact replay with ui as recorded.
       st.paramsLua = body;
+      for (const auto& sp : cnp->serializedParamsList())
+        st.params.push_back(StepParam{ sp.id, sp.luaLiteral, sp.scalar });
+      // Dialog-recorded step (values captured via dialog write-back after a
+      // bare menu/shortcut invocation): the replay must not reopen the
+      // dialog, so force ui = false.
+      if (!cnp->lastLoadWasProgrammatic() && cnp->hasParamId("ui")) {
+        st.paramsLua += ", ui = false";
+        st.params.push_back(StepParam{ "ui", "false", true });
+      }
     }
     else if (uiAvailable && !cnp->lastLoadWasProgrammatic() && cnp->hasParamId("ui")) {
       // Dialog-style command invoked from the UI with no captured values:
@@ -324,8 +334,37 @@ void MacroRecorder::onCommandExecuted(const Command* command,
     m_steps.push_back(std::move(hist));
 }
 
-std::string MacroRecorder::generateLua(bool wrapTransaction, bool restore) const
+std::string MacroRecorder::generateLua(bool wrapTransaction,
+                                       bool restore,
+                                       bool parameterize) const
 {
+  // Collect scalar params for the shared P table (first occurrence wins;
+  // same id across steps intentionally references the same entry).
+  std::map<std::string, std::string> P;
+  if (parameterize) {
+    for (const auto& st : m_steps)
+      for (const auto& p : st.params)
+        if (p.scalar && p.id != "ui" && !P.count(p.id))
+          P[p.id] = p.luaLiteral;
+    if (P.empty())
+      parameterize = false;
+  }
+
+  auto bodyOf = [&](const Step& st) -> std::string {
+    if (st.params.empty())
+      return st.paramsLua; // legacy/manual steps: recorded string verbatim
+    std::string b;
+    for (const auto& p : st.params) {
+      if (!b.empty())
+        b += ", ";
+      if (parameterize && p.scalar && p.id != "ui")
+        b += p.id + " = P." + p.id;
+      else
+        b += p.id + " = " + p.luaLiteral;
+    }
+    return b;
+  };
+
   std::string out;
   out += "-- game-fx macro: recorded " + timestampNow() + " (" +
          std::to_string(m_steps.size()) +
@@ -340,6 +379,13 @@ std::string MacroRecorder::generateLua(bool wrapTransaction, bool restore) const
       out += "\n" + code;
     }
   }
+  if (parameterize) {
+    out += "\n-- parameters recorded with this macro (edit values, re-run)\n";
+    out += "local P = {\n";
+    for (const auto& kv : P)
+      out += "  " + kv.first + " = " + kv.second + ",\n";
+    out += "}\n";
+  }
   if (anyInteractive())
     out += "-- Interactive steps (ui = true) reopen the original dialog when replayed in the GUI.\n";
   out += "\n";
@@ -352,16 +398,21 @@ std::string MacroRecorder::generateLua(bool wrapTransaction, bool restore) const
   if (wrapTransaction && !m_steps.empty()) {
     out += "app.transaction(function()\n";
     for (const auto& st : m_steps) {
-      out += "  app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
+      const std::string body = bodyOf(st);
+      if (body.empty())
+        out += "  app.command." + st.commandId + "{}\n";
+      else
+        out += "  app.command." + st.commandId + "{ " + body + " }\n";
     }
     out += "end)\n";
   }
   else {
     for (const auto& st : m_steps) {
-      if (st.paramsLua.empty())
+      const std::string body = bodyOf(st);
+      if (body.empty())
         out += "app.command." + st.commandId + "{}\n";
       else
-        out += "app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
+        out += "app.command." + st.commandId + "{ " + body + " }\n";
     }
   }
   return out;
@@ -369,10 +420,11 @@ std::string MacroRecorder::generateLua(bool wrapTransaction, bool restore) const
 
 bool MacroRecorder::save(const std::string& filename,
                          bool wrapTransaction,
-                         bool restore)
+                         bool restore,
+                         bool parameterize)
 {
   stop();
-  const std::string src = generateLua(wrapTransaction, restore);
+  const std::string src = generateLua(wrapTransaction, restore, parameterize);
   std::ofstream f(filename, std::ios::binary | std::ios::trunc);
   if (!f)
     return false;
@@ -382,7 +434,8 @@ bool MacroRecorder::save(const std::string& filename,
 
 std::string MacroRecorder::saveToScriptsDir(const std::string& name,
                                             bool wrapTransaction,
-                                            bool restore)
+                                            bool restore,
+                                            bool parameterize)
 {
   // Same folder the OpenScriptFolder command uses: <config dir>/scripts.
   std::string dir = app::main_config_filename();
@@ -421,7 +474,7 @@ std::string MacroRecorder::saveToScriptsDir(const std::string& name,
       break;
   }
 
-  if (!save(candidate, wrapTransaction, restore))
+  if (!save(candidate, wrapTransaction, restore, parameterize))
     return std::string();
   return candidate;
 }

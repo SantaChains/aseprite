@@ -107,6 +107,12 @@ void PasteTextCommand::onExecute(Context* ctx)
 
     fontInfo = window.fontInfo();
     fontInfo.updatePreferences();
+
+    // game-fx (2027-01-01): dialog write-back for macro recording.
+    params().text(text);
+    params().color(color);
+    params().fontName(fontInfo.name());
+    params().fontSize(double(fontInfo.size()));
   }
   else {
     text = params().text();
