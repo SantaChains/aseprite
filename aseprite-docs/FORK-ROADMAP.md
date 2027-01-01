@@ -32,6 +32,13 @@ game-fx 自维护 fork 路线图。定稿 2026-12-21。本文件更新 RUNTIME-A
 - 值得盯的 PR：#6226+#6205（ckaiser，Lua require/load/command 权限沙箱——MCP 桥跑脚本的加固参照）；#6158（dacap 平滑缩放，v1.4-beta1）；#6218（integration_tests 进 CTest——fork 门禁可借）；#6167/#6190（3vorp 对话框外观一致性+Outline 对话框重整——与 fork UI 表达性工作同病同类，合并后可整组吸收）；#6224 Wayland（Linux 优先级低）。
 - 社区信号：Auto-outline 图层设置（28 票最高需求，Autoline 扩展商业变现）→ fork 维持破坏性 Outline 但需求真实；Linked cel 独立偏移（SoftCel 扩展）→ 动文档模型，季度窗口再看；导出按锁定图层过滤（fork MCP 导出侧已有等价能力）；索引色模糊限所选颜色 → 可作 fxd kernel 选项；扩展生态活跃：Light Painter（手绘法线贴图）、Sprite Tree（分支对比）、ToolBox（浮动面板）均为 fork 可借鉴方向。
 
+### PR 可合并性审计（2027-01-01，本地分支 `pr-<号>` 已拉取，按「专属提交」测试 cherry-pick 到 game-fx）
+
+- **注意**：上游 PR 多数从 `beta` 分出（含 #5965 Scripting permission system、Skia m151 等 beta 独有提交），整支 `git merge` 会撞 `cmake/FindJpegTurbo.cmake`、`src/app/extensions.{cpp,h}`；正确方式只 pick PR 自己的提交。
+- **干净可 pick（12）**：#5607（Export 按钮禁用修复）、#6068（Contour 工具 dynamics 不一致）、#6100（标签页切换快捷键）、#6169（Invert Color 对话框缩放）、#6176（时间轴右键菜单缺项）、#6187（mini button 焦点图）、#6190（Outline 对话框外观重整）、#6191（New Sprite 像素比标签样式）、#6198（fillText 无字体崩溃）、#6212（工具弹窗移出关闭）、#6216（lua dialog:file 参数校验）、#6218（integration_tests 进 CTest）。
+- **冲突（11）**：#6027（工具集配置，撞 fork toolbar.cpp 等）、#6158（平滑缩放，撞 editor_class/zooming_state/brush_preview）、#6164（首页暗色，撞 dark theme.xml）、#6167（对话框一致性，撞 data/widgets/*.xml）、#6188（亮色游离像素，撞 sheet.png）、#6199（Lua 引擎残留，撞 engine_manager）、#6204（扩展初始化错误，撞 extensions.cpp）、#6205/#6226（Lua 权限沙箱，依赖 beta 的 permission system 基础，撞 engine.{cpp,h} 等）、#6217（Cmd 断言）、#6224（Wayland 拉子模块 laf）。
+- 结论：先吸收干净组里低风险的 bug 修复（#5607/#6068/#6198/#6169/#6191/#6187/#6176/#6216/#6100/#6212）；UI 大改（#6190/#6167）与平滑缩放（#6158）需人工解冲突并真机验证后进；Lua 权限沙箱等上游合并/季度窗口。
+
 ## 四、阶段路线
 
 ### P0 地基，收尾期
