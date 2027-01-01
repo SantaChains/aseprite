@@ -1,10 +1,13 @@
 // game-fx (2027-01-01): command-level macro recorder implementation (T2).
+// 2027-01-01: always-on history ring + replay hardening (context note,
+// numbered steps, optional app.transaction wrap).
 #include "fork/macro_recorder.h"
 
 #include "app/commands/command.h"
 #include "app/commands/new_params.h"
 #include "app/commands/params.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -61,9 +64,10 @@ MacroRecorder& MacroRecorder::instance()
   return recorder;
 }
 
-void MacroRecorder::start()
+void MacroRecorder::start(const std::string& contextNote)
 {
   m_steps.clear();
+  m_context = contextNote;
   m_recording = true;
 }
 
@@ -77,14 +81,33 @@ void MacroRecorder::clear()
   m_steps.clear();
 }
 
+void MacroRecorder::pushHistory(Step&& st)
+{
+  if (m_history.size() >= kMaxHistory)
+    m_history.erase(m_history.begin());
+  m_history.push_back(std::move(st));
+}
+
 void MacroRecorder::recordManual(const std::string& commandId, const std::string& paramsLua)
 {
-  if (!m_recording)
-    return;
   Step st;
   st.commandId = commandId;
   st.paramsLua = paramsLua;
+  pushHistory(Step(st)); // copy into history too: manual steps are commands
+  if (!m_recording)
+    return;
   m_steps.push_back(std::move(st));
+}
+
+int MacroRecorder::recordFromHistory(int n)
+{
+  if (n <= 0 || m_history.empty())
+    return 0;
+  const int first = std::max(0, int(m_history.size()) - n);
+  int appended = 0;
+  for (size_t i = size_t(first); i < m_history.size(); ++i)
+    m_steps.push_back(m_history[i]), ++appended;
+  return appended;
 }
 
 bool MacroRecorder::anyInteractive() const
@@ -99,7 +122,7 @@ void MacroRecorder::onCommandExecuted(const Command* command,
                                       const Params& params,
                                       bool uiAvailable)
 {
-  if (!m_recording || !command)
+  if (!command)
     return;
 
   Step st;
@@ -124,7 +147,11 @@ void MacroRecorder::onCommandExecuted(const Command* command,
       // when the command accepts it, so the macro stays non-interactive.
       st.paramsLua = cnp->hasParamId("ui") ? "ui = false" : "";
     }
-    m_steps.push_back(std::move(st));
+    Step hist = st;
+    pushHistory(std::move(st)); // st moved-from; hist keeps the values
+    if (!m_recording)
+      return;
+    m_steps.push_back(std::move(hist));
     return;
   }
 
@@ -137,39 +164,53 @@ void MacroRecorder::onCommandExecuted(const Command* command,
     body += kv.first + " = " + luaQuote(kv.second);
   }
   st.paramsLua = body;
-  m_steps.push_back(std::move(st));
+  Step hist = st;
+  pushHistory(std::move(st));
+  if (m_recording)
+    m_steps.push_back(std::move(hist));
 }
 
-std::string MacroRecorder::generateLua() const
+std::string MacroRecorder::generateLua(bool wrapTransaction) const
 {
   std::string out;
   out += "-- game-fx macro: recorded " + timestampNow() + " (" +
          std::to_string(m_steps.size()) +
          (m_steps.size() == 1 ? " step" : " steps") + ")\n";
+  if (!m_context.empty())
+    out += "-- context when recording started: " + m_context + "\n";
   out += "-- Replay: Scripts menu, `aseprite -b --script macro.lua [--save-as out.png]`, "
          "or MCP run_lua.\n";
   if (anyInteractive())
     out += "-- Interactive steps (ui = true) reopen the original dialog when replayed in the GUI.\n";
   out += "\n";
-  for (const auto& st : m_steps) {
-    if (st.interactive) {
+  for (size_t i = 0; i < m_steps.size(); ++i) {
+    const auto& st = m_steps[i];
+    if (st.interactive)
       out += "-- interactive step: values were edited in the dialog; replay reopens it\n";
-      out += "app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
+    out += "-- step " + std::to_string(i + 1) + ": " + st.commandId + "\n";
+  }
+  if (wrapTransaction && !m_steps.empty()) {
+    out += "app.transaction(function()\n";
+    for (const auto& st : m_steps) {
+      out += "  app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
     }
-    else if (st.paramsLua.empty()) {
-      out += "app.command." + st.commandId + "{}\n";
-    }
-    else {
-      out += "app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
+    out += "end)\n";
+  }
+  else {
+    for (const auto& st : m_steps) {
+      if (st.paramsLua.empty())
+        out += "app.command." + st.commandId + "{}\n";
+      else
+        out += "app.command." + st.commandId + "{ " + st.paramsLua + " }\n";
     }
   }
   return out;
 }
 
-bool MacroRecorder::save(const std::string& filename)
+bool MacroRecorder::save(const std::string& filename, bool wrapTransaction)
 {
   stop();
-  const std::string src = generateLua();
+  const std::string src = generateLua(wrapTransaction);
   std::ofstream f(filename, std::ios::binary | std::ios::trunc);
   if (!f)
     return false;

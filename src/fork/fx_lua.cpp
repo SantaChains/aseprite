@@ -9,6 +9,10 @@
 #include "app/commands/command.h"
 #include "app/commands/commands.h"
 #include "app/context.h"
+#include "app/doc.h"
+#include "app/site.h"
+#include "doc/layer.h"
+#include "doc/mask.h"
 #include "base/debug.h"
 #include "app/script/engine.h"
 #include "app/script/luacpp.h"
@@ -1202,11 +1206,44 @@ int Fx_commandEnabled(lua_State* L)
 // save(path) stops and writes a runnable Lua script. GUI dialog steps whose
 // values were not captured are emitted as `ui = true` with an explanatory
 // comment so replay is honest about needing user input.
+// 2027-01-01 (deepening): always-on history ring (fxd.macro.history /
+// fromHistory, Blender Info-log equivalent) + replay hardening (context note
+// captured at start(), numbered steps, optional app.transaction wrap).
 // ---------------------------------------------------------------------------
+
+// Human-readable snapshot of the active sprite/layer/frame/selection when
+// recording started (header comment in the generated script).
+std::string macroContextNote()
+{
+  app::Context* ctx = App::instance() ? App::instance()->context() : nullptr;
+  if (!ctx)
+    return "";
+  const Site site = ctx->activeSite();
+  doc::Sprite* spr = site.sprite();
+  if (!spr)
+    return "no active sprite";
+  std::string s = "sprite " + std::to_string(spr->width()) + "x" +
+                  std::to_string(spr->height());
+  switch (spr->colorMode()) {
+    case doc::ColorMode::RGB: s += " rgb"; break;
+    case doc::ColorMode::GRAYSCALE: s += " gray"; break;
+    case doc::ColorMode::INDEXED: s += " indexed"; break;
+    default: break;
+  }
+  if (site.layer() && !site.layer()->name().empty())
+    s += ", layer \"" + site.layer()->name() + "\"";
+  s += ", frame " + std::to_string(int(site.frame()) + 1);
+  if (site.document() && site.document()->isMaskVisible() && site.document()->mask()) {
+    const gfx::Rect b = site.document()->mask()->bounds();
+    s += ", sel (" + std::to_string(b.x) + "," + std::to_string(b.y) + " " +
+         std::to_string(b.w) + "x" + std::to_string(b.h) + ")";
+  }
+  return s;
+}
 
 int FxMacro_start(lua_State* L)
 {
-  app::MacroRecorder::instance().start();
+  app::MacroRecorder::instance().start(macroContextNote());
   return 0;
 }
 
@@ -1228,16 +1265,62 @@ int FxMacro_stepCount(lua_State* L)
   return 1;
 }
 
+int FxMacro_history(lua_State* L)
+{
+  const auto& hist = app::MacroRecorder::instance().history();
+  // Optional n: only the last n entries (still oldest -> newest).
+  lua_Integer first = 1;
+  if (!lua_isnoneornil(L, 1)) {
+    const lua_Integer n = luaL_checkinteger(L, 1);
+    if (n < 0)
+      return luaL_error(L, "fxd.macro.history: n must be >= 0");
+    if (n < lua_Integer(hist.size()))
+      first = lua_Integer(hist.size()) - n + 1;
+  }
+  lua_newtable(L);
+  int i = 1;
+  for (lua_Integer k = first; k <= lua_Integer(hist.size()); ++k) {
+    const auto& st = hist[size_t(k - 1)];
+    std::string line = "app.command." + st.commandId + "{ " + st.paramsLua + " }";
+    lua_pushlstring(L, line.data(), line.size());
+    lua_rawseti(L, -2, i++);
+  }
+  return 1;
+}
+
+// fxd.macro.fromHistory(n) -> count. Copy the last n history entries into the
+// step list: work done without recording can still become a macro.
+int FxMacro_fromHistory(lua_State* L)
+{
+  const lua_Integer n = luaL_checkinteger(L, 1);
+  if (n < 0)
+    return luaL_error(L, "fxd.macro.fromHistory: n must be >= 0");
+  lua_pushinteger(L, app::MacroRecorder::instance().recordFromHistory(int(n)));
+  return 1;
+}
+
 int FxMacro_generateLua(lua_State* L)
 {
-  lua_pushstring(L, app::MacroRecorder::instance().generateLua().c_str());
+  bool wrapTransaction = false;
+  if (lua_istable(L, 1)) {
+    lua_getfield(L, 1, "transaction");
+    wrapTransaction = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+  }
+  lua_pushstring(L, app::MacroRecorder::instance().generateLua(wrapTransaction).c_str());
   return 1;
 }
 
 int FxMacro_save(lua_State* L)
 {
   const char* filename = luaL_checkstring(L, 1);
-  lua_pushboolean(L, app::MacroRecorder::instance().save(filename));
+  bool wrapTransaction = false;
+  if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "transaction");
+    wrapTransaction = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+  }
+  lua_pushboolean(L, app::MacroRecorder::instance().save(filename, wrapTransaction));
   return 1;
 }
 
@@ -1260,6 +1343,8 @@ const luaL_Reg kMacroFunctions[] = {
   { "stop",         FxMacro_stop         },
   { "isRecording",  FxMacro_isRecording  },
   { "stepCount",    FxMacro_stepCount    },
+  { "history",      FxMacro_history      },
+  { "fromHistory",  FxMacro_fromHistory  },
   { "generateLua",  FxMacro_generateLua  },
   { "save",         FxMacro_save         },
   { "clear",        FxMacro_clear        },

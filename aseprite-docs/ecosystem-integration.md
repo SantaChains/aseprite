@@ -130,9 +130,22 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
   没有自动写 Scripts 目录或绑定快捷键（写文件路径由调用方指定）。
 - 回放 = 普通 Lua 脚本：Scripts 菜单直接跑；`aseprite -b --script macro.lua` 批处理；MCP `run_lua` 送进实时会话。
 
-**T3 批处理与动作面板（M，UI 层）**
+**T3 批处理与动作面板（M，UI 层）**——未做，是深化路线的下一步 GUI 工作。
 - CLI 等价（Windows 一行）：`for %%f in (*.aseprite) do aseprite -b --script macro.lua --save-as out\%%~nf.png "%%f"`；
 - GUI：Scripts 菜单已有目录扫描；补"对文件夹批量跑选中脚本"对话框 + 脚本快捷键绑定（若 keys 机制不支持脚本，则 Macro 菜单放最近动作）。
+
+### 深化第一批（2027-01-01 晚已落地，提交随宏 T1/T2 之后）
+
+1. **常驻命令日志（抄 Blender Info 编辑器，成本 S）✅**
+   `MacroRecorder` 加 64 条环形 history，**不按录制键也记录**每次成功执行的命令；
+   `fxd.macro.history([n])` 取最近条目（oldest→newest 的 `app.command.X{...}` 字符串，可直接复制成宏），
+   `fxd.macro.fromHistory(n)` 把最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏。
+   它同时补上了命令发现能力：`fxd.commands()` 能枚举 id，但日志展示的是「真实用过、带真实参数」的调用。
+2. **回放加固 ✅**
+   - 上下文注释：`start()` 时快照精灵尺寸/颜色模式/图层名/帧号/选区，写进脚本头（`-- context when recording started: sprite 16x10 rgb, layer "图层 1", frame 1`）；
+   - 步骤编号：每步前加 `-- step N: CommandId` 注释，报错行号可直接对回步骤；
+   - `generateLua{ transaction = true }` / `save(path, { transaction = true })`：整体包进 `app.transaction(function() ... end)`，**整个回放 = 一个 undo 步**。仅对单文档步骤序列有效（含 `NewFile` 的宏不要包）——冒烟已验证事务包裹回放产物与录制一致。
+   - 选区/fgColor 等回放状态归一化仍未做（隐性最贵，后续按需）。
 
 ### 为什么不录"像素/事务级"
 
