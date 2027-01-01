@@ -4,6 +4,10 @@
 // step.
 #include "fork/fx_op.h"
 
+#include "app/app.h"
+#include "app/commands/command.h"
+#include "app/commands/commands.h"
+#include "app/context.h"
 #include "base/debug.h"
 #include "app/script/engine.h"
 #include "app/script/luacpp.h"
@@ -11,6 +15,7 @@
 #include "doc/image.h"
 #include "doc/primitives.h"
 
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <string>
@@ -732,6 +737,42 @@ int FxColor_nearest(lua_State* L)
   return 1;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): command discovery. app.command.X resolves ids one by
+// one (its __index is a function), so a script cannot enumerate what exists;
+// 48 of the ids probed in the 2027-01-01 audit were unreachable simply because
+// nobody knows their names. These use only the public Commands API
+// (getAllIds / byId / Command::isEnabled) - zero upstream intrusion.
+// ---------------------------------------------------------------------------
+
+// fxd.commands() -> sorted array of every registered command id.
+int Fx_commands(lua_State* L)
+{
+  std::vector<std::string> ids;
+  Commands::instance()->getAllIds(ids);
+  std::sort(ids.begin(), ids.end());
+  lua_newtable(L);
+  int i = 1;
+  for (const std::string& id : ids) {
+    lua_pushstring(L, id.c_str());
+    lua_rawseti(L, -2, i++);
+  }
+  return 1;
+}
+
+// fxd.commandEnabled(id) -> boolean (or nil for an unknown id, so callers can
+// distinguish "exists and disabled" from "does not exist").
+int Fx_commandEnabled(lua_State* L)
+{
+  const char* id = luaL_checkstring(L, 1);
+  Command* cmd = Commands::instance()->byId(id);
+  if (!cmd) return 0;
+  app::Context* ctx = App::instance() ? App::instance()->context() : nullptr;
+  if (!ctx) return 0;
+  lua_pushboolean(L, cmd->isEnabled(ctx));
+  return 1;
+}
+
 const luaL_Reg kColorFunctions[] = {
   { "toOklab",   FxColor_toOklab   },
   { "fromOklab", FxColor_fromOklab },
@@ -754,21 +795,26 @@ const luaL_Reg kFunctions[] = {
   { "autotile", Fx_autotile },
   { "listOps",  Fx_listOps  },
   { "listNamespaces", Fx_listNamespaces },
+  { "commands", Fx_commands },
+  { "commandEnabled", Fx_commandEnabled },
   { "color",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { nullptr, nullptr },
 };
 
 // game-fx (2027-01-01): enumerate the fxd table from kFunctions itself (single
 // source of truth). B66 was a hard-coded copy that silently missed new ops.
-// listOps returns the OPERATIONS only (pure array, stable 8-entry contract):
-// introspection functions and namespaces are excluded from it.
+// listOps returns the OPERATIONS only (pure array, stable contract): image/
+// generation ops. Introspection functions (listOps, listNamespaces, commands,
+// commandEnabled) and namespaces are excluded - they are discovery surface,
+// not operations. Keep this exclusion list in sync with kFunctions.
 int Fx_listOps(lua_State* L)
 {
   lua_newtable(L);
   int i = 1;
   for (const luaL_Reg* f = kFunctions; f->name; ++f) {
-    if (f->func == nullptr) continue;                                    // namespace
-    if (f->func == Fx_listOps || f->func == Fx_listNamespaces) continue; // introspection
+    if (f->func == nullptr) continue;                                      // namespace
+    if (f->func == Fx_listOps || f->func == Fx_listNamespaces ||
+        f->func == Fx_commands || f->func == Fx_commandEnabled) continue;  // introspection
     lua_pushstring(L, f->name);
     lua_rawseti(L, -2, i++);
   }
