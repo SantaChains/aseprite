@@ -1652,3 +1652,12 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - 测试：内核契约 ~12 断言（其中 4 处期望值系我算错后逐个验算修正——RGB packed 键序 black<blue<green<red、反向 [1,0,2,3]、gray3 全 s=0 的稳定性演示、LUT 变更数 3）；真机探针 17 项全过（含 4 条错误路径）；**既有 e2e**（audit-regressions remap 精确 RGBA 含 alpha 区分 + sort_palette 单次 undo 回滚 + batch.e2e 双模式 remap）在门禁中通过 = 重写后的 Lua 在真实二进制上行为不变。
   - lua-api：FXD_TABLE 增 listNamespaces 更新 + palette 条目；新增 `FXD_NAMESPACES` 导出驱动三处输出（luacheck std 嵌套表 other_fields=false、aseprite.d.lua 命名空间字段为 table、reference.md 命名空间节）——此前 `fxd.color.*` 实际上从未被 Luacheck 字段表登记（本轮 W143×14 暴露），现已结构化解决。
   - 门禁：42 文件 299/299，Luacheck 190 文件 0 告警；fx-op-tests 全过；build-cli 与 build-ui 均重链（15:02/15:24）。
+
+### 2027-01-01：Modern 主题 checkbox / 图标偏移未随 16px 图标升级（UI 容积错算）
+
+- **现象**：modern-dark（ui_scale=2）下部分勾选/列表条目文字压到图标上，且 sizeHint 预留宽度比实际需要少。最显眼的是 Home 页「共享崩溃数据」勾选框（`workspace_check_box`）。
+- **根因**：主题度量数学本身没问题——`Theme::calcWidgetMetrics`/`measureLayer`（src/ui/theme.cpp）按 `textSize.w + |text x offset|` / `icon.w + |icon x offset|` 取 max 再加 border+padding，与 `paintLayer`（rc 从 `clientBounds()` 起算）自洽；`CheckBox` 无自有 paint/size 代码（`src/ui/checkbox.cpp` 不存在，类在 `src/ui/button.cpp:309`，paint 全走 style layer）。错在 **modern-theme.xml 从 1x 主题继承时把图标换成 16px（icon_save 换成 12px）却没同步改固定文本偏移**：
+  - `workspace_check_box`（extends `check_box`）覆盖 `<text x="14">`（1x 8px 图标的偏移），而继承来的 `check_normal/selected/disabled` 是 16x16 @ x=2（右缘 18）→ 文本与图标重叠 4 逻辑 px（2x 屏 8px），sizeHint 也少留 4px。
+  - `undo_saved_item` 文本 x=11（1x 时 8px 图标右缘 9+2px 间隙），modern 的 `icon_save` 是 12x12 @ x=1（右缘 13）→ 重叠 2px。
+- **修复**：modern-theme.xml `workspace_check_box` text x 14→22（与 `check_box`/`radio_button` 一致：2+16+4 间隙）；`undo_saved_item` text x 11→15（13+2）。已 `ninja -C build-ui` 重新同步到 build-ui/bin/data 与 build-cli/bin/data。
+- **审计工具**：`try/audit_theme_overlap.py`（解析三套主题 + extends 链，列出 left 对齐 icon 右缘 > text x 的样式）；修后 modern 无真实命中（仅剩 `list_item` 被覆盖层的假阳性）。
