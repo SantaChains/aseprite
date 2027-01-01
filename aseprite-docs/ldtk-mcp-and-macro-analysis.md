@@ -77,7 +77,7 @@ LDtk 支持命令行直接打开 `.ldtk`；日志在 `%APPDATA%/LDtk/logs/ldtk.l
 | **GLDtk** | `github.com/bekiryan/GLDtk` | ✅ 真实，468 文件，含论文 PDF | Python FastAPI(:8765) + LDtk 1.5.3 Haxe/Electron 分支 | **不是 MCP**。文本→可通关平台跳跃关卡；LLM 出 `LevelSpec`，确定性地形雕刻 + 运动学物理 oracle + Tarjan SCC 防死锁；Windows 有 x64 NSIS 安装包（`GLDtk-1.5.3-x64.exe`，未签名），主要用于验证「神经符号关卡生成」思路 |
 | **generate2dmap** | — | ❌ GitHub 搜索 0 结果 | 未知 | 不可核验，属对话里被转述的泛化概念，不克隆、不配置 |
 
-补充发现：`helloworldiesc/ldtk-mcp-lite`（Node，零依赖，只读 + 渲染 + 校验；其 README 提到另有带「LDtk 规则引擎移植」的完整版 MCP，可作为后续排查 `autoLayerTiles` 的参照源）。
+补充发现：`helloworldiesc/ldtk-mcp-lite`（MIT、Node 零依赖、只读 7 工具：open_project / get_level / find_entities / render_level / render_world / render_tileset / validate）已克隆 `try/ldtk-mcp-lite` 核查。它**不含规则引擎**，README 所指「按 LDtk 官方规则引擎逐瓦片校验的移植」属于付费闭源 full edition（`strelizas.itch.io/ldtk-mcp`），无法克隆或复用。因此本项目的 `autoLayerTiles` 排查改为直接从 LDtk 1.5.3 `app.asar` 提取官方 `renderer.js`（§2.4），比第三方移植更权威。
 
 ### 3.2 已完成的安装与配置
 
@@ -204,4 +204,4 @@ app.command.SpriteSize{ height = P.height, scaleX = P.scaleX, scaleY = P.scaleY,
 1. ✅【已完成】`autoLayerTiles` 归零根因：提取 LDtk renderer.js 确证 `d=[ruleUid, coordId]`，修 `autotileToLdtk` 并真机 Ctrl+S 闭环。
 2. ✅【已完成】实现 T1 `RepeatLastCommand` + `fxd.again.last/lastN/info/clear`，`try/smoke-repeat-last.lua` 22 断言全过（覆盖参数合并、独立 undo 步、不归一化状态、ui=true 降级、连按重复、不自指入环）。
 3. 【S】GUI 真人验证一次 Sprite Size 对话框录制，确认回写参数精确无 `ui=true` 降级。
-4. 【可选】评估 `helloworldiesc/ldtk-mcp-lite` 完整版自带的 LDtk 规则引擎移植，用于替代真机 GUI 做自动层规则回归。
+4. ✅【已评估，不需要】`helloworldiesc/ldtk-mcp-lite` 开源版只读、无规则引擎；含规则引擎移植的 full edition 为付费闭源。已从 LDtk 1.5.3 `app.asar` 提取官方 `renderer.js`，权威性与可核验性更高，无需引入第三方。
