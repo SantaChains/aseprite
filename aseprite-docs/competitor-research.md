@@ -97,7 +97,7 @@ P2 体验层，属上游能力，等主线合并更稳
 | 图集导出 | ✅ CLI 按 tag/layer | ✅ CLI+manifest | ⚠️ | ⚠️ | ✅ | ✅ 2 的幂 | ⚠️ MCP 侧（gab1/BTA），编辑器侧待做 |
 
 ### 结论与行动（落到 fork）
-1. **autotiling 已成 2026 下半年竞品标配**：Pixelorama 与 Resprite 两个月内先后落地且都以"terrain 规则导出 Godot"为卖点。fork 的 fxd.autotile 是规则引擎超集，下一步是把规则→Godot terrain bits / LDtk 的导出闭环接到编辑器侧（MCP 侧已验证）。
+1. **autotiling 已成 2026 下半年竞品标配**：Pixelorama 与 Resprite 两个月内先后落地且都以"terrain 规则导出 Godot"为卖点。fork 的 fxd.autotile 是规则引擎超集，下一步是把规则→Godot terrain bits / LDtk 的导出闭环接到编辑器侧（MCP 侧已验证）。**2027-01-01 已落地第一步**：`fxd.autotile_godot`（C++ kernel：`autotileToGodotTerrain` + `renderGodotTres`，src/fork/fx_op.{h,cpp}）把 3×3 规则 pattern 直接映射成 Godot 4 TileSet `.tres` 的 terrain peering bits（0 通配=省略、-1=空白、n>0=地形 n-1），含冲突/动态字段诊断警告；契约测试 + 真机冒烟通过，产物样例 `try/autotile-godot-sample.tres`。剩余：编辑器/MCP 侧调用入口与 (可选) IntGrid 草图→铺贴→导出的一键命令。
 2. **gradient map 是六家中最大的功能空白**，且实现成本低（纯函数 kernel）。→ 已落地 `fxd.gradient_map`（2027-01-02）：亮度来源三选（Rec.709 / OkLab L / Value）、OkLab 段间插值、有序 Bayer 硬切抖动（输出只含色标色的像素画语义）、gamma 曲线、三种 alpha 模式。竞品无任何一家有"OkLab 插值 + 硬切抖动"组合。
 3. 描边已全行业转向**非破坏性实时跟随**（Pixelorama 可关键帧动画、Resprite Layer Styles、PixiEditor 节点）。fork 短期不做非破坏层效果系统（动文档模型，违反冲突面纪律），保持跟随上游 1.3 的破坏性 Outline。
 4. 调色板方向竞品收敛于"量化+限色采样+约束引擎"；fork 已有等价内核，缺 UX 层（精简预览/合并相似色 UI）。

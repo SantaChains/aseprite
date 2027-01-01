@@ -567,6 +567,71 @@ int Fx_gradientmap(lua_State* L)
   return 1;
 }
 
+// game-fx (2027-01-01): shared rule-table parser (fxd.autotile + godot export).
+std::vector<fxd::AutoTileRule> readAutoTileRules(lua_State* L, int t,
+                                                 const char* fn)
+{
+  std::vector<fxd::AutoTileRule> rules;
+  const lua_Integer nr = lua_rawlen(L, t);
+  rules.reserve(size_t(nr));
+  for (lua_Integer i = 1; i <= nr; ++i) {
+    lua_rawgeti(L, t, i);
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: rules[%d] must be a table", fn, int(i));
+      return rules; // unreachable after luaL_error
+    }
+    fxd::AutoTileRule r;
+    r.pw = optInt(L, -1, "pw", 3);
+    r.ph = optInt(L, -1, "ph", 3);
+    r.matchValue = optInt(L, -1, "matchValue", 1);
+    r.outValue = optInt(L, -1, "outValue", 1);
+    r.chance = optNum(L, -1, "chance", 1.0);
+    r.checker = optInt(L, -1, "checker", 0);
+    r.modX = optInt(L, -1, "modX", 1);
+    r.modY = optInt(L, -1, "modY", 1);
+    r.modOffsetX = optInt(L, -1, "modOffsetX", 0);
+    r.modOffsetY = optInt(L, -1, "modOffsetY", 0);
+    r.groupId = optInt(L, -1, "groupId", 0);
+    if (r.chance < 0.0 || r.chance > 1.0) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: chance must be in 0..1", fn);
+      return rules;
+    }
+    if (r.pw < 1 || r.pw > 31 || r.ph < 1 || r.ph > 31 ||
+        int64_t(r.pw) * r.ph > 961) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: pw and ph must be in 1..31 (pattern at most 31x31)", fn);
+      return rules;
+    }
+    lua_getfield(L, -1, "pattern");
+    if (lua_istable(L, -1)) {
+      const lua_Integer np = lua_rawlen(L, -1);
+      if (np != lua_Integer(r.pw) * r.ph) {
+        lua_pop(L, 2);
+        luaL_error(L, "%s: rules[%d] pattern length (%d) must equal pw*ph (%d)",
+                   fn, int(i), int(np), r.pw * r.ph);
+        return rules;
+      }
+      r.pattern.reserve(size_t(np));
+      for (lua_Integer j = 1; j <= np; ++j) {
+        lua_rawgeti(L, -1, j);
+        r.pattern.push_back(int(luaL_optinteger(L, -1, 0)));
+        lua_pop(L, 1);
+      }
+    } else {
+      // Rule without a pattern: default wildcard 3x3 ring (center gate only).
+      r.pattern.assign(9, 0);
+      r.pw = 3;
+      r.ph = 3;
+    }
+    lua_pop(L, 1);
+    rules.push_back(r); // game-fx: B8 lesson - push only after every field is read
+    lua_pop(L, 1);
+  }
+  return rules;
+}
+
 // game-fx (2026-12-25): IntGrid auto-tile rule engine binding.
 // fxd.autotile(grid, rules, seed) ->
 //   grid  = { w=, h=, cells={...} }          (0 = empty)
@@ -604,57 +669,7 @@ int Fx_autotile(lua_State* L)
   }
   lua_pop(L, 1);
 
-  std::vector<fxd::AutoTileRule> rules;
-  {
-    const lua_Integer nr = lua_rawlen(L, 2);
-    rules.reserve(size_t(nr));
-    for (lua_Integer i = 1; i <= nr; ++i) {
-      lua_rawgeti(L, 2, i);
-      if (!lua_istable(L, -1)) {
-        lua_pop(L, 1);
-        return luaL_error(L, "fxd.autotile: rules[%d] must be a table", int(i));
-      }
-      fxd::AutoTileRule r;
-      r.pw = optInt(L, -1, "pw", 3);
-      r.ph = optInt(L, -1, "ph", 3);
-      r.matchValue = optInt(L, -1, "matchValue", 1);
-      r.outValue = optInt(L, -1, "outValue", 1);
-      r.chance = optNum(L, -1, "chance", 1.0);
-      r.checker = optInt(L, -1, "checker", 0);
-      r.modX = optInt(L, -1, "modX", 1);
-      r.modY = optInt(L, -1, "modY", 1);
-      r.modOffsetX = optInt(L, -1, "modOffsetX", 0);
-      r.modOffsetY = optInt(L, -1, "modOffsetY", 0);
-      r.groupId = optInt(L, -1, "groupId", 0);
-      if (r.chance < 0.0 || r.chance > 1.0)
-        return luaL_error(L, "fxd.autotile: chance must be in 0..1");
-      if (r.pw < 1 || r.pw > 31 || r.ph < 1 || r.ph > 31 ||
-          int64_t(r.pw) * r.ph > 961)
-        return luaL_error(L, "fxd.autotile: pw and ph must be in 1..31 (pattern at most 31x31)");
-      lua_getfield(L, -1, "pattern");
-      if (lua_istable(L, -1)) {
-        const lua_Integer np = lua_rawlen(L, -1);
-        if (np != lua_Integer(r.pw) * r.ph)
-          return luaL_error(L,
-                            "fxd.autotile: rules[%d] pattern length (%d) must equal pw*ph (%d)",
-                            int(i), int(np), r.pw * r.ph);
-        r.pattern.reserve(size_t(np));
-        for (lua_Integer j = 1; j <= np; ++j) {
-          lua_rawgeti(L, -1, j);
-          r.pattern.push_back(int(luaL_optinteger(L, -1, 0)));
-          lua_pop(L, 1);
-        }
-      } else {
-        // Rule without a pattern: default wildcard 3x3 ring (center gate only).
-        r.pattern.assign(9, 0);
-        r.pw = 3;
-        r.ph = 3;
-      }
-      lua_pop(L, 1);
-      rules.push_back(r); // game-fx: B8 lesson - push only after every field is read
-      lua_pop(L, 1);
-    }
-  }
+  std::vector<fxd::AutoTileRule> rules = readAutoTileRules(L, 2, "fxd.autotile");
 
   // arg 3 is a plain number (seed), not a table - read positionally.
   uint32_t seed = 1;
@@ -671,6 +686,86 @@ int Fx_autotile(lua_State* L)
     lua_pushinteger(L, out[i]);
     lua_rawseti(L, -2, lua_Integer(i + 1));
   }
+  return 1;
+}
+
+// game-fx (2027-01-01): fxd.autotile_godot(rules, opts?) -> result table
+// Exports autotile rules as a Godot 4 TileSet with terrain peering bits.
+//   opts = { texture="res://tiles.png", tileW=16, tileH=16, columns=8,
+//            margin=0, separation=0, terrainNames={"Grass", ...} }
+// result = { tres = "...", warnings = {...},
+//            tiles = { { outValue=, x=, y=, terrain=, bits={top_side=..., ...} } } }
+// bits only contains written peering bits (wildcards are omitted).
+int Fx_autotile_godot(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const std::vector<fxd::AutoTileRule> rules =
+      readAutoTileRules(L, 1, "fxd.autotile_godot");
+
+  fxd::GodotTerrainOptions o;
+  if (lua_istable(L, 2)) {
+    lua_getfield(L, 2, "texture");
+    if (lua_isstring(L, -1)) o.texture = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    o.tileWidth = optInt(L, 2, "tileW", o.tileWidth);
+    o.tileHeight = optInt(L, 2, "tileH", o.tileHeight);
+    o.columns = optInt(L, 2, "columns", o.columns);
+    o.margin = optInt(L, 2, "margin", o.margin);
+    o.separation = optInt(L, 2, "separation", o.separation);
+    lua_getfield(L, 2, "terrainNames");
+    if (lua_istable(L, -1)) {
+      const lua_Integer n = lua_rawlen(L, -1);
+      for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, -1, i);
+        o.terrainNames.push_back(lua_isstring(L, -1) ? lua_tostring(L, -1) : "");
+        lua_pop(L, 1);
+      }
+    }
+    lua_pop(L, 1);
+  }
+  if (o.tileWidth < 1 || o.tileHeight < 1)
+    return luaL_error(L, "fxd.autotile_godot: tileW and tileH must be >= 1");
+  if (o.columns < 1)
+    return luaL_error(L, "fxd.autotile_godot: columns must be >= 1");
+  if (o.margin < 0 || o.separation < 0)
+    return luaL_error(L, "fxd.autotile_godot: margin and separation must be >= 0");
+
+  const fxd::GodotTerrainResult res = fxd::autotileToGodotTerrain(rules, o);
+  const std::string tres = fxd::renderGodotTres(res, o);
+
+  lua_newtable(L);
+  lua_pushlstring(L, tres.data(), tres.size());
+  lua_setfield(L, -2, "tres");
+
+  lua_newtable(L);
+  for (size_t i = 0; i < res.warnings.size(); ++i) {
+    lua_pushlstring(L, res.warnings[i].data(), res.warnings[i].size());
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  lua_setfield(L, -2, "warnings");
+
+  lua_newtable(L);
+  for (size_t i = 0; i < res.tiles.size(); ++i) {
+    const fxd::GodotTerrainTile& tile = res.tiles[i];
+    lua_newtable(L);
+    lua_pushinteger(L, tile.outValue);
+    lua_setfield(L, -2, "outValue");
+    lua_pushinteger(L, tile.ax);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, tile.ay);
+    lua_setfield(L, -2, "y");
+    lua_pushinteger(L, tile.terrain);
+    lua_setfield(L, -2, "terrain");
+    lua_newtable(L);
+    for (int d = 0; d < 8; ++d) {
+      if (tile.bits[d] == fxd::kGodotPeeringUnset) continue;
+      lua_pushinteger(L, tile.bits[d]);
+      lua_setfield(L, -2, fxd::kGodotPeeringKeys[d]);
+    }
+    lua_setfield(L, -2, "bits");
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  lua_setfield(L, -2, "tiles");
   return 1;
 }
 
@@ -994,6 +1089,7 @@ const luaL_Reg kFunctions[] = {
   { "errdiffuse", Fx_errdiffuse },
   { "gradient_map", Fx_gradientmap },
   { "autotile", Fx_autotile },
+  { "autotile_godot", Fx_autotile_godot },
   { "listOps",  Fx_listOps  },
   { "listNamespaces", Fx_listNamespaces },
   { "commands", Fx_commands },

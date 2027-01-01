@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 namespace {
 
@@ -611,6 +612,132 @@ int main()
       // src[16] has v=131 (luma ~0.51); gamma 2.2 maps it to ~0.23 -> dark gray.
       expect(a[16].r < 100, "gamma 2.2 darkens midtones");
     }
+  }
+
+  // game-fx (2027-01-01): autotile rules -> Godot 4 terrain peering bits.
+  {
+    AutoTileRule r;
+    r.pw = r.ph = 3;
+    r.matchValue = 1;
+    r.outValue = 9;
+    // Row-major: [ -1 0 -1 / 1 1 0 / 1 1 0 ] (center = matchValue)
+    r.pattern = { -1, 0, -1,  1, 1, 0,  1, 1, 0 };
+    GodotTerrainOptions o;
+    o.columns = 8;
+    o.texture = "res://t.png";
+    const GodotTerrainResult res = autotileToGodotTerrain({ r }, o);
+    expect(res.tiles.size() == 1, "godot terrain: one tile");
+    if (res.tiles.size() == 1) {
+      const GodotTerrainTile& t = res.tiles[0];
+      expect(t.ax == 0 && t.ay == 1, "godot terrain: outValue 9 -> atlas (0,1)");
+      expect(t.terrain == 0, "godot terrain: center terrain = matchValue-1");
+      // Bits order: top, top_right, right, bottom_right, bottom, bottom_left,
+      // left, top_left (pattern idx 1,2,5,8,7,6,3,0).
+      expect(t.bits[0] == kGodotPeeringUnset, "godot terrain: top wildcard omitted");
+      expect(t.bits[1] == -1, "godot terrain: top_right empty -> -1");
+      expect(t.bits[2] == kGodotPeeringUnset, "godot terrain: right wildcard omitted");
+      expect(t.bits[3] == kGodotPeeringUnset, "godot terrain: bottom_right wildcard omitted");
+      expect(t.bits[4] == 0, "godot terrain: bottom solid -> terrain 0");
+      expect(t.bits[5] == 0, "godot terrain: bottom_left solid -> terrain 0");
+      expect(t.bits[6] == 0, "godot terrain: left solid -> terrain 0");
+      expect(t.bits[7] == -1, "godot terrain: top_left empty -> -1");
+      expect(res.warnings.empty(), "godot terrain: no warnings for static 3x3");
+    }
+    const std::string tres = renderGodotTres(res, o);
+    expect(tres.find("[gd_resource type=\"TileSet\" load_steps=3 format=3]") != std::string::npos,
+           "tres: header");
+    expect(tres.find("[ext_resource type=\"Texture2D\" path=\"res://t.png\" id=\"1_tex\"]") != std::string::npos,
+           "tres: ext_resource");
+    expect(tres.find("texture_region_size = Vector2i(16, 16)") != std::string::npos,
+           "tres: texture_region_size");
+    expect(tres.find("0:1/0 = 0\n0:1/0/terrain_set = 0\n0:1/0/terrain = 0\n") != std::string::npos,
+           "tres: tile marker before terrain_set before terrain");
+    expect(tres.find("0:1/0/terrains_peering_bit/top_right_corner = -1") != std::string::npos,
+           "tres: -1 peering bit written");
+    expect(tres.find("0:1/0/terrains_peering_bit/left_side = 0") != std::string::npos,
+           "tres: solid peering bit written");
+    expect(tres.find("terrains_peering_bit/top_side") == std::string::npos,
+           "tres: wildcard bit omitted");
+    expect(tres.find("tile_size = Vector2i(16, 16)") != std::string::npos, "tres: tile_size");
+    expect(tres.find("terrain_set_0/mode = 0") != std::string::npos, "tres: terrain_set mode");
+    expect(tres.find("terrain_set_0/terrain_0/name = \"Terrain 0\"") != std::string::npos,
+           "tres: default terrain name");
+    expect(tres.find("terrain_set_0/terrain_0/color = Color(") != std::string::npos,
+           "tres: terrain color");
+    expect(tres.find("sources/0 = SubResource(\"TileSetAtlasSource_1\")") != std::string::npos,
+           "tres: sources line");
+
+    // Multi-terrain: value 2 -> terrain 1, neighbor value 1 -> bit 0.
+    AutoTileRule m = r;
+    m.matchValue = 2;
+    m.outValue = 3;
+    m.pattern = { 2, 2, 2,  2, 2, 1,  2, 1, 1 };
+    GodotTerrainOptions o2 = o;
+    o2.terrainNames = { "Grass", "Dirt" };
+    const GodotTerrainResult res2 = autotileToGodotTerrain({ m }, o2);
+    expect(res2.tiles.size() == 1, "godot terrain: multi-terrain tile present");
+    if (res2.tiles.size() == 1) {
+      const GodotTerrainTile& t = res2.tiles[0];
+      expect(t.terrain == 1, "godot terrain: matchValue 2 -> terrain 1");
+      expect(t.ax == 2 && t.ay == 0, "godot terrain: outValue 3 -> atlas (2,0)");
+      expect(t.bits[0] == 1 && t.bits[1] == 1, "godot terrain: values 2 -> bit 1");
+      expect(t.bits[2] == 0 && t.bits[3] == 0 && t.bits[4] == 0,
+             "godot terrain: values 1 -> bit 0");
+      expect(t.bits[5] == 1, "godot terrain: bottom_left value 2 -> bit 1");
+      expect(t.bits[6] == 1 && t.bits[7] == 1, "godot terrain: left/top_left 2 -> bit 1");
+    }
+    expect(res2.terrainNames.size() == 2, "godot terrain: two terrains resolved");
+    const std::string tres2 = renderGodotTres(res2, o2);
+    expect(tres2.find("terrain_set_0/terrain_0/name = \"Grass\"") != std::string::npos,
+           "tres: custom terrain 0 name");
+    expect(tres2.find("terrain_set_0/terrain_1/name = \"Dirt\"") != std::string::npos,
+           "tres: custom terrain 1 name");
+
+    // Conflict: same outValue, different bits -> first wins, warning recorded.
+    AutoTileRule c = r;
+    c.pattern = { 0, 0, 0,  0, 1, 0,  0, 0, 0 }; // all wildcards
+    const GodotTerrainResult resc = autotileToGodotTerrain({ r, c }, o);
+    expect(resc.tiles.size() == 1, "godot terrain: conflicting tile deduped");
+    expect(resc.warnings.size() == 1, "godot terrain: conflict warning");
+    if (resc.tiles.size() == 1)
+      expect(resc.tiles[0].bits[4] == 0, "godot terrain: first rule's bits kept");
+
+    // Identical duplicate: silent dedupe, no warning.
+    const GodotTerrainResult resd = autotileToGodotTerrain({ r, r }, o);
+    expect(resd.tiles.size() == 1 && resd.warnings.empty(),
+           "godot terrain: identical duplicate dedupes silently");
+
+    // Non-3x3 pattern: skipped with warning.
+    AutoTileRule big = r;
+    big.pw = big.ph = 5;
+    big.pattern.assign(25, 0);
+    const GodotTerrainResult resb = autotileToGodotTerrain({ r, big }, o);
+    expect(resb.tiles.size() == 1, "godot terrain: 5x5 rule skipped");
+    expect(resb.warnings.size() == 1, "godot terrain: 5x5 warning");
+
+    // Dynamic fields (chance/checker/mod) warn but export static bits.
+    AutoTileRule dyn = r;
+    dyn.outValue = 4;
+    dyn.chance = 0.5;
+    dyn.checker = 1;
+    const GodotTerrainResult resdy = autotileToGodotTerrain({ dyn }, o);
+    expect(resdy.tiles.size() == 1, "godot terrain: dynamic rule still exports");
+    expect(resdy.warnings.size() == 2, "godot terrain: chance+checker warned");
+
+    // Output sorted by outValue regardless of rule order.
+    const GodotTerrainResult ressort = autotileToGodotTerrain({ r, m }, o);
+    expect(ressort.tiles.size() == 2 &&
+           ressort.tiles[0].outValue == 3 && ressort.tiles[1].outValue == 9,
+           "godot terrain: tiles sorted by outValue");
+
+    // margins/separation lines only emitted when nonzero.
+    GodotTerrainOptions o3 = o;
+    o3.margin = 2;
+    o3.separation = 4;
+    const std::string tres3 = renderGodotTres(res, o3);
+    expect(tres3.find("margins = Vector2i(2, 2)") != std::string::npos, "tres: margins line");
+    expect(tres3.find("separation = Vector2i(4, 4)") != std::string::npos, "tres: separation line");
+    expect(tres.find("margins =") == std::string::npos, "tres: no margins when zero");
   }
 
   if (failures) {

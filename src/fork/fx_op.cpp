@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace fxd {
 namespace {
@@ -938,6 +939,146 @@ std::vector<int> autotileApply(const IntGrid& src,
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): auto-tile rules -> Godot 4 TileSet terrain peering
+// bits. See fx_op.h for the mapping contract.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Row-major 3x3 pattern cell feeding each peering bit:
+// pattern [0 1 2 / 3 4 5 / 6 7 8].
+const int kGodotPeeringPatternIdx[8] = { 1, 2, 5, 8, 7, 6, 3, 0 };
+
+std::string godotQuote(const std::string& s)
+{
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') out.push_back('\\');
+    out.push_back(c);
+  }
+  out.push_back('"');
+  return out;
+}
+
+} // namespace
+
+GodotTerrainResult autotileToGodotTerrain(const std::vector<AutoTileRule>& rules,
+                                          const GodotTerrainOptions& opts)
+{
+  GodotTerrainResult res;
+  if (opts.columns <= 0) return res; // callers validate; defensive
+  int maxTerrain = -1;
+
+  for (size_t ri = 0; ri < rules.size(); ++ri) {
+    const AutoTileRule& r = rules[ri];
+    const std::string tag = "rules[" + std::to_string(ri) + "]: ";
+    if (r.pw != 3 || r.ph != 3 || r.pattern.size() < 9) {
+      res.warnings.push_back(tag + "skipped: pattern must be 3x3 for Godot terrain bits");
+      continue;
+    }
+    if (r.outValue <= 0) {
+      res.warnings.push_back(tag + "skipped: outValue must be > 0 (1-based tile index)");
+      continue;
+    }
+    if (r.chance < 1.0)
+      res.warnings.push_back(tag + "chance<1 is not expressible in Godot terrains; exported as static bits");
+    if (r.checker != 0 || r.modX > 1 || r.modY > 1)
+      res.warnings.push_back(tag + "checker/modulo filter is not expressible in Godot terrains; exported as static bits");
+
+    GodotTerrainTile t;
+    t.outValue = r.outValue;
+    const int idx = r.outValue - 1;
+    t.ax = idx % opts.columns;
+    t.ay = idx / opts.columns;
+    t.terrain = r.matchValue - 1;
+    for (int d = 0; d < 8; ++d) {
+      const int pv = r.pattern[size_t(kGodotPeeringPatternIdx[d])];
+      t.bits[d] = pv == 0 ? kGodotPeeringUnset : (pv == -1 ? -1 : pv - 1);
+    }
+
+    // Conflict / dedupe against earlier rules claiming the same outValue.
+    const GodotTerrainTile* existing = nullptr;
+    for (const auto& e : res.tiles)
+      if (e.outValue == t.outValue) { existing = &e; break; }
+    if (existing) {
+      bool same = existing->terrain == t.terrain;
+      for (int d = 0; d < 8 && same; ++d) same = existing->bits[d] == t.bits[d];
+      if (!same)
+        res.warnings.push_back(tag + "conflict: outValue " + std::to_string(r.outValue) +
+                               " already claimed by an earlier rule with different bits; keeping the first");
+      continue;
+    }
+    res.tiles.push_back(t);
+    maxTerrain = std::max(maxTerrain, t.terrain);
+    for (int d = 0; d < 8; ++d)
+      if (t.bits[d] >= 0) maxTerrain = std::max(maxTerrain, t.bits[d]);
+  }
+
+  std::sort(res.tiles.begin(), res.tiles.end(),
+            [](const GodotTerrainTile& a, const GodotTerrainTile& b) {
+              return a.outValue < b.outValue;
+            });
+
+  // Resolve terrain names: terrain index i corresponds to grid value i+1.
+  for (int i = 0; i <= maxTerrain; ++i) {
+    if (size_t(i) < opts.terrainNames.size() && !opts.terrainNames[size_t(i)].empty())
+      res.terrainNames.push_back(opts.terrainNames[size_t(i)]);
+    else
+      res.terrainNames.push_back("Terrain " + std::to_string(i));
+  }
+  return res;
+}
+
+std::string renderGodotTres(const GodotTerrainResult& r,
+                            const GodotTerrainOptions& opts)
+{
+  std::string s;
+  s += "[gd_resource type=\"TileSet\" load_steps=3 format=3]\n\n";
+  s += "[ext_resource type=\"Texture2D\" path=" + godotQuote(opts.texture) +
+       " id=\"1_tex\"]\n\n";
+  s += "[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_1\"]\n";
+  s += "texture = ExtResource(\"1_tex\")\n";
+  s += "texture_region_size = Vector2i(" + std::to_string(opts.tileWidth) + ", " +
+       std::to_string(opts.tileHeight) + ")\n";
+  if (opts.margin > 0)
+    s += "margins = Vector2i(" + std::to_string(opts.margin) + ", " +
+         std::to_string(opts.margin) + ")\n";
+  if (opts.separation > 0)
+    s += "separation = Vector2i(" + std::to_string(opts.separation) + ", " +
+         std::to_string(opts.separation) + ")\n";
+
+  for (const auto& t : r.tiles) {
+    const std::string key = std::to_string(t.ax) + ":" + std::to_string(t.ay) + "/0";
+    s += key + " = 0\n";
+    s += key + "/terrain_set = 0\n";
+    s += key + "/terrain = " + std::to_string(t.terrain) + "\n";
+    for (int d = 0; d < 8; ++d) {
+      if (t.bits[d] == kGodotPeeringUnset) continue;
+      s += key + "/terrains_peering_bit/" + kGodotPeeringKeys[d] + " = " +
+           std::to_string(t.bits[d]) + "\n";
+    }
+  }
+
+  s += "\n[resource]\n";
+  s += "tile_size = Vector2i(" + std::to_string(opts.tileWidth) + ", " +
+       std::to_string(opts.tileHeight) + ")\n";
+  s += "terrain_set_0/mode = 0\n";
+  char buf[128];
+  for (size_t i = 0; i < r.terrainNames.size(); ++i) {
+    s += "terrain_set_0/terrain_" + std::to_string(i) + "/name = " +
+         godotQuote(r.terrainNames[i]) + "\n";
+    // Deterministic display color (golden-angle hue wheel, fixed S/V).
+    const double hue = std::fmod(double(i) * 0.6180339887498949, 1.0);
+    const Color c = hsvToRgb(hue, 0.55, 0.85, 255);
+    std::snprintf(buf, sizeof(buf), "terrain_set_0/terrain_%zu/color = Color(%.3f, %.3f, %.3f, 1)\n",
+                  i, c.r / 255.0, c.g / 255.0, c.b / 255.0);
+    s += buf;
+  }
+  s += "sources/0 = SubResource(\"TileSetAtlasSource_1\")\n";
+  return s;
 }
 
 // ---------------------------------------------------------------------------

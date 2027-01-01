@@ -259,6 +259,62 @@ std::vector<int> autotileApply(const IntGrid& src,
                                const std::vector<AutoTileRule>& rules,
                                uint32_t seed);
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): export auto-tile rules as Godot 4 TileSet terrain
+// peering bits. A 3x3 rule pattern IS a Godot peering-bit pattern:
+//   pattern cell 0  (wildcard) -> bit omitted (no constraint)
+//   pattern cell -1 (empty)    -> bit = -1 (empty space)
+//   pattern cell n>0           -> bit = n - 1 (terrain index, terrain set 0)
+// Grid value v>0 maps to terrain v-1 (terrain set 0); a tile's center terrain
+// is matchValue - 1; outValue n maps to atlas tile index n - 1 in row-major
+// order with `columns` tiles per row.
+// Rules that are 3x3 and static export exactly. Per-cell dynamics Godot
+// terrains cannot express (chance<1, checker, modX/modY) only add a warning;
+// their static bits are still exported. Rules with pw/ph != 3 are skipped
+// with a warning. If two rules claim the same outValue with different bit
+// patterns the first one wins and a warning is recorded (identical claims
+// dedupe silently). Deterministic: tiles are emitted sorted by outValue.
+// ---------------------------------------------------------------------------
+constexpr int kGodotPeeringUnset = -99; // bit array slot meaning "omitted"
+
+// Peering bit names / order (matches .tres serialization keys).
+inline constexpr const char* kGodotPeeringKeys[8] = {
+  "top_side", "top_right_corner", "right_side", "bottom_right_corner",
+  "bottom_side", "bottom_left_corner", "left_side", "top_left_corner"
+};
+
+struct GodotTerrainOptions {
+  std::string texture = "res://tiles.png";
+  int tileWidth = 16;
+  int tileHeight = 16;
+  int columns = 8;
+  int margin = 0;
+  int separation = 0;
+  std::vector<std::string> terrainNames; // index = terrain index (value-1)
+};
+
+struct GodotTerrainTile {
+  int outValue = 0;
+  int ax = 0, ay = 0; // atlas coords
+  int terrain = 0;    // center terrain index (matchValue - 1)
+  // Peering bits in .tres order: top, top_right, right, bottom_right,
+  // bottom, bottom_left, left, top_left. kGodotPeeringUnset = omitted.
+  int bits[8] = { kGodotPeeringUnset, kGodotPeeringUnset, kGodotPeeringUnset,
+                  kGodotPeeringUnset, kGodotPeeringUnset, kGodotPeeringUnset,
+                  kGodotPeeringUnset, kGodotPeeringUnset };
+};
+
+struct GodotTerrainResult {
+  std::vector<GodotTerrainTile> tiles;
+  std::vector<std::string> warnings;
+  std::vector<std::string> terrainNames; // resolved names, index = terrain
+};
+
+GodotTerrainResult autotileToGodotTerrain(const std::vector<AutoTileRule>& rules,
+                                          const GodotTerrainOptions& opts = {});
+std::string renderGodotTres(const GodotTerrainResult& r,
+                            const GodotTerrainOptions& opts = {});
+
 // Parameter drivers. frame is 0-based, totalFrames >= 1. Both drivers are
 // strictly periodic with period totalFrames.
 double evalSine(double base, double amplitude, int cycles, double phase,
