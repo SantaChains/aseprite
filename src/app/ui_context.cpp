@@ -346,9 +346,9 @@ void UIContext::saveEditorViewState(DocView* docView)
     return;
 
   Editor* ed = docView->editor();
-  const gfx::Point sc = ed->getEditorScroll();
+  const gfx::PointF center = ed->spritePointInCenter();
   fileview::storeViewState(doc->filename(),
-                           fxd::SavedViewState{ ed->zoom().scale(), sc.x, sc.y });
+                           fxd::SavedViewState{ ed->zoom().scale(), center.x, center.y });
 }
 
 bool UIContext::restoreDocumentViewState(Doc* doc, DocView* view)
@@ -362,7 +362,18 @@ bool UIContext::restoreDocumentViewState(Doc* doc, DocView* view)
   if (!fileview::lookupViewState(doc->filename(), st))
     return false;
 
-  view->editor()->setInitialView(st.scale, gfx::Point(st.scrollX, st.scrollY));
+  // game-fx: sanity-check the remembered center against canvas size. Entries
+  // whose center is far outside the sprite (legacy/corrupted scroll numbers)
+  // must not override auto-fit into a tiny off-center corner.
+  const double cw = doc->sprite() ? doc->sprite()->width() : 0.0;
+  const double ch = doc->sprite() ? doc->sprite()->height() : 0.0;
+  if (cw > 0 && ch > 0) {
+    if (st.centerX < -cw * 0.5 || st.centerX > cw * 1.5 ||
+        st.centerY < -ch * 0.5 || st.centerY > ch * 1.5)
+      return false;
+  }
+
+  view->editor()->setInitialView(st.scale, gfx::PointF(st.centerX, st.centerY));
   return true;
 }
 

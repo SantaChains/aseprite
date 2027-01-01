@@ -1750,3 +1750,34 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 - **测试脚本侧两个致命坑（非产品 bug）**：
   - `os.remove` / `io.open(...,"w")` 都走 `script/security.cpp` `ask_access(..., Write)`，未授权脚本会在 Timer 回调里弹模态 `ScriptAccess` 权限框（窗口标题不含 "Aseprite"），重入 UI 消息泵导致刷 `C stack overflow` 并卡死。解法：Python 驱动启动前向 `aseprite.ini` `[script_access]` 预写脚本路径 SHA-1（正/反斜杠两种）= `31`；测试脚本内 `local t = Timer{...}` 闭包若捕获 `t` 必须先 `local t` 声明再赋值，否则闭包里 `t` 是全局 nil。
   - `Sprite:close()` 走 `DocDestroyer` 直接 `delete doc`（绕过 `ctx->closeDocument`），测真实关标签保存路径应用 `app.command.CloseFile{}`（未修改文档不弹保存框）。
+
+### 2027-01-02：权限弹窗无法勾选 + 控制台刷 `C stack overflow` + 视图记忆恢复贴左上角（已修复并真机验证）
+
+- **根因 1（复选框勾不上 + `C stack overflow` 刷屏）：安全弹窗是 `m_ownDisplay(false)` 的内部模态窗口，模态消息泵照常执行 `Timer::pollTimers()`。**
+  - 链路：脚本在 `Timer{interval=0.2s}` 里 `io.open`（或 `os.remove`）请求权限 → `ask_access` → `dlg.openWindowInForeground()` 开嵌套模态消息泵 → 泵内每 0.2s 定时器又触发 `io.open` → 再开新模态权限窗抢焦点并盖住复选框。约 200 层 C++ 模态重入后撞上 Lua `LUAI_MAXCCALLS` 抛 `C stack overflow`；每层 `lua_pcall` 捕获后打印到被盖住的内部 Console 并继续跑下层消息泵，形成无限刷屏与新弹窗风暴。
+  - 叠加因素：`pcall(io.open, ...)` 时 `get_script_filename` 原栈层恰好取到 C 帧（source=`"=[C]"`），权限 key 记成所有 `pcall` 调用共享的假脚本名；用户点「停止脚本」只让单次 `io.open` `luaL_error`，被 Timer 里的 `pcall` 吞掉后定时器根本不停，下一拍继续弹窗。
+  - 修复（`security.cpp`）：
+    1. `AccessDialogGuard` 全局 `g_accessDialogOpen` 重入锁：已有权限弹窗开着时，嵌套 `ask_access` 立即 `return false` 拒绝，绝不叠开模态窗。
+    2. `get_script_filename` 向上遍历栈帧跳过非 `@` 来源的 C 帧，定位真正的 `.lua` 脚本路径作为权限 key。
+    3. `g_deniedScriptKeys` 记录本会话点过「停止脚本」的脚本 key，后续访问直接拒绝不再重弹；用户再次显式运行脚本（`Engine::evalUserFile`）调 `reset_session_denied_scripts()` 清空该黑名单。
+- **根因 2（Lua 回调报错看不见 / 栈泄漏）：**
+  - `lua_pcall` 未设 `errfunc`（无 traceback），且错误对象为 table 等非字符串时 `lua_tostring` 返回 `NULL` 被 `if (s)` 静默吞掉。
+  - `Timer` ontick 每次报错在 Lua 栈上净漏 1 个 timer 元素（函数被 pcall 消费、timer 未弹），且原代码用 `consolePrint` 平铺打印不触发 `onConsoleError`；`Dialog` 回调报错每次漏 2 个栈元素；`events_class` 回调报错在 catch 里恢复栈到 0（可能误清外层 C 调用参数）；`Console::showException` 用 `printf(text.c_str())` 把含 `%` 的错误文本当格式串；`ConsoleWindow` 无长度上限，错误风暴导致 O(N²) 字符串拷贝卡死。
+  - `--script` 与 `RunScript` 失败时真实 Lua 错误被丢弃：`DefaultCliDelegate::execScript` 只抛 `Error executing script %s`，`RunScriptCommand` 完全忽略 `evalUserFile` 返回值；即使写到 Console，Console 也是主窗口后方的内部窗口，用户根本看不到。
+  - 修复：
+    1. 新增 `app::script::pcallWithTraceback`（把 `tracebackMsgh` 压到函数下方作 `errfunc` 再 `lua_remove` 保持原栈契约）：非字符串错误显式输出 `(non-string error object of Lua type '...')`，并附 `luaL_traceback`。应用到 `evalCode`、`Timer` ontick、`Dialog` 回调、`events_class` 回调、`WebSocket` 回调、`Editor:askPoint` 回调。
+    2. 所有回调记录 `baseStack`/`stackTop` 并在调用后及 catch 中精确恢复；用 registry `pinRef` 钉住 timer userdata 防 `ontick` 内 GC；Timer 发生未捕获报错时 `timer->stop()` 自动停表（测试实测连续报错 Tick 计数恒为 1，2000 次 `pcall` 压力测试通过）。
+    3. `Engine` 记录 `m_lastError`（含完整 traceback），`evalFile` 打不开文件也写 `m_lastError` 不再静默返回 false；`execScript` 异常拼上 `lastError()`；`RunScriptCommand` 失败时弹原生 `os::error_message`（原生 Win32 模态框不泵 Aseprite Timer，无重入风险）。
+    4. `Console::bringToFront()` 非模态置顶并提到前台；`ConsoleEngineDelegate::onConsoleError` 改为调 `consoleError` 并 `bringToFront()`；`Console::showException` 改用 `printf("%s", text)` 安全格式串，并在 UI 可用时同时 raise Console + 原生 `os::error_message`；`onConsoleError` 对 2 秒内完全相同的连续错误去重防抖；Console 文本限制 1MB 尾部保留。
+  - 真机验证（`try/lua-sec-err-test/`）：150ms 定时器 `pcall(io.open)` 压测下权限弹窗稳定唯一 2.4s+ 无嵌套无 `stack overflow`；真实鼠标点击 `dont_show` 复选框变勾选蓝、点击 `full` 联动 `dont_show` 并改按钮文案为「赋予脚本完全访问权限」；Allow 后脚本报 `PERM_SUCCESS` 且 ini `[script_access]` 落盘精确 `Read=4`（不是 Full=31）；点「停止脚本」后 3.5s（~23 拍）无重弹且进程 `WM_CLOSE` 干净退出 `rc=0`；启动脚本报错与 `RunScript` 报错均弹含完整 `stack traceback` 的原生前台 MessageBox。
+  - 测试侧踩坑备忘：权限弹窗与控制台均无独立顶级 HWND，须按主窗口截图检测内部控件；DPI 150% 下 Python 必须先 `SetProcessDpiAwarenessContext(-4)` 再取 `GetWindowRect`/`ImageGrab`/`SetCursorPos` 并配合 `SendInput(ABSOLUTE)`，否则逻辑坐标与物理像素差 1.5 倍导致点击落空；模态弹窗开着时给主窗口发 `WM_CLOSE` 会被忽略（测试清理应先 Escape 或点掉弹窗）。
+  - 本 fork Lua API 差异备忘：`Sprite` 对象无 `.image` 属性（只有 `Cel.image`），画像素用 `s.cels[1].image:drawPixel(...)`。
+
+### 2027-01-02（追加）：`[view_states]` 视图记忆恢复成 1x 贴左上角（v2 格式修复，已真机验证）
+
+- **复现与根因**：`remember_view=true` 且命中缓存时无条件覆盖 `setDefaultScroll()`，但 `a3191a369` 存的是原始滚动条像素 `viewScroll()`（如历史自污染条目 `1,2134,885`）。实测注入 `1,2134,885` 后，64×64 文件被恢复成 `zoom=1.0`、`scroll=(1091,466)`（恰等于视口宽/高的一半，画布原点 `(0,0)` 被推到视口左上角），与 open 自适应居中的预期完全相反。此外 `setScrollAndZoomToFitScreen` 直接改 `m_proj` 后未显式刷新 `m_padding`（`m_padding` 平时只在 `onResize` 更新）就用旧 `m_padding` 算居中滚动量。
+- **修复**：
+  1. `SavedViewState` 改存**视口中心的精灵坐标**（`spritePointInCenter()`），序列化升级为 `"v2,scale,centerX,centerY"`；`parseViewState` 拒绝一切非 `v2,` 前缀的旧 3 字段格式——所有历史脏缓存自动失效回退 `setDefaultScroll()` 自适应居中，不迁移无意义的旧滚动像素。
+  2. 恢复走 `setInitialView(scale, gfx::PointF center)`：`setZoom` 后显式 `m_padding = calcExtraPadding(m_proj)` 再 `centerInSpritePoint(center)`，并在首次 `onPaint` 再应用一次；`setScrollAndZoomToFitScreen` / `setScrollToCenter` 居中前也先刷新 `m_padding`。中心点存的是精灵坐标，与窗口/视口尺寸解耦，跨窗口尺寸恢复依然居中。
+  3. `restoreDocumentViewState` 增加中心范围兜底：中心点超出 `[-0.5*w, 1.5*w] × [-0.5*h, 1.5*h]` 视为无效条目返回 false 走自适应。
+- **验证**：单测 `file-view-state-tests` 19/19 通过（含 v1 格式拒绝、非有限数拒绝）；GUI 实测 16×16 / 64×64 / 200×60 首开设放大至 32x / 12x / 8x 且居中；旧条目 `1,2134,885` 回退 12x 居中（截图像素与首次打开一致）；设 5x 中心 `(20,40)` 关进程重开精确恢复 `zoom=5.0000 scroll=20.00,40.00` 且 ini 为 `v2,5,20.00,40.00`；v2 离谱中心点也回退 12x。

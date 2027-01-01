@@ -38,18 +38,22 @@ int main()
         "viewStateKeyHex stable 16-hex and distinct for different paths");
 
   SavedViewState st;
-  check(parseViewState(formatViewState(6.25, -1234, 567), st), "round-trip valid state");
-  check(st.scale == 6.25 && st.scrollX == -1234 && st.scrollY == 567, "round-trip values exact");
+  check(parseViewState(formatViewState(6.25, -12.5, 56.75), st), "round-trip valid state");
+  check(st.scale == 6.25 && st.centerX == -12.5 && st.centerY == 56.75, "round-trip values exact");
   check(parseViewState(formatViewState(0.25, 0, 0), st) && st.scale == 0.25, "fractional zoom kept");
 
   check(!parseViewState("", st), "empty string rejected");
-  check(!parseViewState("4,10", st), "missing field rejected");
-  check(!parseViewState("4,10,20,30", st), "extra field rejected");
-  check(!parseViewState("nan,10,20", st), "nan scale rejected");
-  check(!parseViewState("0,10,20", st), "zero scale rejected");
-  check(!parseViewState("-4,10,20", st), "negative scale rejected");
-  check(!parseViewState("4,x,20", st), "non-numeric scroll rejected");
-  check(!parseViewState("4,10,20junk", st), "trailing garbage rejected");
+  // Legacy v1 scrollbar-pixel format must be rejected so polluted entries auto-fit.
+  check(!parseViewState("12,707,384", st), "legacy 3-field scrollbar format rejected");
+  check(!parseViewState("4,10", st), "missing fields rejected");
+  check(!parseViewState("v2,4,10", st), "missing center field rejected");
+  check(!parseViewState("v2,4,10,20,30", st), "extra field rejected");
+  check(!parseViewState("v2,nan,10,20", st), "nan scale rejected");
+  check(!parseViewState("v2,4,inf,20", st), "inf center rejected");
+  check(!parseViewState("v2,0,10,20", st), "zero scale rejected");
+  check(!parseViewState("v2,-4,10,20", st), "negative scale rejected");
+  check(!parseViewState("v2,4,x,20", st), "non-numeric center rejected");
+  check(!parseViewState("v2,4,10,20junk", st), "trailing garbage rejected");
 
   std::cout << "file-view-state-tests: " << (g_checks - g_failures) << "/" << g_checks
             << " passed\n";

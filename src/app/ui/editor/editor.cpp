@@ -525,6 +525,7 @@ void Editor::setScrollToCenter()
   Rect vp = view->viewportBounds();
   gfx::Size canvas = canvasSize();
 
+  m_padding = calcExtraPadding(m_proj);
   setEditorScroll(gfx::Point(m_padding.x - vp.w / 2 + m_proj.applyX(canvas.w) / 2,
                              m_padding.y - vp.h / 2 + m_proj.applyY(canvas.h) / 2));
 }
@@ -606,6 +607,9 @@ void Editor::setScrollAndZoomToFitScreen(int maxScale)
   }
 
   updateEditor(false);
+  // game-fx: refresh padding after zoom change before centering (m_padding is
+  // otherwise only refreshed in onResize, so early fits could use stale padding).
+  m_padding = calcExtraPadding(m_proj);
   setEditorScroll(gfx::Point(m_padding.x - vp.w / 2 + m_proj.applyX(canvas.w) / 2,
                              m_padding.y - vp.h / 2 + m_proj.applyY(canvas.h) / 2));
 }
@@ -621,12 +625,13 @@ gfx::Point Editor::getEditorScroll() const
   return View::getView(this)->viewScroll();
 }
 
-void Editor::setInitialView(double scale, const gfx::Point& scroll)
+void Editor::setInitialView(double scale, const gfx::PointF& center)
 {
   setZoom(render::Zoom::fromScale(scale));
-  setEditorScroll(scroll);
+  m_padding = calcExtraPadding(m_proj);
+  centerInSpritePoint(center);
   m_pendingRestoreScale = scale;
-  m_pendingRestoreScroll = scroll;
+  m_pendingRestoreCenter = center;
   m_pendingRestoreView = true;
 }
 
@@ -2477,7 +2482,8 @@ void Editor::onPaint(ui::PaintEvent& ev)
   if (m_pendingRestoreView) {
     m_pendingRestoreView = false;
     setZoom(render::Zoom::fromScale(m_pendingRestoreScale));
-    setEditorScroll(m_pendingRestoreScroll);
+    m_padding = calcExtraPadding(m_proj);
+    centerInSpritePoint(m_pendingRestoreCenter);
   }
 
   if (m_pendingAutoFit) {

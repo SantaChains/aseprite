@@ -160,9 +160,9 @@ public:
   void setScrollAndZoomToFitScreen(int maxScale = 0);
   void setEditorScroll(const gfx::Point& scroll);
   gfx::Point getEditorScroll() const;
-  // game-fx: applies saved zoom/scroll now and once more on first paint so a
-  // not-yet-visible or just-attached DocView cannot drop/clamp it.
-  void setInitialView(double scale, const gfx::Point& scroll);
+  // game-fx: applies saved zoom + sprite center point now and once more on first
+  // paint so a not-yet-visible or just-attached DocView cannot drop/clamp it.
+  void setInitialView(double scale, const gfx::PointF& center);
   void setEditorZoom(const render::Zoom& zoom);
 
   // Updates the Editor's view.
@@ -488,7 +488,7 @@ private:
   int m_pendingAutoFitMaxScale = 0;
   bool m_pendingRestoreView = false;
   double m_pendingRestoreScale = 1.0;
-  gfx::Point m_pendingRestoreScroll;
+  gfx::PointF m_pendingRestoreCenter;
 
   // Last known mouse position received by this editor when the
   // mouse button was pressed. Used for auto-scrolling. To get the

@@ -68,7 +68,7 @@ void storeViewState(const std::string& filename, const fxd::SavedViewState& stat
     return;
   const std::string key = canonicalPath(filename);
   const std::string hex = fxd::viewStateKeyHex(key);
-  const std::string text = fxd::formatViewState(state.scale, state.scrollX, state.scrollY);
+  const std::string text = fxd::formatViewState(state.scale, state.centerX, state.centerY);
   cacheMap()[key] = CacheEntry{ hex, state };
   // Updates the in-memory ini model; flushed by Preferences::save() on exit.
   set_config_string(kIniSection, hex.c_str(), text.c_str());

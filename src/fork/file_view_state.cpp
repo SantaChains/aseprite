@@ -49,43 +49,46 @@ std::string viewStateKeyHex(const std::string& normalizedPath)
   return std::string(buf, 16);
 }
 
-std::string formatViewState(double scale, int scrollX, int scrollY)
+std::string formatViewState(double scale, double centerX, double centerY)
 {
-  char buf[64];
-  std::snprintf(buf, sizeof(buf), "%.8g,%d,%d", scale, scrollX, scrollY);
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "v2,%.8g,%.2f,%.2f", scale, centerX, centerY);
   return std::string(buf);
 }
 
+namespace {
+bool parseDoubleStrict(const std::string& text, size_t begin, size_t end, double& value)
+{
+  if (begin >= end || end > text.size())
+    return false;
+  const char* b = text.data() + begin;
+  const char* e = text.data() + end;
+  auto r = std::from_chars(b, e, value);
+  return r.ec == std::errc() && r.ptr == e && std::isfinite(value);
+}
+} // namespace
+
 bool parseViewState(const std::string& text, SavedViewState& out)
 {
-  const size_t c1 = text.find(',');
-  if (c1 == std::string::npos)
+  if (text.compare(0, 3, "v2,") != 0)
     return false;
-  const size_t c2 = text.find(',', c1 + 1);
+
+  const size_t c2 = text.find(',', 3);
   if (c2 == std::string::npos)
     return false;
-  if (text.find(',', c2 + 1) != std::string::npos)
+  const size_t c3 = text.find(',', c2 + 1);
+  if (c3 == std::string::npos || text.find(',', c3 + 1) != std::string::npos)
     return false;
 
   SavedViewState st;
-  const char* b1 = text.data();
-  const char* e1 = b1 + c1;
-  auto r1 = std::from_chars(b1, e1, st.scale);
-  if (r1.ec != std::errc() || r1.ptr != e1)
+  if (!parseDoubleStrict(text, 3, c2, st.scale))
     return false;
-  if (!std::isfinite(st.scale) || st.scale < 0.015625 || st.scale > 4096.0)
+  if (st.scale < 0.015625 || st.scale > 4096.0)
     return false;
 
-  const char* b2 = e1 + 1;
-  const char* e2 = b1 + c2;
-  auto r2 = std::from_chars(b2, e2, st.scrollX);
-  if (r2.ec != std::errc() || r2.ptr != e2)
+  if (!parseDoubleStrict(text, c2 + 1, c3, st.centerX))
     return false;
-
-  const char* b3 = e2 + 1;
-  const char* e3 = text.data() + text.size();
-  auto r3 = std::from_chars(b3, e3, st.scrollY);
-  if (r3.ec != std::errc() || r3.ptr != e3)
+  if (!parseDoubleStrict(text, c3 + 1, text.size(), st.centerY))
     return false;
 
   out = st;
