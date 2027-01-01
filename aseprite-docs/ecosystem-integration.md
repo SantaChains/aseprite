@@ -177,7 +177,12 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
    - 上下文注释：`start()` 时快照精灵尺寸/颜色模式/图层名/帧号/选区，写进脚本头（`-- context when recording started: sprite 16x10 rgb, layer "图层 1", frame 1`）；
    - 步骤编号：每步前加 `-- step N: CommandId` 注释，报错行号可直接对回步骤；
    - `generateLua{ transaction = true }` / `save(path, { transaction = true })`：整体包进 `app.transaction(function() ... end)`，**整个回放 = 一个 undo 步**。仅对单文档步骤序列有效（含 `NewFile` 的宏不要包）——冒烟已验证事务包裹回放产物与录制一致。
-   - 选区/fgColor 等回放状态归一化仍未做（隐性最贵，后续按需）。
+   - **回放状态归一化 ✅（同日第二批）**：快照从注释升级为结构化（fgColor/图层索引/帧号/选区包围盒），`generateLua{ restore = true }`（默认开，`restore = false` 关）在步骤前发出可执行恢复代码——`app.fgColor = Color{...}`（RGB/Gray/Index 三态）、按索引恢复活动图层与帧（`spr.layers[N]`，与根组直接子层自底向上对齐）、`Selection(Rectangle{...})` 恢复选区或 `Selection()` 清除杂散选区，全部包在 `if app.activeSprite then` 守卫内（NewFile 类宏不受影响）。真机 18 断言全过（`try/smoke-macro-restore.lua`）：改乱状态后回放，fgColor/图层/帧/选区全部复原且重放的 Fill 恰好落在恢复出的选区内。过程中揪出并绕开上游陷阱 `Selection{ bounds=... }` 静默空选区（见 bugs.md）。
+
+### 剩余候选（宏线）
+
+1. **宏参数化**：数值参数提为脚本顶部 `P` 表（默认值 = 录制值），回放可一行改参重放；需要 `serializeParamsLua` 增加 parameterize 模式（成本 M）。
+2. **对话框参数回写**：把高频 GUI 命令的对话框参数在确认时回写进 `NewParams`（逐步消灭 `ui = true` 交互步骤；按命令频率逐个补，长尾）。
 
 ### 为什么不录"像素/事务级"
 

@@ -1670,3 +1670,11 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - `paintMenuItem` 图标 x 加下限钳制：`x = bounds.x + std::max(0, 4*scale - icon->width()/2)`。
   - `kMenuItemWidget` 的 childSpacing 改为 `std::max(18*scale, 2*checkW + 2*scale)`（非菜单栏项；菜单栏项保留 18*scale，因为 childSpacing 兼作 menubar 条目间距，放大会让顶栏变松）。modern 非栏菜单项 childSpacing 34 逻辑px → 文本偏移 17，图标 [0,16)，间隙 1 逻辑px，与 1x 主题节奏一致；菜单整体随之变宽。
 - **验证**：build-ui 与 build-cli 均重编重链（skin_theme.cpp 命中 ccache 后重用）；待真机确认菜单渲染。
+
+### 2027-01-01：`Selection{ bounds = Rectangle{...} }` 静默产出空选区（上游 API 陷阱）
+
+- **现象**：`spr.selection = Selection{ bounds = Rectangle{ 2, 2, 4, 4 } }` 不报错，但 `spr.selection.bounds` 读回为空（0x0）；`Selection{ Rectangle{...} }`（表内含 Rect 对象）同样失效。命令随后按「无选区」行为执行（如 Fill 整层、Clear 全清）。
+- **根因**：`Selection_new`（src/app/script/selection_class.cpp:79）只走 `convert_args_into_rect(L, 1)`——它只识别 `{x,y,width|w,height|h}` 命名表或 `{1,2,3,4}` 位置表；`bounds = ...` 键被忽略、嵌套 Rect 对象被 `lua_tointeger` 读成 0。这是上游语义（非 fork 引入），与官方文档示例写法不符。
+- **正确姿势**：`Selection(Rectangle{ x, y, w, h })`（Rect 对象直接作参数）或 `Selection{ x = .., y = .., w = .., h = .. }`。
+- **波及**：macro 状态归一化生成的恢复代码已改用 `Selection(Rectangle{...})` / `Selection()`（deselect）形式（src/fork/macro_recorder.cpp `restoreLuaCode`）；MCP 侧 `set_selection` 类工具若用 `bounds=` 构造需自查。
+- **附带发现（非 bug，语义备忘）**：Fill/Clear 等命令产出的 cel 会被裁到选区包围盒（cel.position = 选区原点），cel 图像坐标 ≠ 精灵坐标，测试脚本读像素时注意换算。

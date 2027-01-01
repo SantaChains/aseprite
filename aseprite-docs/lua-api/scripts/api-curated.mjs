@@ -641,6 +641,7 @@ export const FXD_TABLE = {
     "- `history([n]) -> {\"app.command.X{...}\", ...}`：**常驻命令日志**（Blender Info 等价物），不按录制键也在记录最近 64 条成功命令，oldest→newest；可选 n 只取最后 n 条。复制其中一行即可当宏用；\n" +
     "- `fromHistory(n) -> integer`：把 history 的最后 n 条复制进步骤表——没按录制键做的工作事后也能存成宏，返回追加数；\n" +
     "- `generateLua([opts]) -> string`：生成带时间戳/上下文注释、`-- step N: id` 编号的可运行 Lua 脚本；`opts = { transaction = true }` 时整体包进 `app.transaction(function() ... end)`（整个回放=一个 undo 步，仅限单文档步骤序列）；GUI 对话框命令未捕获到参数时降级为带显式注释的 `ui = true` 交互步骤，回放时重开原对话框；\n" +
+    "- **回放状态归一化**（默认开启，`opts.restore = false` 关闭）：`start()` 抓取前景色/活动图层/活动帧/选区快照，`generateLua` 在步骤前发出可执行恢复代码（`app.fgColor = Color{...}`、按索引恢复图层帧、`Selection(Rectangle{...})` 或 `Selection()` 清除杂散选区），全部包在 `if app.activeSprite then` 守卫里，回放从录制时的状态起步；\n" +
     "- `save(filename[, opts]) -> boolean`：停止录制并写文件，I/O 失败返回 false；opts 同 generateLua；\n" +
     "- `saveToScripts(name[, opts]) -> string|nil`：停止录制并把宏写入**用户 Scripts 目录**（File > Scripts 菜单，命令 `SaveMacroAsScript` 同款路径），同名自动加 `-2`/`-3` 后缀不覆盖，返回写入路径或 nil；GUI 另有 File > Scripts > Save Recording as Script... 对话框，保存后自动刷新 Scripts 菜单；\n" +
     "- `recordManual(commandId[, paramsLua])`：手工追加一步（`paramsLua` 是不带花括号的表体，如 `'ui = false, place = \"inside\"'`）。\n" +

@@ -1,12 +1,26 @@
 // game-fx (2027-01-01): command-level macro recorder implementation (T2).
 // 2027-01-01: always-on history ring + replay hardening (context note,
 // numbered steps, optional app.transaction wrap).
+// 2027-01-01: state normalization - start() captures a structured snapshot
+// (fg color / active layer / frame / selection) and generateLua() emits
+// executable restore code for deterministic replays.
 #include "fork/macro_recorder.h"
 
+#include "app/app.h"
+#include "app/color.h"
+#include "app/context.h"
+#include "app/doc.h"
 #include "app/commands/command.h"
 #include "app/commands/new_params.h"
 #include "app/commands/params.h"
 #include "app/ini_file.h"
+#include "app/pref/preferences.h"
+#include "app/site.h"
+#include "doc/document.h"
+#include "doc/layer.h"
+#include "doc/layer_list.h"
+#include "doc/mask.h"
+#include "doc/sprite.h"
 
 #include "base/fs.h"
 
@@ -68,10 +82,10 @@ MacroRecorder& MacroRecorder::instance()
   return recorder;
 }
 
-void MacroRecorder::start(const std::string& contextNote)
+void MacroRecorder::start()
 {
   m_steps.clear();
-  m_context = contextNote;
+  m_snapshot = captureSnapshot();
   m_recording = true;
 }
 
@@ -112,6 +126,142 @@ int MacroRecorder::recordFromHistory(int n)
   for (size_t i = size_t(first); i < m_history.size(); ++i)
     m_steps.push_back(m_history[i]), ++appended;
   return appended;
+}
+
+MacroRecorder::ContextSnapshot MacroRecorder::captureSnapshot() const
+{
+  ContextSnapshot cs;
+  app::Context* ctx = App::instance() ? App::instance()->context() : nullptr;
+  if (!ctx) {
+    cs.note = "no app context";
+    return cs;
+  }
+
+  // Foreground color is captured even without a sprite (it is app-global).
+  const app::Color fg = Preferences::instance().colorBar.fgColor();
+  cs.a = fg.getAlpha();
+  switch (fg.getType()) {
+    case app::Color::GrayType:
+      cs.colorType = 1;
+      cs.gray = fg.getGray();
+      break;
+    case app::Color::IndexType:
+      cs.colorType = 2;
+      cs.index = fg.getIndex();
+      break;
+    default: // RGB / HSV / HSL: getRed/Green/Blue convert on demand
+      cs.colorType = 0;
+      cs.r = fg.getRed();
+      cs.g = fg.getGreen();
+      cs.b = fg.getBlue();
+      break;
+  }
+
+  const Site site = ctx->activeSite();
+  doc::Sprite* spr = site.sprite();
+  if (!spr) {
+    cs.note = "no active sprite";
+    return cs;
+  }
+  cs.hasSprite = true;
+  cs.note = "sprite " + std::to_string(spr->width()) + "x" +
+            std::to_string(spr->height());
+  switch (spr->colorMode()) {
+    case doc::ColorMode::RGB: cs.note += " rgb"; break;
+    case doc::ColorMode::GRAYSCALE: cs.note += " gray"; break;
+    case doc::ColorMode::INDEXED: cs.note += " indexed"; break;
+    default: break;
+  }
+  if (site.layer()) {
+    // Lua spr.layers[N] maps to root()->layers() (direct children of the
+    // root group, bottom-first) - match that indexing exactly.
+    const LayerList& layers = spr->root()->layers();
+    for (size_t i = 0; i < layers.size(); ++i) {
+      if (layers[i] == site.layer()) {
+        cs.layerIndex = int(i) + 1; // 1-based, bottom-first (Lua layers[N])
+        cs.layerName = layers[i]->name();
+        break;
+      }
+    }
+    if (!cs.layerName.empty())
+      cs.note += ", layer \"" + cs.layerName + "\"";
+  }
+  cs.frameNumber = int(site.frame()) + 1;
+  cs.note += ", frame " + std::to_string(cs.frameNumber);
+  if (site.document() && site.document()->isMaskVisible() &&
+      site.document()->mask()) {
+    cs.hasSelection = true;
+    cs.selBounds = site.document()->mask()->bounds();
+    cs.note += ", sel (" + std::to_string(cs.selBounds.x) + "," +
+               std::to_string(cs.selBounds.y) + " " +
+               std::to_string(cs.selBounds.w) + "x" +
+               std::to_string(cs.selBounds.h) + ")";
+  }
+  return cs;
+}
+
+std::string MacroRecorder::restoreLuaCode() const
+{
+  if (!m_snapshot.hasSprite)
+    return std::string(); // snapshot taken without a sprite: nothing to restore
+
+  std::string out;
+  out += "-- restore state captured when recording started\n";
+  out += "do\n";
+  out += "  local spr = app.activeSprite\n";
+  out += "  if spr then\n";
+
+  switch (m_snapshot.colorType) {
+    case 1: // gray
+      out += "    app.fgColor = Color{ gray = " +
+             std::to_string(m_snapshot.gray) + ", a = " +
+             std::to_string(m_snapshot.a) + " }\n";
+      break;
+    case 2: // indexed
+      out += "    app.fgColor = Color{ index = " +
+             std::to_string(m_snapshot.index) + ", a = " +
+             std::to_string(m_snapshot.a) + " }\n";
+      break;
+    default: // rgb
+      out += "    app.fgColor = Color{ r = " + std::to_string(m_snapshot.r) +
+             ", g = " + std::to_string(m_snapshot.g) + ", b = " +
+             std::to_string(m_snapshot.b) + ", a = " +
+             std::to_string(m_snapshot.a) + " }\n";
+      break;
+  }
+
+  if (m_snapshot.layerIndex > 0) {
+    out += "    if #spr.layers >= " + std::to_string(m_snapshot.layerIndex) +
+           " then app.activeLayer = spr.layers[" +
+           std::to_string(m_snapshot.layerIndex) + "] end" +
+           (m_snapshot.layerName.empty()
+              ? "\n"
+              : " -- \"" + m_snapshot.layerName + "\"\n");
+  }
+  if (m_snapshot.frameNumber > 0) {
+    out += "    if #spr.frames >= " + std::to_string(m_snapshot.frameNumber) +
+           " then app.activeFrame = spr.frames[" +
+           std::to_string(m_snapshot.frameNumber) + "] end\n";
+  }
+  if (m_snapshot.hasSelection) {
+    // Note: `Selection{ bounds = Rectangle{...} }` silently produces an
+    // empty selection (the constructor only converts {x,y,w,h} tables), so
+    // emit the working positional form Selection(Rectangle{...}).
+    out += "    spr.selection = Selection(Rectangle{ " +
+           std::to_string(m_snapshot.selBounds.x) + ", " +
+           std::to_string(m_snapshot.selBounds.y) + ", " +
+           std::to_string(m_snapshot.selBounds.w) + ", " +
+           std::to_string(m_snapshot.selBounds.h) + " })\n";
+  }
+  else {
+    // Deterministic replay: the recording started with no selection, so a
+    // stray selection at replay time would change what the commands hit.
+    out += "    spr.selection = Selection()\n";
+  }
+
+  out += "  end\n";
+  out += "end\n";
+  return out;
 }
 
 bool MacroRecorder::anyInteractive() const
@@ -174,16 +324,22 @@ void MacroRecorder::onCommandExecuted(const Command* command,
     m_steps.push_back(std::move(hist));
 }
 
-std::string MacroRecorder::generateLua(bool wrapTransaction) const
+std::string MacroRecorder::generateLua(bool wrapTransaction, bool restore) const
 {
   std::string out;
   out += "-- game-fx macro: recorded " + timestampNow() + " (" +
          std::to_string(m_steps.size()) +
          (m_steps.size() == 1 ? " step" : " steps") + ")\n";
-  if (!m_context.empty())
-    out += "-- context when recording started: " + m_context + "\n";
+  if (!m_snapshot.note.empty())
+    out += "-- context when recording started: " + m_snapshot.note + "\n";
   out += "-- Replay: Scripts menu, `aseprite -b --script macro.lua [--save-as out.png]`, "
          "or MCP run_lua.\n";
+  if (restore) {
+    const std::string code = restoreLuaCode();
+    if (!code.empty()) {
+      out += "\n" + code;
+    }
+  }
   if (anyInteractive())
     out += "-- Interactive steps (ui = true) reopen the original dialog when replayed in the GUI.\n";
   out += "\n";
@@ -211,10 +367,12 @@ std::string MacroRecorder::generateLua(bool wrapTransaction) const
   return out;
 }
 
-bool MacroRecorder::save(const std::string& filename, bool wrapTransaction)
+bool MacroRecorder::save(const std::string& filename,
+                         bool wrapTransaction,
+                         bool restore)
 {
   stop();
-  const std::string src = generateLua(wrapTransaction);
+  const std::string src = generateLua(wrapTransaction, restore);
   std::ofstream f(filename, std::ios::binary | std::ios::trunc);
   if (!f)
     return false;
@@ -223,7 +381,8 @@ bool MacroRecorder::save(const std::string& filename, bool wrapTransaction)
 }
 
 std::string MacroRecorder::saveToScriptsDir(const std::string& name,
-                                            bool wrapTransaction)
+                                            bool wrapTransaction,
+                                            bool restore)
 {
   // Same folder the OpenScriptFolder command uses: <config dir>/scripts.
   std::string dir = app::main_config_filename();
@@ -262,7 +421,7 @@ std::string MacroRecorder::saveToScriptsDir(const std::string& name,
       break;
   }
 
-  if (!save(candidate, wrapTransaction))
+  if (!save(candidate, wrapTransaction, restore))
     return std::string();
   return candidate;
 }

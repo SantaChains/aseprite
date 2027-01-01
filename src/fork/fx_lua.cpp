@@ -1211,39 +1211,15 @@ int Fx_commandEnabled(lua_State* L)
 // captured at start(), numbered steps, optional app.transaction wrap).
 // ---------------------------------------------------------------------------
 
-// Human-readable snapshot of the active sprite/layer/frame/selection when
-// recording started (header comment in the generated script).
-std::string macroContextNote()
-{
-  app::Context* ctx = App::instance() ? App::instance()->context() : nullptr;
-  if (!ctx)
-    return "";
-  const Site site = ctx->activeSite();
-  doc::Sprite* spr = site.sprite();
-  if (!spr)
-    return "no active sprite";
-  std::string s = "sprite " + std::to_string(spr->width()) + "x" +
-                  std::to_string(spr->height());
-  switch (spr->colorMode()) {
-    case doc::ColorMode::RGB: s += " rgb"; break;
-    case doc::ColorMode::GRAYSCALE: s += " gray"; break;
-    case doc::ColorMode::INDEXED: s += " indexed"; break;
-    default: break;
-  }
-  if (site.layer() && !site.layer()->name().empty())
-    s += ", layer \"" + site.layer()->name() + "\"";
-  s += ", frame " + std::to_string(int(site.frame()) + 1);
-  if (site.document() && site.document()->isMaskVisible() && site.document()->mask()) {
-    const gfx::Rect b = site.document()->mask()->bounds();
-    s += ", sel (" + std::to_string(b.x) + "," + std::to_string(b.y) + " " +
-         std::to_string(b.w) + "x" + std::to_string(b.h) + ")";
-  }
-  return s;
-}
+// game-fx (2027-01-01): fxd.macro - command-level macro recorder. Snapshot
+// (fg color / active layer / frame / selection) is captured inside
+// MacroRecorder::start() itself and turned into executable restore code by
+// generateLua() (state normalization).
+// ---------------------------------------------------------------------------
 
 int FxMacro_start(lua_State* L)
 {
-  app::MacroRecorder::instance().start(macroContextNote());
+  app::MacroRecorder::instance().start();
   return 0;
 }
 
@@ -1302,12 +1278,16 @@ int FxMacro_fromHistory(lua_State* L)
 int FxMacro_generateLua(lua_State* L)
 {
   bool wrapTransaction = false;
+  bool restore = true;
   if (lua_istable(L, 1)) {
     lua_getfield(L, 1, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
+    lua_getfield(L, 1, "restore");
+    restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
+    lua_pop(L, 2);
   }
-  lua_pushstring(L, app::MacroRecorder::instance().generateLua(wrapTransaction).c_str());
+  lua_pushstring(
+    L, app::MacroRecorder::instance().generateLua(wrapTransaction, restore).c_str());
   return 1;
 }
 
@@ -1315,30 +1295,38 @@ int FxMacro_save(lua_State* L)
 {
   const char* filename = luaL_checkstring(L, 1);
   bool wrapTransaction = false;
+  bool restore = true;
   if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
+    lua_getfield(L, 2, "restore");
+    restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
+    lua_pop(L, 2);
   }
-  lua_pushboolean(L, app::MacroRecorder::instance().save(filename, wrapTransaction));
+  lua_pushboolean(
+    L, app::MacroRecorder::instance().save(filename, wrapTransaction, restore));
   return 1;
 }
 
 // fxd.macro.saveToScripts(name, [opts]) -> path|nil
 // Writes the macro into the user Scripts folder (File > Scripts menu),
 // auto-suffixing -2/-3... instead of overwriting. opts.transaction wraps
-// the replay in app.transaction. Returns the written path or nil.
+// the replay in app.transaction; opts.restore (default true) emits the
+// state-restore block. Returns the written path or nil.
 int FxMacro_saveToScripts(lua_State* L)
 {
   const char* name = luaL_checkstring(L, 1);
   bool wrapTransaction = false;
+  bool restore = true;
   if (lua_istable(L, 2)) {
     lua_getfield(L, 2, "transaction");
     wrapTransaction = lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
+    lua_getfield(L, 2, "restore");
+    restore = lua_isnoneornil(L, -1) ? true : lua_toboolean(L, -1) != 0;
+    lua_pop(L, 2);
   }
   const std::string path =
-    app::MacroRecorder::instance().saveToScriptsDir(name, wrapTransaction);
+    app::MacroRecorder::instance().saveToScriptsDir(name, wrapTransaction, restore);
   if (path.empty())
     lua_pushnil(L);
   else
