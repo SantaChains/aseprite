@@ -469,7 +469,7 @@ int main()
     const std::vector<Color> pal = { Color{255, 0, 0, 255}, Color{0, 255, 0, 255}, Color{0, 0, 255, 255} };
     perm = paletteSortPermutation(pal, PaletteSortKey::Hue, false);
     expect(perm[0] == 0 && perm[1] == 1 && perm[2] == 2, "sort hue: red, green, blue");
-    // Saturation: gray3 is white/black/gray — all s=0, ties keep palette order.
+    // Saturation: gray3 is white/black/gray - all s=0, ties keep palette order.
     perm = paletteSortPermutation(gray3, PaletteSortKey::Saturation, false);
     expect(perm[0] == 0 && perm[1] == 1 && perm[2] == 2, "sort saturation: all s=0 in gray3 -> identity (stability demo)");
 
