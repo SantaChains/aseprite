@@ -250,6 +250,8 @@
           <check text="@.auto_scroll" id="auto_scroll" />
           <check text="@.auto_fit" id="auto_fit"
                  pref="editor.auto_fit" />
+          <check text="@.remember_view" id="remember_view"
+                 pref="editor.remember_view" />
           <check text="@.straight_line_preview" id="straight_line_preview" tooltip="@.straight_line_preview_tooltip" />
           <check text="@.discard_brush" id="discard_brush" />
           <hbox id="sampling_placeholder" />

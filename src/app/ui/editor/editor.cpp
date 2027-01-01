@@ -507,10 +507,16 @@ void Editor::setZoom(const render::Zoom& zoom)
 
 void Editor::setDefaultScroll()
 {
-  if (Preferences::instance().editor.autoFit())
-    setScrollAndZoomToFitScreen();
-  else
+  if (Preferences::instance().editor.autoFit()) {
+    const int maxScale = Preferences::instance().editor.autoFitMaxScale();
+    setScrollAndZoomToFitScreen(maxScale);
+    // game-fx: re-apply on first paint once the view has its final viewport.
+    m_pendingAutoFitMaxScale = maxScale;
+    m_pendingAutoFit = true;
+  }
+  else {
     setScrollToCenter();
+  }
 }
 
 void Editor::setScrollToCenter()
@@ -523,12 +529,18 @@ void Editor::setScrollToCenter()
                              m_padding.y - vp.h / 2 + m_proj.applyY(canvas.h) / 2));
 }
 
-void Editor::setScrollAndZoomToFitScreen()
+void Editor::setScrollAndZoomToFitScreen(int maxScale)
 {
   View* view = View::getView(this);
   gfx::Rect vp = view->viewportBounds();
   gfx::Size canvas = canvasSize();
   Zoom zoom = m_proj.zoom();
+
+  // game-fx: guard zero-sized viewport/canvas during early construction.
+  if (vp.w <= 0 || vp.h <= 0 || canvas.w <= 0 || canvas.h <= 0) {
+    setScrollToCenter();
+    return;
+  }
 
   if (float(vp.w) / float(canvas.w) < float(vp.h) / float(canvas.h)) {
     if (vp.w < m_proj.applyX(canvas.w)) {
@@ -541,6 +553,10 @@ void Editor::setScrollAndZoomToFitScreen()
     else if (vp.w > m_proj.applyX(canvas.w)) {
       bool out = true;
       while (vp.w > m_proj.applyX(canvas.w)) {
+        if (maxScale > 0 && zoom.scale() >= maxScale) { // game-fx: maxScale cap
+          out = false;
+          break;
+        }
         if (!zoom.in()) {
           out = false;
           break;
@@ -564,6 +580,10 @@ void Editor::setScrollAndZoomToFitScreen()
     else if (vp.h > m_proj.applyY(canvas.h)) {
       bool out = true;
       while (vp.h > m_proj.applyY(canvas.h)) {
+        if (maxScale > 0 && zoom.scale() >= maxScale) { // game-fx: maxScale cap
+          out = false;
+          break;
+        }
         if (!zoom.in()) {
           out = false;
           break;
@@ -577,6 +597,14 @@ void Editor::setScrollAndZoomToFitScreen()
     }
   }
 
+  // game-fx: hard guarantee "never exceed viewport" even when maxScale stopped
+  // the zoom-in loop early (e.g. 16x fits, 32x is capped, but 32x > viewport).
+  while (m_proj.applyX(canvas.w) > vp.w || m_proj.applyY(canvas.h) > vp.h) {
+    if (!zoom.out())
+      break;
+    m_proj.setZoom(zoom);
+  }
+
   updateEditor(false);
   setEditorScroll(gfx::Point(m_padding.x - vp.w / 2 + m_proj.applyX(canvas.w) / 2,
                              m_padding.y - vp.h / 2 + m_proj.applyY(canvas.h) / 2));
@@ -586,6 +614,20 @@ void Editor::setScrollAndZoomToFitScreen()
 void Editor::setEditorScroll(const gfx::Point& scroll)
 {
   View::getView(this)->setViewScroll(scroll);
+}
+
+gfx::Point Editor::getEditorScroll() const
+{
+  return View::getView(this)->viewScroll();
+}
+
+void Editor::setInitialView(double scale, const gfx::Point& scroll)
+{
+  setZoom(render::Zoom::fromScale(scale));
+  setEditorScroll(scroll);
+  m_pendingRestoreScale = scale;
+  m_pendingRestoreScroll = scroll;
+  m_pendingRestoreView = true;
 }
 
 void Editor::setEditorZoom(const render::Zoom& zoom)
@@ -2432,6 +2474,17 @@ void Editor::onResize(ui::ResizeEvent& ev)
 
 void Editor::onPaint(ui::PaintEvent& ev)
 {
+  if (m_pendingRestoreView) {
+    m_pendingRestoreView = false;
+    setZoom(render::Zoom::fromScale(m_pendingRestoreScale));
+    setEditorScroll(m_pendingRestoreScroll);
+  }
+
+  if (m_pendingAutoFit) {
+    m_pendingAutoFit = false;
+    setScrollAndZoomToFitScreen(m_pendingAutoFitMaxScale);
+  }
+
   std::unique_ptr<HideBrushPreview> hide;
   if (m_flashing == Flashing::None) {
     // If we are drawing the editor for a tooltip background or any

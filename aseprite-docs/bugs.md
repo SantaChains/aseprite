@@ -1735,3 +1735,18 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - **Godot 两个导出函数 `res://` 路径约定相反**：`fxd.godot_sprites` 的 `sheet` 由 C++ 自动拼 `"res://" + sheet`，须传 `"art/x.png"`；`fxd.autotile_godot` 的 `texture` 原样写入 `.tres`，须传 `"res://art/x.png"`。两者均已写入 `api-curated.mjs` 说明。
   - **Godot 4.8 验证流程**：必须先 `godot --headless --path <proj> --import` 导入 PNG 生成 `.import`/`uid`，再 `--script res://verify.gd`，否则 `load("res://...png")` 为 nil。
   - **WorkBuddy 沙箱批量删除保护**：`dump-lua-snippets.mjs` 每次用 `fs.rmSync` 清空 `.cache/lua-lint`（约 193 个文件），二次运行触发 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 使 `npm run check` 假失败。解法：前台 Bash 先 `rm -f aseprite-mcp-unified/.cache/lua-lint/*.lua` 再前台跑 `npm run check`（后台 `rm -f` 可能被静默拦截导致 `&&` 短路）。
+
+### 2027-01-02：文件缩放/滚动记忆与默认自适应居中的实现陷阱（已修复并真机验证）
+
+- **背景与上游现状**：上游已有 `Preferences → Editor → auto_fit`（原 `pref.xml` 默认 `false`），切标签页同会话内 `DocView`/`Editor` 天然保留缩放，但**关闭标签再打开或重启后不恢复缩放与滚动**。本次新增 `auto_fit=true` 默认、`auto_fit_max_scale=32`（0 不封顶，手动 `FitScreen` 命令走无参默认 `maxScale=0` 不受影响）、`remember_view=true`（偏好面板带勾选框），视图缓存存 `aseprite.ini` `[view_states]`（key 为规范化路径 FNV-1a 64 位 hex，value 为 `scale,scrollX,scrollY`）。
+- **陷阱 1：在 `setActiveView` 里用 `ws->activeView()` 当“旧视图”保存会自污染缓存。**
+  - 根因：`onAddDocument` 里 `workspace()->addView(view)` 已经先把 activeView 切成新 `DocView`，再触发 `setActiveView`；此时读 `ws->activeView()` 拿到的是**新视图尚未 fit/恢复前的默认状态**（`z=1.0, scroll=(2134,885)`），直接覆盖掉文件原本记住的 `z=4.0`。
+  - 修复：移除 `setActiveView` 保存钩子；改在 `UIContext::onSetActiveDocument` 开头（`Context::onSetActiveDocument` 换 `lastSelectedDoc()` 之前）保存 `lastSelectedDoc()` 的所有 `getAllDocViews(prevDoc)`，并在 `onRemoveDocument` / `onCloseDocument` 保存关闭视图。
+- **陷阱 2：未保存新精灵的 `doc->filename()` 是伪文件名 `"Sprite"`。**
+  - 后果：所有未保存精灵共享同一缓存键互相覆盖，还会写入垃圾 ini 项。
+  - 修复：`saveEditorViewState` 额外要求 `!doc->filename().empty() && base::is_file(doc->filename())`（只缓存真实存在的磁盘文件）。`restoreDocumentViewState` 命中缓存优先于 `setDefaultScroll()`。
+- **陷阱 3：`View::onSetViewScroll` 在 `!isVisible()` 时直接 return，建标签阶段同步 set scroll 可能无效。**
+  - 修复：`Editor::setInitialView` / `setDefaultScroll` 记录一次性 `m_pendingRestoreView` / `m_pendingAutoFit`，在首次 `onPaint` 最开头（先置 false 再改视图防重入）重新应用一次。`setScrollAndZoomToFitScreen` 末尾另有 `apply(canvas) > vp` 硬收缩循环兜底保证绝不超出视窗。
+- **测试脚本侧两个致命坑（非产品 bug）**：
+  - `os.remove` / `io.open(...,"w")` 都走 `script/security.cpp` `ask_access(..., Write)`，未授权脚本会在 Timer 回调里弹模态 `ScriptAccess` 权限框（窗口标题不含 "Aseprite"），重入 UI 消息泵导致刷 `C stack overflow` 并卡死。解法：Python 驱动启动前向 `aseprite.ini` `[script_access]` 预写脚本路径 SHA-1（正/反斜杠两种）= `31`；测试脚本内 `local t = Timer{...}` 闭包若捕获 `t` 必须先 `local t` 声明再赋值，否则闭包里 `t` 是全局 nil。
+  - `Sprite:close()` 走 `DocDestroyer` 直接 `delete doc`（绕过 `ctx->closeDocument`），测真实关标签保存路径应用 `app.command.CloseFile{}`（未修改文档不弹保存框）。

@@ -146,7 +146,9 @@ target_sources(app-lib PRIVATE
   ${CMAKE_SOURCE_DIR}/src/fork/fx_op.cpp
   ${CMAKE_SOURCE_DIR}/src/fork/macro_recorder.cpp
   ${CMAKE_SOURCE_DIR}/src/fork/command_palette.cpp
-  ${CMAKE_SOURCE_DIR}/src/fork/cmd_command_palette.cpp)
+  ${CMAKE_SOURCE_DIR}/src/fork/cmd_command_palette.cpp
+  ${CMAKE_SOURCE_DIR}/src/fork/file_view_state.cpp
+  ${CMAKE_SOURCE_DIR}/src/fork/file_view_cache.cpp)
 if(ENABLE_SCRIPTING)
   target_sources(app-lib PRIVATE
     ${CMAKE_SOURCE_DIR}/src/fork/fx_lua.cpp
@@ -172,6 +174,12 @@ if(ENABLE_TESTS)
   target_include_directories(command-palette-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
   target_compile_options(command-palette-tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
   add_test(NAME command-palette-tests COMMAND command-palette-tests)
+
+  add_executable(file-view-state-tests ${CMAKE_SOURCE_DIR}/src/fork/file_view_state_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/fork/file_view_state.cpp)
+  target_include_directories(file-view-state-tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  target_compile_options(file-view-state-tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+  add_test(NAME file-view-state-tests COMMAND file-view-state-tests)
 endif()
 
 # File formats

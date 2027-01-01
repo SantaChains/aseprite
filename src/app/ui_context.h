@@ -82,6 +82,10 @@ protected:
   void onCloseDocument(Doc* doc) override;
 
 private:
+  // game-fx: remember per-file editor zoom/scroll.
+  void saveEditorViewState(DocView* docView);
+  bool restoreDocumentViewState(Doc* doc, DocView* view);
+
   DocView* m_lastSelectedView = nullptr;
 
   // Temporary DocView used to change activeView() behavior, used in

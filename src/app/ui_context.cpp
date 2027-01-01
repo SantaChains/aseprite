@@ -24,6 +24,10 @@
 #include "app/ui/timeline/timeline.h"
 #include "app/ui/workspace.h"
 #include "app/ui/workspace_tabs.h"
+#include "app/pref/preferences.h"
+#include "base/fs.h"
+#include "fork/file_view_cache.h"
+#include "render/zoom.h"
 #include "doc/sprite.h"
 #include "ui/manager.h"
 #include "ui/system.h"
@@ -146,6 +150,12 @@ void UIContext::setActiveView(DocView* docView)
 
 void UIContext::onSetActiveDocument(Doc* document, bool notify)
 {
+  // game-fx: save outgoing document views BEFORE Context swaps lastSelectedDoc().
+  if (Doc* prevDoc = lastSelectedDoc(); prevDoc && prevDoc != document) {
+    for (DocView* dv : getAllDocViews(prevDoc))
+      saveEditorViewState(dv);
+  }
+
   notify = (notify && lastSelectedDoc() != document);
 
   if (notify)
@@ -318,11 +328,47 @@ void UIContext::onAddDocument(Doc* doc)
   // Add a tab with the new view for the document
   App::instance()->workspace()->addView(view);
 
-  view->editor()->setDefaultScroll();
+  // game-fx: restore remembered per-file zoom/scroll if present, else default
+  // (auto-fit centered when editor.auto_fit is true).
+  if (!restoreDocumentViewState(doc, view))
+    view->editor()->setDefaultScroll();
+}
+
+void UIContext::saveEditorViewState(DocView* docView)
+{
+  if (!docView || docView->isPreview() || !docView->editor())
+    return;
+  Doc* doc = docView->document();
+  // Only file-backed documents (an unsaved Sprite reports filename() == "Sprite").
+  if (!doc || doc->filename().empty() || !base::is_file(doc->filename()))
+    return;
+  if (!Preferences::instance().editor.rememberView())
+    return;
+
+  Editor* ed = docView->editor();
+  const gfx::Point sc = ed->getEditorScroll();
+  fileview::storeViewState(doc->filename(),
+                           fxd::SavedViewState{ ed->zoom().scale(), sc.x, sc.y });
+}
+
+bool UIContext::restoreDocumentViewState(Doc* doc, DocView* view)
+{
+  if (!doc || !view || doc->filename().empty() || view->isPreview())
+    return false;
+  if (!Preferences::instance().editor.rememberView())
+    return false;
+
+  fxd::SavedViewState st;
+  if (!fileview::lookupViewState(doc->filename(), st))
+    return false;
+
+  view->editor()->setInitialView(st.scale, gfx::Point(st.scrollX, st.scrollY));
+  return true;
 }
 
 void UIContext::onRemoveDocument(Doc* doc)
 {
+  saveEditorViewState(getFirstDocView(doc));
   app::Context::onRemoveDocument(doc);
 
   // We don't destroy views in batch mode.
@@ -390,6 +436,7 @@ void UIContext::onCloseDocument(Doc* doc)
   ASSERT(doc != nullptr);
   ASSERT(doc->context() == nullptr);
 
+  saveEditorViewState(getFirstDocView(doc));
   m_closedDocs.addClosedDoc(doc);
 }
 

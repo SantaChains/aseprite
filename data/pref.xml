@@ -197,10 +197,15 @@
       <option id="play_once" type="bool" default="false" />
       <option id="play_all" type="bool" default="false" />
       <option id="play_subtags" type="bool" default="true" />
-      <!-- TODO this would be nice to be "true" but we have to fix
-           some performance issue rendering huge sprites with small
-           zoom levels -->
-      <option id="auto_fit" type="bool" default="false" />
+      <!-- game-fx: enabled by default so newly opened/created files fit and
+           center in the viewport without exceeding it -->
+      <option id="auto_fit" type="bool" default="true" />
+      <!-- game-fx: max integer zoom scale for auto-fit on open (0 = no cap;
+           never affects the manual Fit Screen command) -->
+      <option id="auto_fit_max_scale" type="int" default="32" />
+      <!-- game-fx: remember zoom & scroll per file path (persisted in
+           aseprite.ini [view_states]); takes precedence over auto_fit -->
+      <option id="remember_view" type="bool" default="true" />
       <option id="downsampling" type="Downsampling" default="Downsampling::BILINEAR_MIPMAP" />
     </section>
     <section id="cels">
