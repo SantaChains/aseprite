@@ -94,7 +94,7 @@ UI 增强，laF/lui 层，不动 Skia 本体：
 ## 五、三方吸收清单，P0 评审输出，此处先立方向
 
 LDtk：取思想不取码，覆盖 auto-tile 规则模型、IntGrid 与实体层分离、世界多关卡组织、JSON schema 兼容性。
-pixel-studio：取 UX 组织，覆盖图层与调色板管理交互、性能模式策略、现代面板布局。
+pixel-studio：【2027-01-02 勘误：本地 ref/pixel-studio 实为 pixel-studio.sh（MIT TS 引擎：参数化角色多档 LOD + `<pixel-sprite>` Web 组件），并非移动端 Pixel Studio，不能当图层/调色板 UX 参考；移动端 Pixel Studio 正主是 HippoGamesUnity 闭源 App。详见 branch-and-competitor-features-2027.md §2.6。】其 figure library 的多 LOD 角色重画思想可作像素 LOD 参考（P2 观察）。
 pixel-composer：取程序化模型，覆盖 surface 节点图、blend 链、参数化特效，映射到 P3 节点引擎设计。
 吸收纪律：三方许可各不相同，评审时逐仓确认可引用边界；代码级复用仅限许可兼容项，思想级借鉴不受限但需在提交信息注明出处。
 

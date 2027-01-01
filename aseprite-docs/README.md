@@ -17,6 +17,7 @@ game-fx 项目文档全集。命名统一 kebab-case `.md`; 治理与路线以 f
 ## 分析与调研
 - billybasso-analysis.md — billybasso fork 解析/BTA v3 规格/工作流推断
 - competitor-research.md — 像素工具谱系与竞品能力
+- branch-and-competitor-features-2027.md — Aseprite 各分支/上游 beta 未打 tag 提交/开放 PR/dacap 实验分支、LDtk 与 Pixel Composer 源码级机制、Pro Motion/GrafX2/Resprite 细节与新付费扩展托管层机制普查及可添加清单（2027-01-02）
 - plugins.md — Aseprite 插件与脚本生态取舍指南(注: 文中引用的 PIXEL-ART-TOOLBOX.md 尚未编写)
 - mcp-connection-automation-audit.md — MCP 连接自动化/旧缓存清理/默认工具精简/外部 MCP 调研与 C++ 免弹窗+热重载逐条分析(含 §8 落地与 13/13 真机验证记录, 2026-12-28)
 - mcp-unified-code-quality-audit.md — 主力 unified MCP 代码质量/逻辑/数学/交互/AI 错码与冗余防御审计(B34–B49, 含 C++ 交叉核验与排除误报清单, 2026-12-28; B49 中 2026-07-28 规范误判已勘误)
