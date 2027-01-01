@@ -130,6 +130,21 @@ PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
                       const PixelBuf& map, int mapW, int mapH,
                       const DisplaceParams& p);
 
+// Custom ordered-dither threshold matrix (any N x M grid of thresholds in
+// 0..1, row-major). Tiled periodically; negative x/y wrap correctly. Invalid
+// or empty map falls back to the built-in Bayer matrix.
+struct ThresholdMap {
+  int w = 0;
+  int h = 0;
+  std::vector<double> values;
+
+  bool valid() const
+  {
+    return w > 0 && h > 0 && values.size() >= size_t(w) * size_t(h);
+  }
+  double sample(int x, int y) const;
+};
+
 enum class ColorSpace { Rgb, Hsv, Yiq, OkLab };
 
 struct QuantizeParams {
@@ -142,6 +157,7 @@ struct QuantizeParams {
   int bayerSize = 4;     // 2, 4 or 8
   double contrast = 0.0; // 0 = full Bayer, 1 = no dither
   bool invert = false;
+  ThresholdMap ditherMap; // optional custom threshold grid (overrides bayerSize)
 };
 
 // Ordered Bayer quantization with transition-width control: threshold window
@@ -173,6 +189,7 @@ struct GradientMapParams {
   double gamma = 1.0;  // input curve exponent, >= 0.01
   bool dither = false; // ordered Bayer pick between adjacent stop colors
   int bayerSize = 4;   // 2, 4 or 8 (used only when dither)
+  ThresholdMap ditherMap; // optional custom threshold grid when dither=true
 };
 
 // src is straight RGBA. Empty stops -> exact copy of src. One stop -> constant
@@ -202,7 +219,16 @@ struct PixelateParams {
 
 PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelateParams& p);
 
-enum class DiffusionKernel { FloydSteinberg, JarvisJudiceNinke, Atkinson };
+// Enum values of the first three kernels are stable (0..2); new kernels are
+// appended at the end.
+enum class DiffusionKernel {
+  FloydSteinberg = 0,
+  JarvisJudiceNinke = 1,
+  Atkinson = 2,
+  Stucki = 3,
+  Burkes = 4,
+  Sierra = 5,
+};
 
 // Error-diffusion dithering to an exact palette. src is straight RGBA;
 // error accumulates in widened accumulators so repeated diffusion cannot
@@ -212,19 +238,123 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
                           DiffusionKernel kernel, bool serpentine = true);
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-02): palette snapping (map_palette) for RGBA buffers to an
+// exact palette with OkLab or RGB matching and optional ordered/diffusion
+// dithering. Unlike errorDiffuseRgba (RGBA euclidean distance only), this
+// supports perceptual OkLab matching, skips transparent pixels, and offers a
+// Bayer/ThresholdMap mode that only emits exact palette entries (zero new
+// colors, ideal for 3D render -> pixel art conversion).
+// ---------------------------------------------------------------------------
+enum class MapPaletteDither { Nearest = 0, Bayer = 1, Diffuse = 2 };
+
+struct MapPaletteParams {
+  MatchSpace space = MatchSpace::OkLab;
+  MapPaletteDither dither = MapPaletteDither::Nearest;
+  DiffusionKernel kernel = DiffusionKernel::FloydSteinberg;
+  bool serpentine = true;
+  int bayerSize = 4;     // 2, 4 or 8 (used by Bayer mode when ditherMap is invalid)
+  double amount = 64.0;  // Bayer perturbation amplitude in 0..255 RGB units
+                         // (threshold thr in 0..1 shifts r,g,b by (thr-0.5)*amount)
+  ThresholdMap ditherMap;
+  bool skipTransparent = true; // alpha==0 source pixels stay untouched and
+                               // alpha==0 palette entries are not picked when
+                               // at least one opaque/nonzero-alpha entry exists
+  double lightnessWeight = 1.0; // OkLab L^2 term weight (1.0 = classic OkLab;
+                                // ~0.35 keeps saturated hues on sparse palettes)
+};
+
+PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
+                        const std::vector<Color>& palette,
+                        const MapPaletteParams& p);
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02): hue-shifting palette ramp generation (K9). Generates
+// `steps` colors from dark to bright in OkLab space. Lightness increases
+// strictly from minL to maxL (L = minL + (maxL-minL) * t^gamma, 0 <= t <= 1).
+// Shadows pull their hue toward shadowHueDeg and highlights toward
+// highlightHueDeg along the shortest arc; deep shadows lose chroma.
+// ---------------------------------------------------------------------------
+struct RampParams {
+  double minL = 0.14;
+  double maxL = 0.96;
+  double shadowHueDeg = 265.0;     // blue-violet pull target (degrees, 0..360)
+  double shadowShiftDeg = 28.0;    // max pull degrees for shadows (0..180)
+  double highlightHueDeg = 50.0;   // warm yellow-orange pull target (degrees)
+  double highlightShiftDeg = 16.0; // max pull degrees for highlights (0..180)
+  double shadowChromaLoss = 0.30;  // 0..1 chroma loss at the darkest end
+  double gamma = 1.0;              // lightness curve exponent (0.2..5)
+};
+
+// Returns `steps` colors ordered dark -> bright. steps < 2 returns empty.
+std::vector<Color> hueShiftRamp(const Color& base, int steps, const RampParams& p);
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02): multi-palette merge + index remap (K3). Merges several
+// palettes into at most `maxColors` colors using weighted OkLab/RGB median-cut
+// (weights = occurrence counts across all input palettes) with medoid
+// representatives (every merged color is an actual input color). `remaps[p]`
+// maps an index into input palette p to an index into `merged` (0-based here;
+// the Lua binding returns 1-based indices).
+// ---------------------------------------------------------------------------
+struct PaletteMergeParams {
+  int maxColors = 32;
+  MatchSpace space = MatchSpace::OkLab;
+};
+
+struct PaletteMergeResult {
+  std::vector<Color> merged;
+  std::vector<std::vector<int>> remaps;
+};
+
+PaletteMergeResult mergePalettes(const std::vector<std::vector<Color>>& palettes,
+                                 const PaletteMergeParams& p);
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02): heightmap -> tangent-space normal map and ray-marched
+// shadow mask (K5). Height is Rec.709 luma in 0..1.
+// Normal map output is straight RGB (alpha 255): flat height = (128,128,255).
+// OpenGL convention by default (green = +Y up on screen, i.e. uphill toward
+// smaller y gives g > 128); flipY switches to DirectX convention.
+// Shadow mask output is opaque grayscale: 255 = lit, 0 = fully shadowed.
+// angleDeg is screen-space direction TOWARD the light (0 = +x right,
+// 90 = +y down). elevationDeg in (0, 90]; >= 89.9 is straight overhead (all lit).
+// ---------------------------------------------------------------------------
+struct HeightNormalParams {
+  double strength = 4.0;
+  bool wrap = false;
+  bool flipY = false;
+};
+
+PixelBuf heightToNormalRgba(const PixelBuf& src, int w, int h,
+                            const HeightNormalParams& p);
+
+struct HeightShadowParams {
+  double angleDeg = 135.0;
+  double elevationDeg = 35.0;
+  double heightScale = 16.0; // world height (in pixels) of h=1 above h=0
+  double softness = 0.0; // penumbra softness in height units (0..1 of heightScale); 0 = hard
+  bool wrap = false;
+};
+
+PixelBuf heightShadowRgba(const PixelBuf& src, int w, int h,
+                          const HeightShadowParams& p);
+
+// ---------------------------------------------------------------------------
 // game-fx (2026-12-25): IntGrid + auto-tile rule engine (LDtk-style
 // semantics). src/fork-only hot path; see fx_op_test.cpp for the contract.
 // ---------------------------------------------------------------------------
 
-// Semantic integer grid: row-major, 0 = empty/out-of-bounds.
+// Semantic integer grid: row-major, 0 = empty. Out-of-bounds reads return
+// `outsideValue` (default 0, so legacy behavior is unchanged).
 struct IntGrid {
   int w = 0;
   int h = 0;
   std::vector<int> cells;
+  int outsideValue = 0;
 
   int get(int x, int y) const
   {
-    if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+    if (x < 0 || y < 0 || x >= w || y >= h) return outsideValue;
     return cells[size_t(y) * w + x];
   }
   void set(int x, int y, int v)

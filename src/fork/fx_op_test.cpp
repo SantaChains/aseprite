@@ -1062,6 +1062,312 @@ int main()
            "godot frames: empty animation");
   }
 
+  // game-fx (2027-01-02): K4 threshold maps, new diffusion kernels, map_palette.
+  {
+    // Legacy Bayer 4x4 expressed as ThresholdMap must reproduce default Bayer
+    // output byte-for-byte in quantize and gradient_map.
+    static constexpr int b4[16] = {
+       0,  8,  2, 10, 12,  4, 14,  6, 3, 11,  1,  9, 15,  7, 13,  5
+    };
+    ThresholdMap m4;
+    m4.w = 4; m4.h = 4;
+    for (int v : b4) m4.values.push_back((v + 0.5) / 16.0);
+    expect(std::abs(m4.sample(-1, -1) - m4.sample(3, 3)) < 1e-12,
+           "threshold map negative coords wrap");
+
+    PixelBuf grad(32 * 32);
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        grad[y * 32 + x] = Color{ uint8_t(x * 8), uint8_t(y * 8), uint8_t((x + y) * 4), 255 };
+
+    QuantizeParams qp;
+    qp.levels = 4;
+    const PixelBuf qDefault = quantizeRgba(grad, 32, 32, qp);
+    qp.ditherMap = m4;
+    const PixelBuf qMap = quantizeRgba(grad, 32, 32, qp);
+    expect(qDefault == qMap, "quantize default Bayer == equivalent ThresholdMap");
+
+    qp.ditherMap = ThresholdMap{ 1, 1, { 0.99 } };
+    const PixelBuf qHigh = quantizeRgba(grad, 32, 32, qp);
+    expect(qHigh != qDefault, "custom 1x1 threshold changes quantize output");
+
+    std::vector<GradientStop> stops = {
+      { 0.0, Color{0, 0, 32, 255} }, { 1.0, Color{255, 220, 120, 255} }
+    };
+    GradientMapParams gp;
+    gp.dither = true;
+    const PixelBuf gDefault = gradientMapRgba(grad, 32, 32, stops, gp);
+    gp.ditherMap = m4;
+    const PixelBuf gMap = gradientMapRgba(grad, 32, 32, stops, gp);
+    expect(gDefault == gMap, "gradient_map default Bayer == equivalent ThresholdMap");
+    gp.ditherMap = ThresholdMap{ 3, 2, { 0.0, 1.0, 0.2, 0.8, 0.4, 0.6 } };
+    const PixelBuf gCustom = gradientMapRgba(grad, 32, 32, stops, gp);
+    expect(gCustom != gDefault, "custom ditherMap alters gradient_map dither pattern");
+
+    // New diffusion kernels emit only palette colors and differ from fs.
+    const std::vector<Color> pal = { Color{0,0,0,255}, Color{128,64,32,255}, Color{255,255,255,255} };
+    const PixelBuf fsOut = errorDiffuseRgba(grad, 32, 32, pal, DiffusionKernel::FloydSteinberg, true);
+    const DiffusionKernel newKernels[3] = {
+      DiffusionKernel::Stucki, DiffusionKernel::Burkes, DiffusionKernel::Sierra
+    };
+    for (DiffusionKernel k : newKernels) {
+      const PixelBuf a = errorDiffuseRgba(grad, 32, 32, pal, k, true);
+      const PixelBuf b = errorDiffuseRgba(grad, 32, 32, pal, k, true);
+      expect(a == b, "new diffusion kernel deterministic");
+      expect(a != fsOut, "new diffusion kernel differs from fs on gradient");
+      bool inPal = true;
+      for (const Color& c : a) {
+        bool found = false;
+        for (const Color& pc : pal) if (pc == c) found = true;
+        if (!found) inPal = false;
+      }
+      expect(inPal, "new diffusion kernel output strictly in palette");
+    }
+
+    // mapPaletteRgba contract: palette membership, alpha skipping, modes.
+    const std::vector<Color> palT = {
+      Color{0,0,0,0}, Color{20,10,30,255}, Color{90,60,80,255}, Color{200,150,160,255}, Color{255,240,230,255}
+    };
+    for (MapPaletteDither mode : { MapPaletteDither::Nearest, MapPaletteDither::Bayer, MapPaletteDither::Diffuse }) {
+      for (MatchSpace space : { MatchSpace::Rgb, MatchSpace::OkLab }) {
+        MapPaletteParams mp;
+        mp.dither = mode; mp.space = space;
+        if (mode == MapPaletteDither::Diffuse) mp.kernel = DiffusionKernel::Stucki;
+        PixelBuf src = grad;
+        src[5] = Color{ 1, 2, 3, 0 }; // transparent hole
+        const PixelBuf r1 = mapPaletteRgba(src, 32, 32, palT, mp);
+        const PixelBuf r2 = mapPaletteRgba(src, 32, 32, palT, mp);
+        expect(r1 == r2, "map_palette deterministic");
+        bool allPal = r1[5] == src[5];
+        for (size_t i = 0; i < r1.size(); ++i) {
+          if (src[i].a == 0) continue;
+          bool found = false;
+          for (size_t j = 1; j < palT.size(); ++j) if (palT[j] == r1[i]) found = true;
+          if (!found) allPal = false;
+        }
+        expect(allPal, "map_palette outputs only non-transparent palette colors and keeps alpha=0");
+      }
+    }
+    MapPaletteParams bp;
+    bp.dither = MapPaletteDither::Bayer;
+    bp.space = MatchSpace::OkLab;
+    MapPaletteParams np0 = bp;
+    np0.dither = MapPaletteDither::Nearest;
+    np0.amount = 0.0;
+    expect(mapPaletteRgba(grad, 32, 32, palT, bp) != mapPaletteRgba(grad, 32, 32, palT, np0),
+           "bayer palette dither differs from nearest on gradient");
+    bp.amount = 0.0;
+    expect(mapPaletteRgba(grad, 32, 32, palT, bp) == mapPaletteRgba(grad, 32, 32, palT, np0),
+           "bayer amount=0 equals nearest");
+
+    // Custom ditherMap tiling period on map_palette Bayer: on a CONSTANT input
+    // color, output pattern must repeat with the exact (mw, mh) period and be
+    // non-trivial (more than one color present).
+    bp.space = MatchSpace::Rgb;
+    bp.amount = 220.0;
+    bp.ditherMap = ThresholdMap{ 3, 5, { 0.1, 0.5, 0.9, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6, 0.05, 0.95, 0.15, 0.55, 0.45, 0.85 } };
+    const PixelBuf constSrc(32 * 32, Color{ 128, 128, 128, 255 });
+    const PixelBuf tiled = mapPaletteRgba(constSrc, 32, 32, palT, bp);
+    bool periodOk = true, varies = false;
+    for (int y = 0; y + 5 < 32; ++y)
+      for (int x = 0; x + 3 < 32; ++x)
+        if (!(tiled[y * 32 + x] == tiled[y * 32 + x + 3]) ||
+            !(tiled[y * 32 + x] == tiled[(y + 5) * 32 + x]))
+          periodOk = false;
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        if (!(tiled[y * 32 + x] == tiled[0])) varies = true;
+    expect(periodOk && varies, "map_palette custom ditherMap tiles with exact (w,h) period");
+  }
+
+  // game-fx (2027-01-02): K9 hue-shifting ramp.
+  {
+    RampParams rp;
+    const std::vector<Color> ramp = hueShiftRamp(Color{ 200, 70, 60, 255 }, 12, rp);
+    expect(ramp.size() == 12, "ramp returns requested step count");
+    bool lNonDec = true;
+    double prevL = -1.0;
+    for (const Color& c : ramp) {
+      const double L = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0).L;
+      if (L < prevL - 0.005) lNonDec = false;
+      prevL = L;
+    }
+    expect(lNonDec, "ramp OkLab lightness monotonically non-decreasing");
+    expect(rgbToOkLab(ramp.back().r / 255.0, ramp.back().g / 255.0, ramp.back().b / 255.0).L >
+           rgbToOkLab(ramp.front().r / 255.0, ramp.front().g / 255.0, ramp.front().b / 255.0).L + 0.4,
+           "ramp spans dark to bright lightness");
+    expect(hueShiftRamp(Color{ 200, 70, 60, 255 }, 12, rp) == ramp, "ramp deterministic");
+    expect(hueShiftRamp(Color{ 200, 70, 60, 255 }, 1, rp).empty(), "ramp rejects steps < 2");
+    const std::vector<Color> grayRamp = hueShiftRamp(Color{ 128, 128, 128, 255 }, 6, rp);
+    expect(grayRamp.size() == 6, "achromatic base produces ramp without NaN");
+  }
+
+  // game-fx (2027-01-02): K3 mergePalettes.
+  {
+    std::vector<std::vector<Color>> pals(4);
+    for (int p = 0; p < 4; ++p) {
+      for (int i = 0; i < 32; ++i) {
+        // Overlap half the colors across palettes, vary the rest by hue family.
+        const int v = (i % 16) + p * 10;
+        pals[p].push_back(Color{ uint8_t((p * 50 + v * 3) & 255),
+                                 uint8_t((p * 20 + i * 7) & 255),
+                                 uint8_t((v * 11) & 255), 255 });
+      }
+    }
+    PaletteMergeParams mp;
+    mp.maxColors = 32;
+    const PaletteMergeResult r = mergePalettes(pals, mp);
+    expect(r.merged.size() <= 32 && !r.merged.empty(), "mergePalettes respects maxColors");
+    expect(r.remaps.size() == 4, "mergePalettes returns remap table per input palette");
+    bool boundsOk = true, paletteMembers = true;
+    for (size_t pi = 0; pi < 4; ++pi) {
+      if (r.remaps[pi].size() != 32) boundsOk = false;
+      for (size_t ci = 0; ci < 32; ++ci) {
+        const int idx = r.remaps[pi][ci];
+        if (idx < 0 || idx >= int(r.merged.size())) { boundsOk = false; break; }
+      }
+    }
+    for (const Color& mc : r.merged) {
+      bool inInput = false;
+      for (const auto& pl : pals)
+        for (const Color& c : pl) if (c == mc) inInput = true;
+      if (!inInput) paletteMembers = false;
+    }
+    expect(boundsOk, "mergePalettes remap indices within merged bounds");
+    expect(paletteMembers, "mergePalettes medoid outputs are real input colors");
+
+    PaletteMergeParams big;
+    big.maxColors = 256;
+    const std::vector<std::vector<Color>> two = {
+      { Color{1,2,3,255}, Color{4,5,6,255}, Color{1,2,3,255} },
+      { Color{4,5,6,255}, Color{7,8,9,255} }
+    };
+    const PaletteMergeResult exactR = mergePalettes(two, big);
+    expect(exactR.merged.size() == 3, "mergePalettes exact dedup when maxColors large");
+    expect(exactR.remaps[0][0] == exactR.remaps[0][2] &&
+           exactR.remaps[0][1] == exactR.remaps[1][0] &&
+           exactR.merged[exactR.remaps[0][0]] == Color{1,2,3,255},
+           "mergePalettes exact remap indices correct");
+    const PaletteMergeResult r2 = mergePalettes(pals, mp);
+    expect(r.merged == r2.merged && r.remaps[0] == r2.remaps[0], "mergePalettes deterministic");
+  }
+
+  // game-fx (2027-01-02): K2 IntGrid outsideValue.
+  {
+    IntGrid g;
+    g.w = 3; g.h = 3; g.cells.assign(9, 0); g.cells[4] = 1;
+    expect(g.outsideValue == 0 && g.get(-1, 0) == 0, "IntGrid default outsideValue stays 0");
+    g.outsideValue = 7;
+    expect(g.get(-1, 0) == 7 && g.get(3, 3) == 7 && g.get(1, 1) == 1,
+           "IntGrid outsideValue returned out of bounds only");
+
+    // Edge cell (0,1) value 1 with left neighbor requiring empty (-1):
+    // fires when outsideValue=0, fails when outsideValue=5.
+    IntGrid eg;
+    eg.w = 3; eg.h = 3; eg.cells.assign(9, 0); eg.cells[1 * 3 + 0] = 1; // (0,1)
+    AutoTileRule rule;
+    rule.matchValue = 1; rule.outValue = 9;
+    rule.pattern = { 0, 0, 0, -1, 1, 0, 0, 0, 0 }; // left neighbor must be 0
+    eg.outsideValue = 0;
+    expect(autotileApply(eg, { rule }, 1)[3] == 9, "autotile outsideValue=0 lets edge match empty");
+    eg.outsideValue = 5;
+    expect(autotileApply(eg, { rule }, 1)[3] == 0, "autotile outsideValue=5 blocks edge empty match");
+  }
+
+  // game-fx (2027-01-02): K5 height_to_normal and height_shadow.
+  {
+    const int w = 32, h = 16;
+    PixelBuf flat(size_t(w) * h, Color{ 100, 100, 100, 255 });
+    HeightNormalParams np;
+    const PixelBuf nFlat = heightToNormalRgba(flat, w, h, np);
+    bool flatExact = true;
+    for (const Color& c : nFlat)
+      if (c.r != 128 || c.g != 128 || c.b != 255 || c.a != 255) flatExact = false;
+    expect(flatExact, "flat height normal map is exactly (128,128,255,255)");
+
+    HeightShadowParams sp;
+    const PixelBuf sFlat = heightShadowRgba(flat, w, h, sp);
+    bool allLit = true;
+    for (const Color& c : sFlat) if (c.r != 255) allLit = false;
+    expect(allLit, "flat height casts zero shadows");
+
+    // Periodic sinusoid height field: wrap vs non-wrap differ only on boundary columns.
+    PixelBuf wave(size_t(w) * h);
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const double v = 0.5 + 0.45 * std::sin(6.283185307179586 * x / w);
+        const uint8_t b = uint8_t(v * 255.0 + 0.5);
+        wave[y * w + x] = Color{ b, b, b, 255 };
+      }
+    np.wrap = false;
+    const PixelBuf nNoWrap = heightToNormalRgba(wave, w, h, np);
+    np.wrap = true;
+    const PixelBuf nWrap = heightToNormalRgba(wave, w, h, np);
+    bool interiorSame = true, seamDiffers = false;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const bool eq = nWrap[y * w + x] == nNoWrap[y * w + x];
+        if (x == 0 || x == w - 1) { if (!eq) seamDiffers = true; }
+        else if (!eq) interiorSame = false;
+      }
+    }
+    expect(interiorSame && seamDiffers, "normal wrap affects seam columns only");
+
+    // DirectX flipY negates green offset around 128.
+    HeightNormalParams flip = np;
+    flip.wrap = false; flip.flipY = true;
+    const PixelBuf nFlip = heightToNormalRgba(wave, w, h, flip);
+    bool flipOk = true;
+    for (int i = 0; i < w * h; ++i)
+      if (std::abs((int(nFlip[i].g) - 128) + (int(nNoWrap[i].g) - 128)) > 1) flipOk = false;
+    expect(flipOk, "normal flipY mirrors green channel around 128");
+
+    // Single tall spike: light from +x (angle 0) at low elevation casts shadow to -x.
+    PixelBuf spike(size_t(w) * h, Color{ 0, 0, 0, 255 });
+    spike[8 * w + 16] = Color{ 255, 255, 255, 255 };
+    HeightShadowParams sOne;
+    sOne.angleDeg = 0.0; sOne.elevationDeg = 12.0; sOne.softness = 0.0; sOne.wrap = false;
+    const PixelBuf mask = heightShadowRgba(spike, w, h, sOne);
+    expect(mask[8 * w + 14].r == 0 && mask[8 * w + 14].b == 0, "spike casts shadow away from light");
+    expect(mask[8 * w + 18].r == 255, "ground on lit side stays unshadowed");
+
+    // Smooth dome (0..1 luminance scale) casts a real shadow on its back-lit side,
+    // and larger heightScale (world height in pixels) lengthens the shadow.
+    PixelBuf dome(size_t(w) * h, Color{ 0, 0, 0, 255 });
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        const double dx = (x - 15.5) / 10.0, dy = (y - 15.5) / 10.0;
+        const double d2 = dx * dx + dy * dy;
+        const uint8_t b = d2 < 1.0 ? uint8_t(std::sqrt(1.0 - d2) * 255.0 + 0.5) : 0;
+        dome[size_t(y) * w + x] = Color{ b, b, b, 255 };
+      }
+    HeightShadowParams dA;
+    dA.angleDeg = 0.0; dA.elevationDeg = 35.0; dA.heightScale = 16.0; dA.softness = 0.0;
+    const PixelBuf mA = heightShadowRgba(dome, w, h, dA);
+    HeightShadowParams dB = dA;
+    dB.heightScale = 32.0;
+    const PixelBuf mB = heightShadowRgba(dome, w, h, dB);
+    int shA = 0, shB = 0;
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        if (mA[size_t(y) * w + x].r < 128) ++shA;
+        if (mB[size_t(y) * w + x].r < 128) ++shB;
+      }
+    expect(shA > 10, "smooth dome casts a non-trivial shadow");
+    expect(shB > shA, "larger heightScale lengthens cast shadow");
+
+    // lightnessWeight < 1 keeps bright cyan closer to blue than to neutral grey.
+    std::vector<Color> cg = { Color{ 41, 173, 255, 255 }, Color{ 194, 195, 199, 255 } };
+    PixelBuf cyanPx(size_t(8) * 8, Color{ 0x50, 0xE6, 0xF0, 255 });
+    MapPaletteParams mpDef; // OkLab classic lweight=1 -> silver on PICO-8-like pair
+    const PixelBuf cDef = mapPaletteRgba(cyanPx, 8, 8, cg, mpDef);
+    MapPaletteParams mpLw = mpDef;
+    mpLw.lightnessWeight = 0.15;
+    const PixelBuf cLw = mapPaletteRgba(cyanPx, 8, 8, cg, mpLw);
+    expect(cDef[0].r == 194 && cLw[0].b == 255 && cLw[0].g == 173,
+           "map_palette lweight<1 preserves cyan hue instead of snapping to grey");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

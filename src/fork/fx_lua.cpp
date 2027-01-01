@@ -199,6 +199,84 @@ void requireTable(lua_State* L, int idx, const char* what)
     luaL_error(L, "fxd %s expects a table options argument", what);
 }
 
+// game-fx (2027-01-02): optional custom ordered-dither threshold matrix.
+// Accepted opts.ditherMap forms:
+//   { w = N, h = M, values = { v1..vNM } }  (values in 0..1, row-major)
+//   RGB Image                                (height = Rec.709 luminance 0..1)
+// Missing/nil returns an invalid ThresholdMap (caller uses Bayer default).
+fxd::ThresholdMap readDitherMapOpt(lua_State* L, int t, const char* fn)
+{
+  fxd::ThresholdMap m;
+  if (!lua_istable(L, t)) return m;
+  lua_getfield(L, t, "ditherMap");
+  if (lua_isnil(L, -1)) {
+    lua_pop(L, 1);
+    return m;
+  }
+  if (lua_istable(L, -1)) {
+    const int tblIdx = lua_gettop(L);
+    m.w = optInt(L, tblIdx, "w", 0);
+    m.h = optInt(L, tblIdx, "h", 0);
+    if (m.w < 1 || m.h < 1 || m.w > 1024 || m.h > 1024) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: ditherMap w and h must be in 1..1024", fn);
+      return m;
+    }
+    lua_getfield(L, tblIdx, "values");
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 2);
+      luaL_error(L, "%s: ditherMap expects a values array of length w*h", fn);
+      return m;
+    }
+    const lua_Integer n = lua_rawlen(L, -1);
+    if (n != lua_Integer(m.w) * m.h) {
+      lua_pop(L, 3);
+      luaL_error(L, "%s: ditherMap values length (%d) must equal w*h (%d)",
+                 fn, int(n), m.w * m.h);
+      return m;
+    }
+    m.values.reserve(size_t(n));
+    for (lua_Integer i = 1; i <= n; ++i) {
+      lua_rawgeti(L, -1, i);
+      const double v = luaL_checknumber(L, -1);
+      lua_pop(L, 1);
+      if (!std::isfinite(v) || v < 0.0 || v > 1.0) {
+        lua_pop(L, 2);
+        luaL_error(L, "%s: ditherMap values must be finite numbers in 0..1", fn);
+        return m;
+      }
+      m.values.push_back(v);
+    }
+    lua_pop(L, 1); // values
+    lua_pop(L, 1); // ditherMap table
+    return m;
+  }
+  if (lua_isuserdata(L, -1)) {
+    doc::Image* img = get_image_from_arg(L, lua_gettop(L));
+    if (img->colorMode() != doc::ColorMode::RGB) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: ditherMap Image must be an RGB image", fn);
+      return m;
+    }
+    m.w = img->width();
+    m.h = img->height();
+    m.values.reserve(size_t(m.w) * size_t(m.h));
+    for (int y = 0; y < m.h; ++y) {
+      for (int x = 0; x < m.w; ++x) {
+        const doc::color_t p = img->getPixel(x, y);
+        const double lum = (0.2126 * doc::rgba_getr(p) + 0.7152 * doc::rgba_getg(p) +
+                            0.0722 * doc::rgba_getb(p)) / 255.0;
+        m.values.push_back(lum);
+      }
+    }
+    lua_pop(L, 1);
+    return m;
+  }
+  lua_pop(L, 1);
+  luaL_error(L, "%s: ditherMap must be a table { w, h, values } or an RGB Image", fn);
+  return m;
+}
+
 int Fx_noise(lua_State* L)
 {
   requireTable(L, 1, "noise");
@@ -302,6 +380,7 @@ int Fx_quantize(lua_State* L)
     p.bayerSize = optInt(L, 2, "bayerSize", 4);
     p.contrast = optNum(L, 2, "contrast", 0.0);
     p.invert = optBool(L, 2, "invert", false);
+    p.ditherMap = readDitherMapOpt(L, 2, "fxd.quantize");
   }
   if (p.levels < 2 || p.levels > 256)
     return luaL_error(L, "fxd.quantize: levels must be in 2..256");
@@ -476,8 +555,11 @@ int Fx_errdiffuse(lua_State* L)
     if (k == "fs") kernel = fxd::DiffusionKernel::FloydSteinberg;
     else if (k == "jjn") kernel = fxd::DiffusionKernel::JarvisJudiceNinke;
     else if (k == "atkinson") kernel = fxd::DiffusionKernel::Atkinson;
-    else return luaL_error(L, "fxd.errdiffuse: unknown kernel '%s' (expected fs, jjn, or atkinson)", k.c_str());
-    serpentine = !optBool(L, 3, "noserpentine", false);
+    else if (k == "stucki") kernel = fxd::DiffusionKernel::Stucki;
+    else if (k == "burkes") kernel = fxd::DiffusionKernel::Burkes;
+    else if (k == "sierra") kernel = fxd::DiffusionKernel::Sierra;
+    else return luaL_error(L, "fxd.errdiffuse: unknown kernel '%s' (expected fs, jjn, atkinson, stucki, burkes, or sierra)", k.c_str());
+    serpentine = optBool(L, 3, "serpentine", true) && !optBool(L, 3, "noserpentine", false);
   }
 
   const fxd::PixelBuf out = fxd::errorDiffuseRgba(src, w, h, palette, kernel, serpentine);
@@ -566,6 +648,8 @@ int Fx_gradientmap(lua_State* L)
   if (p.bayerSize != 2 && p.bayerSize != 4 && p.bayerSize != 8)
     return luaL_error(L, "fxd.gradient_map: bayerSize must be 2, 4, or 8");
 
+  p.ditherMap = readDitherMapOpt(L, 3, "fxd.gradient_map");
+
   int w, h;
   const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
   const fxd::PixelBuf out = fxd::gradientMapRgba(src, w, h, stops, p);
@@ -651,6 +735,9 @@ int Fx_autotile(lua_State* L)
   fxd::IntGrid g;
   g.w = optInt(L, 1, "w", 0);
   g.h = optInt(L, 1, "h", 0);
+  g.outsideValue = optInt(L, 1, "outsideValue", 0);
+  if (lua_istable(L, 4))
+    g.outsideValue = optInt(L, 4, "outsideValue", g.outsideValue);
   if (g.w < 1 || g.w > 8192 || g.h < 1 || g.h > 8192)
     return luaL_error(L, "fxd.autotile: w and h must be in 1..8192");
   if (int64_t(g.w) * int64_t(g.h) > (1 << 22))
@@ -1063,6 +1150,280 @@ void pushColorTable(lua_State* L, const fxd::Color& c)
   lua_pushinteger(L, c.g); lua_setfield(L, -2, "g");
   lua_pushinteger(L, c.b); lua_setfield(L, -2, "b");
   lua_pushinteger(L, c.a); lua_setfield(L, -2, "a");
+}
+
+// game-fx (2027-01-02): shared color-array readers/writers. Palette arguments
+// accept packed RGBA integers (app.pixelColor.rgba packing: low byte R),
+// {r,g,b,a} tables, or Color userdata.
+std::vector<fxd::Color> readColorList(lua_State* L, int idx, const char* fn, size_t maxCount)
+{
+  idx = lua_absindex(L, idx);
+  luaL_checktype(L, idx, LUA_TTABLE);
+  std::vector<fxd::Color> out;
+  for (lua_Integer i = 1;; ++i) {
+    lua_rawgeti(L, idx, i);
+    if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+    if (out.size() >= maxCount) {
+      lua_pop(L, 1);
+      luaL_error(L, "%s: color list must hold at most %d entries", fn, int(maxCount));
+      return out;
+    }
+    if (lua_isinteger(L, -1)) {
+      const lua_Integer iv = luaL_checkinteger(L, -1);
+      if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u) {
+        lua_pop(L, 1);
+        luaL_error(L, "%s: packed color integers must be in 0..4294967295", fn);
+        return out;
+      }
+      const uint32_t v = static_cast<uint32_t>(iv);
+      out.push_back(fxd::Color{ uint8_t(v & 0xff), uint8_t((v >> 8) & 0xff),
+                                uint8_t((v >> 16) & 0xff), uint8_t((v >> 24) & 0xff) });
+    } else {
+      out.push_back(colorArg(L, -1));
+    }
+    lua_pop(L, 1);
+  }
+  return out;
+}
+
+void pushColorEntry(lua_State* L, const fxd::Color& c, bool packed)
+{
+  if (packed) {
+    const uint32_t v = uint32_t(c.r) | (uint32_t(c.g) << 8) |
+                       (uint32_t(c.b) << 16) | (uint32_t(c.a) << 24);
+    lua_pushinteger(L, lua_Integer(v));
+  } else {
+    pushColorTable(L, c);
+  }
+}
+
+fxd::DiffusionKernel parseKernelOpt(lua_State* L, int t, const char* fn)
+{
+  const std::string k = optStr(L, t, "kernel", "fs");
+  if (k == "fs") return fxd::DiffusionKernel::FloydSteinberg;
+  if (k == "jjn") return fxd::DiffusionKernel::JarvisJudiceNinke;
+  if (k == "atkinson") return fxd::DiffusionKernel::Atkinson;
+  if (k == "stucki") return fxd::DiffusionKernel::Stucki;
+  if (k == "burkes") return fxd::DiffusionKernel::Burkes;
+  if (k == "sierra") return fxd::DiffusionKernel::Sierra;
+  luaL_error(L, "%s: unknown kernel '%s' (expected fs, jjn, atkinson, stucki, burkes, or sierra)",
+             fn, k.c_str());
+  return fxd::DiffusionKernel::FloydSteinberg;
+}
+
+// fxd.ramp(baseColor, steps [, opts]) -> array of {r,g,b,a} (or packed ints with
+// opts.packed = true), ordered dark -> bright.
+int Fx_ramp(lua_State* L)
+{
+  const fxd::Color base = colorArg(L, 1);
+  const lua_Integer steps = luaL_checkinteger(L, 2);
+  if (steps < 2 || steps > 256)
+    return luaL_error(L, "fxd.ramp: steps must be an integer in 2..256");
+
+  fxd::RampParams p;
+  bool packed = false;
+  if (lua_istable(L, 3)) {
+    p.minL = optNum(L, 3, "minL", 0.14);
+    p.maxL = optNum(L, 3, "maxL", 0.96);
+    p.shadowHueDeg = optNum(L, 3, "shadowHue", 265.0);
+    p.shadowShiftDeg = optNum(L, 3, "shadowShift", 28.0);
+    p.highlightHueDeg = optNum(L, 3, "highlightHue", 50.0);
+    p.highlightShiftDeg = optNum(L, 3, "highlightShift", 16.0);
+    p.shadowChromaLoss = optNum(L, 3, "shadowChromaLoss", 0.30);
+    p.gamma = optNum(L, 3, "gamma", 1.0);
+    packed = optBool(L, 3, "packed", false);
+  }
+  else if (!lua_isnoneornil(L, 3)) {
+    return luaL_error(L, "fxd.ramp: opts must be a table");
+  }
+  if (p.minL < 0.0 || p.maxL > 1.0 || p.minL >= p.maxL)
+    return luaL_error(L, "fxd.ramp: minL and maxL must satisfy 0 <= minL < maxL <= 1");
+  if (p.shadowShiftDeg < 0.0 || p.shadowShiftDeg > 180.0 ||
+      p.highlightShiftDeg < 0.0 || p.highlightShiftDeg > 180.0)
+    return luaL_error(L, "fxd.ramp: shadowShift and highlightShift must be in 0..180");
+  if (p.shadowChromaLoss < 0.0 || p.shadowChromaLoss > 1.0)
+    return luaL_error(L, "fxd.ramp: shadowChromaLoss must be in 0..1");
+  if (p.gamma < 0.05 || p.gamma > 20.0)
+    return luaL_error(L, "fxd.ramp: gamma must be in 0.05..20");
+
+  const std::vector<fxd::Color> ramp = fxd::hueShiftRamp(base, int(steps), p);
+  lua_newtable(L);
+  for (size_t i = 0; i < ramp.size(); ++i) {
+    pushColorEntry(L, ramp[i], packed);
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  return 1;
+}
+
+// fxd.map_palette(image, palette, opts) -> new RGB Image snapped to palette.
+// palette entries: packed RGBA int (low byte R), {r,g,b,a} table, or Color.
+// opts: { mode = "nearest"|"bayer"|"diffuse" (default "nearest"),
+//         space = "oklab"|"rgb" (default "oklab"),
+//         kernel = "fs"|"jjn"|"atkinson"|"stucki"|"burkes"|"sierra" (default "fs"),
+//         serpentine = true, bayerSize = 4, amount = 32 (0..255), skipTransparent = true,
+//         ditherMap = { w, h, values } | RGB Image }
+int Fx_mapPalette(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  const std::vector<fxd::Color> palette = readColorList(L, 2, "fxd.map_palette", 1024);
+  if (palette.empty())
+    return luaL_error(L, "fxd.map_palette: palette must not be empty");
+
+  fxd::MapPaletteParams p;
+  if (lua_istable(L, 3)) {
+    const std::string mode = optStr(L, 3, "mode", "nearest");
+    if (mode == "nearest") p.dither = fxd::MapPaletteDither::Nearest;
+    else if (mode == "bayer") p.dither = fxd::MapPaletteDither::Bayer;
+    else if (mode == "diffuse") p.dither = fxd::MapPaletteDither::Diffuse;
+    else return luaL_error(L, "fxd.map_palette: mode must be nearest, bayer, or diffuse (got '%s')", mode.c_str());
+
+    const std::string space = optStr(L, 3, "space", "oklab");
+    if (space == "oklab") p.space = fxd::MatchSpace::OkLab;
+    else if (space == "rgb") p.space = fxd::MatchSpace::Rgb;
+    else return luaL_error(L, "fxd.map_palette: space must be oklab or rgb (got '%s')", space.c_str());
+
+    p.kernel = parseKernelOpt(L, 3, "fxd.map_palette");
+    p.serpentine = optBool(L, 3, "serpentine", true) && !optBool(L, 3, "noserpentine", false);
+    p.bayerSize = optInt(L, 3, "bayerSize", 4);
+    p.amount = optNum(L, 3, "amount", 64.0);
+    p.skipTransparent = optBool(L, 3, "skipTransparent", true);
+    p.lightnessWeight = optNum(L, 3, "lweight", optNum(L, 3, "lightnessWeight", 1.0));
+    p.ditherMap = readDitherMapOpt(L, 3, "fxd.map_palette");
+  }
+  else if (!lua_isnoneornil(L, 3)) {
+    return luaL_error(L, "fxd.map_palette: opts must be a table");
+  }
+  if (p.bayerSize != 2 && p.bayerSize != 4 && p.bayerSize != 8)
+    return luaL_error(L, "fxd.map_palette: bayerSize must be 2, 4, or 8");
+  if (p.amount < 0.0 || p.amount > 255.0)
+    return luaL_error(L, "fxd.map_palette: amount must be in 0..255");
+  if (p.lightnessWeight < 0.0 || p.lightnessWeight > 8.0)
+    return luaL_error(L, "fxd.map_palette: lweight must be in 0..8");
+
+  const fxd::PixelBuf out = fxd::mapPaletteRgba(src, w, h, palette, p);
+  pushRgbaImage(L, out, w, h);
+  return 1;
+}
+
+// fxd.palette.mergePalettes(palettes, opts) -> merged, remaps
+// palettes: array of color arrays (each entry Color / {r,g,b,a} / packed int).
+// opts: { maxColors = 32 (1..256), space = "oklab"|"rgb", packed = false }.
+// merged: 1-based array of merged colors ({r,g,b,a} or packed int).
+// remaps: remaps[p][oldIdx] = newIdx, all 1-based (oldIdx indexes palettes[p],
+// newIdx indexes merged).
+int FxPalette_mergePalettes(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  const lua_Integer np = lua_rawlen(L, 1);
+  if (np < 1 || np > 256)
+    return luaL_error(L, "fxd.palette.mergePalettes: palettes must hold 1..256 palettes");
+
+  const size_t paletteCount = static_cast<size_t>(np);
+  std::vector<std::vector<fxd::Color>> palettes(paletteCount);
+  for (lua_Integer pi = 1; pi <= np; ++pi) {
+    lua_rawgeti(L, 1, pi);
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 1);
+      return luaL_error(L, "fxd.palette.mergePalettes: palettes[%d] must be a table", int(pi));
+    }
+    palettes[size_t(pi - 1)] = readColorList(L, lua_gettop(L), "fxd.palette.mergePalettes", 1024);
+    lua_pop(L, 1);
+  }
+
+  fxd::PaletteMergeParams mp;
+  bool packed = false;
+  if (lua_istable(L, 2)) {
+    mp.maxColors = optInt(L, 2, "maxColors", 32);
+    const std::string space = optStr(L, 2, "space", "oklab");
+    if (space == "oklab") mp.space = fxd::MatchSpace::OkLab;
+    else if (space == "rgb") mp.space = fxd::MatchSpace::Rgb;
+    else return luaL_error(L, "fxd.palette.mergePalettes: space must be oklab or rgb");
+    lua_getfield(L, 2, "packed");
+    packed = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.palette.mergePalettes: opts must be a table");
+  }
+  if (mp.maxColors < 1 || mp.maxColors > 256)
+    return luaL_error(L, "fxd.palette.mergePalettes: maxColors must be in 1..256");
+
+  const fxd::PaletteMergeResult r = fxd::mergePalettes(palettes, mp);
+
+  lua_newtable(L);
+  for (size_t i = 0; i < r.merged.size(); ++i) {
+    pushColorEntry(L, r.merged[i], packed);
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  lua_newtable(L);
+  for (size_t pi = 0; pi < r.remaps.size(); ++pi) {
+    lua_newtable(L);
+    for (size_t ci = 0; ci < r.remaps[pi].size(); ++ci) {
+      lua_pushinteger(L, lua_Integer(r.remaps[pi][ci]) + 1);
+      lua_rawseti(L, -2, lua_Integer(ci) + 1);
+    }
+    lua_rawseti(L, -2, lua_Integer(pi) + 1);
+  }
+  return 2;
+}
+
+// fxd.height_to_normal(image, opts) -> RGBA normal map Image.
+// opts: { strength = 4 (0..256), wrap = false, flipY = false }
+int Fx_heightToNormal(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+
+  fxd::HeightNormalParams p;
+  if (lua_istable(L, 2)) {
+    p.strength = optNum(L, 2, "strength", 4.0);
+    p.wrap = optBool(L, 2, "wrap", false);
+    p.flipY = optBool(L, 2, "flipY", false);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.height_to_normal: opts must be a table");
+  }
+  if (p.strength < 0.0 || p.strength > 256.0)
+    return luaL_error(L, "fxd.height_to_normal: strength must be in 0..256");
+
+  const fxd::PixelBuf out = fxd::heightToNormalRgba(src, w, h, p);
+  pushRgbaImage(L, out, w, h);
+  return 1;
+}
+
+// fxd.height_shadow(image, opts) -> opaque grayscale shadow mask (255 lit, 0 shadow).
+// opts: { angle = 135 (deg, screen direction toward light: 0 right, 90 down),
+//         elevation = 35 (deg 0..90), softness = 0 (0..2), wrap = false }
+int Fx_heightShadow(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+
+  fxd::HeightShadowParams p;
+  if (lua_istable(L, 2)) {
+    p.angleDeg = optNum(L, 2, "angle", optNum(L, 2, "angleDeg", 135.0));
+    p.elevationDeg = optNum(L, 2, "elevation", optNum(L, 2, "elevationDeg", 35.0));
+    p.heightScale = optNum(L, 2, "heightScale", optNum(L, 2, "scale", 16.0));
+    p.softness = optNum(L, 2, "softness", 0.0);
+    p.wrap = optBool(L, 2, "wrap", false);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.height_shadow: opts must be a table");
+  }
+  if (p.elevationDeg < 0.0 || p.elevationDeg > 90.0)
+    return luaL_error(L, "fxd.height_shadow: elevation must be in 0..90");
+  if (p.heightScale <= 0.0 || p.heightScale > 10000.0)
+    return luaL_error(L, "fxd.height_shadow: heightScale must be in (0..10000]");
+  if (p.softness < 0.0 || p.softness > 2.0)
+    return luaL_error(L, "fxd.height_shadow: softness must be in 0..2");
+
+  const fxd::PixelBuf out = fxd::heightShadowRgba(src, w, h, p);
+  pushRgbaImage(L, out, w, h);
+  return 1;
 }
 
 // fxd.color.toOklab(c) -> {L=, a=, b=} in 0..1 / -0.4..0.4
@@ -1612,6 +1973,10 @@ const luaL_Reg kFunctions[] = {
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
   { "errdiffuse", Fx_errdiffuse },
+  { "map_palette", Fx_mapPalette },
+  { "ramp",     Fx_ramp     },
+  { "height_to_normal", Fx_heightToNormal },
+  { "height_shadow", Fx_heightShadow },
   { "gradient_map", Fx_gradientmap },
   { "autotile", Fx_autotile },
   { "autotile_godot", Fx_autotile_godot },
@@ -1664,6 +2029,7 @@ int Fx_listNamespaces(lua_State* L)
 
 const luaL_Reg kPaletteFunctions[] = {
   { "sortPermutation", FxPalette_sortPermutation },
+  { "mergePalettes",   FxPalette_mergePalettes   },
   { "remapIndexed",    FxPalette_remapIndexed    },
   { "remapRgb",        FxPalette_remapRgb        },
   { nullptr, nullptr },

@@ -460,6 +460,13 @@ PixelBuf displaceRgba(const PixelBuf& src, int srcW, int srcH,
   return out;
 }
 
+double ThresholdMap::sample(int x, int y) const
+{
+  if (!valid()) return 0.5;
+  const size_t idx = size_t(wrapInt(y, h)) * size_t(w) + size_t(wrapInt(x, w));
+  return clamp01(values[idx]);
+}
+
 PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p)
 {
   const size_t n = w > 0 && h > 0
@@ -467,11 +474,14 @@ PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p
     : 0;
   PixelBuf out(src.begin(), src.begin() + n);
   const int bayer = p.bayerSize == 2 ? 2 : (p.bayerSize == 8 ? 8 : 4);
+  const bool customMap = p.ditherMap.valid();
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
       const size_t idx = static_cast<size_t>(y) * w + x;
       if (idx >= n) return out;
-      out[idx] = quantizePixel(src[idx], p, bayerThreshold(bayer, x, y, p.invert));
+      double thr = customMap ? p.ditherMap.sample(x, y) : bayerThreshold(bayer, x, y, false);
+      if (p.invert) thr = 1.0 - thr;
+      out[idx] = quantizePixel(src[idx], p, thr);
     }
   }
   return out;
@@ -607,7 +617,9 @@ PixelBuf gradientMapRgba(const PixelBuf& src, int w, int h,
         const GradientStop& b = sorted[std::min(hi, k - 1)];
         const double span = b.pos - a.pos;
         const double f = span > 0.0 ? gradientClamp01((t - a.pos) / span) : 1.0;
-        const GradientStop& s = bayerThreshold(bayer, x, y, false) < f ? b : a;
+        const double thr = p.ditherMap.valid() ? p.ditherMap.sample(x, y)
+                                               : bayerThreshold(bayer, x, y, false);
+        const GradientStop& s = thr < f ? b : a;
         Color c = s.color;
         switch (p.alphaMode) {
           case GradientMapAlpha::Keep: c.a = src[idx].a; break;
@@ -820,9 +832,24 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
              { -1, 1, 5.0 / 48 }, { 0, 1, 6.0 / 48 }, { 1, 1, 7.0 / 48 },
              { 2, 1, 5.0 / 48 }, { -2, 2, 1.0 / 48 }, { -1, 2, 3.0 / 48 },
              { 0, 2, 5.0 / 48 }, { 1, 2, 3.0 / 48 }, { 2, 2, 1.0 / 48 } };
-  } else { // Atkinson: 1/8 per tap, only 6/8 of the error diffused (soft highlight protection)
+  } else if (kernel == DiffusionKernel::Atkinson) { // 1/8 per tap, 6/8 diffused (soft highlight protection)
     taps = { { 1, 0, 1.0 / 8 }, { 2, 0, 1.0 / 8 }, { -1, 1, 1.0 / 8 },
              { 0, 1, 1.0 / 8 }, { 1, 1, 1.0 / 8 }, { 0, 2, 1.0 / 8 } };
+  } else if (kernel == DiffusionKernel::Stucki) { // /42, full error conservation, crisper than JJN
+    taps = { { 1, 0, 8.0 / 42 }, { 2, 0, 4.0 / 42 },
+             { -2, 1, 2.0 / 42 }, { -1, 1, 4.0 / 42 }, { 0, 1, 8.0 / 42 },
+             { 1, 1, 4.0 / 42 }, { 2, 1, 2.0 / 42 },
+             { -2, 2, 1.0 / 42 }, { -1, 2, 2.0 / 42 }, { 0, 2, 4.0 / 42 },
+             { 1, 2, 2.0 / 42 }, { 2, 2, 1.0 / 42 } };
+  } else if (kernel == DiffusionKernel::Burkes) { // /32, 2-row Stucki variant, warm midtones
+    taps = { { 1, 0, 8.0 / 32 }, { 2, 0, 4.0 / 32 },
+             { -2, 1, 2.0 / 32 }, { -1, 1, 4.0 / 32 }, { 0, 1, 8.0 / 32 },
+             { 1, 1, 4.0 / 32 }, { 2, 1, 2.0 / 32 } };
+  } else { // Sierra: /32, 3-row Sierras original kernel, clean detail retention
+    taps = { { 1, 0, 5.0 / 32 }, { 2, 0, 3.0 / 32 },
+             { -2, 1, 2.0 / 32 }, { -1, 1, 4.0 / 32 }, { 0, 1, 5.0 / 32 },
+             { 1, 1, 4.0 / 32 }, { 2, 1, 2.0 / 32 },
+             { -1, 2, 2.0 / 32 }, { 0, 2, 3.0 / 32 }, { 1, 2, 2.0 / 32 } };
   }
 
   for (int y = 0; y < h; ++y) {
@@ -1927,6 +1954,497 @@ int remapColorsExact(uint8_t* rgba, size_t count,
     }
   }
   return changed;
+}
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02): mapPaletteRgba, hueShiftRamp, mergePalettes,
+// heightToNormalRgba, heightShadowRgba. Pure ASCII comments (codepage 936).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+double okLabDistSq(const OkLab& x, const OkLab& y)
+{
+  const double dl = x.L - y.L, da = x.a - y.a, db = x.b - y.b;
+  return dl * dl + da * da + db * db;
+}
+
+double colorDistSq(const Color& x, const Color& y, MatchSpace space)
+{
+  if (space == MatchSpace::Rgb) {
+    const double dr = x.r - y.r, dg = x.g - y.g, db = x.b - y.b;
+    return dr * dr + dg * dg + db * db;
+  }
+  return okLabDistSq(rgbToOkLab(x.r / 255.0, x.g / 255.0, x.b / 255.0),
+                     rgbToOkLab(y.r / 255.0, y.g / 255.0, y.b / 255.0));
+}
+
+// Shortest-arc hue pull: moves h toward target by at most maxPull degrees.
+double pullHueDeg(double h, double target, double maxPull)
+{
+  if (maxPull <= 0.0) return h;
+  double diff = std::fmod(target - h, 360.0);
+  if (diff > 180.0) diff -= 360.0;
+  if (diff < -180.0) diff += 360.0;
+  const double step = diff > maxPull ? maxPull : (diff < -maxPull ? -maxPull : diff);
+  double out = std::fmod(h + step, 360.0);
+  if (out < 0.0) out += 360.0;
+  return out;
+}
+
+double sampleHeight(const PixelBuf& src, int w, int h, int x, int y, bool wrap)
+{
+  const int sx = wrap ? wrapInt(x, w) : clampInt(x, 0, w - 1);
+  const int sy = wrap ? wrapInt(y, h) : clampInt(y, 0, h - 1);
+  return luminance(src[size_t(sy) * size_t(w) + size_t(sx)]);
+}
+
+} // namespace
+
+PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
+                        const std::vector<Color>& palette,
+                        const MapPaletteParams& p)
+{
+  const size_t n = w > 0 && h > 0
+    ? std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h))
+    : 0;
+  PixelBuf out(src.begin(), src.begin() + n);
+  if (palette.empty() || n == 0) return out;
+
+  std::vector<int> active;
+  active.reserve(palette.size());
+  if (p.skipTransparent) {
+    for (size_t i = 0; i < palette.size(); ++i)
+      if (palette[i].a > 0) active.push_back(int(i));
+  }
+  if (active.empty())
+    for (size_t i = 0; i < palette.size(); ++i) active.push_back(int(i));
+
+  // Precompute OkLab coordinates once when matching perceptually.
+  std::vector<OkLab> palLab;
+  if (p.space == MatchSpace::OkLab) {
+    palLab.reserve(palette.size());
+    for (const Color& c : palette)
+      palLab.push_back(rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0));
+  }
+
+  auto nearestToRgb = [&](double r, double g, double b) -> int {
+    int best = active[0];
+    double bd = 1e30;
+    if (p.space == MatchSpace::Rgb) {
+      for (int idx : active) {
+        const double dr = r - palette[idx].r, dg = g - palette[idx].g, db = b - palette[idx].b;
+        const double d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; best = idx; }
+      }
+    } else {
+      const OkLab lab = rgbToOkLab(clamp01(r / 255.0), clamp01(g / 255.0), clamp01(b / 255.0));
+      const double lw = p.lightnessWeight >= 0.0 ? p.lightnessWeight : 0.0;
+      for (int idx : active) {
+        const double dl = lab.L - palLab[idx].L;
+        const double da = lab.a - palLab[idx].a;
+        const double db = lab.b - palLab[idx].b;
+        const double d = lw * dl * dl + da * da + db * db;
+        if (d < bd) { bd = d; best = idx; }
+      }
+    }
+    return best;
+  };
+
+  const size_t stride = static_cast<size_t>(w);
+  if (p.dither == MapPaletteDither::Nearest) {
+    for (size_t i = 0; i < n; ++i) {
+      const Color& c = src[i];
+      if (p.skipTransparent && c.a == 0) continue;
+      out[i] = palette[size_t(nearestToRgb(c.r, c.g, c.b))];
+    }
+    return out;
+  }
+
+  if (p.dither == MapPaletteDither::Bayer) {
+    const int bayer = p.bayerSize == 2 ? 2 : (p.bayerSize == 8 ? 8 : 4);
+    const bool customMap = p.ditherMap.valid();
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const size_t i = size_t(y) * stride + size_t(x);
+        if (i >= n) return out;
+        const Color& c = src[i];
+        if (p.skipTransparent && c.a == 0) continue;
+        const double thr = customMap ? p.ditherMap.sample(x, y) : bayerThreshold(bayer, x, y, false);
+        const double off = (thr - 0.5) * p.amount;
+        const int pr = clampInt(int(std::lround(c.r + off)), 0, 255);
+        const int pg = clampInt(int(std::lround(c.g + off)), 0, 255);
+        const int pb = clampInt(int(std::lround(c.b + off)), 0, 255);
+        out[i] = palette[size_t(nearestToRgb(pr, pg, pb))];
+      }
+    }
+    return out;
+  }
+
+  // Diffuse mode: error accumulators in 0..255 RGBA, palette matched by `space`.
+  std::vector<double> acc(n * 4, 0.0);
+  for (size_t i = 0; i < n; ++i) {
+    acc[i * 4 + 0] = src[i].r;
+    acc[i * 4 + 1] = src[i].g;
+    acc[i * 4 + 2] = src[i].b;
+    acc[i * 4 + 3] = src[i].a;
+  }
+  struct Tap { int dx, dy; double w; };
+  std::vector<Tap> taps;
+  switch (p.kernel) {
+    case DiffusionKernel::FloydSteinberg:
+      taps = { { 1, 0, 7.0 / 16 }, { -1, 1, 3.0 / 16 }, { 0, 1, 5.0 / 16 }, { 1, 1, 1.0 / 16 } };
+      break;
+    case DiffusionKernel::JarvisJudiceNinke:
+      taps = { { 1, 0, 7.0 / 48 }, { 2, 0, 5.0 / 48 }, { -2, 1, 3.0 / 48 },
+               { -1, 1, 5.0 / 48 }, { 0, 1, 6.0 / 48 }, { 1, 1, 7.0 / 48 },
+               { 2, 1, 5.0 / 48 }, { -2, 2, 1.0 / 48 }, { -1, 2, 3.0 / 48 },
+               { 0, 2, 5.0 / 48 }, { 1, 2, 3.0 / 48 }, { 2, 2, 1.0 / 48 } };
+      break;
+    case DiffusionKernel::Atkinson:
+      taps = { { 1, 0, 1.0 / 8 }, { 2, 0, 1.0 / 8 }, { -1, 1, 1.0 / 8 },
+               { 0, 1, 1.0 / 8 }, { 1, 1, 1.0 / 8 }, { 0, 2, 1.0 / 8 } };
+      break;
+    case DiffusionKernel::Stucki:
+      taps = { { 1, 0, 8.0 / 42 }, { 2, 0, 4.0 / 42 },
+               { -2, 1, 2.0 / 42 }, { -1, 1, 4.0 / 42 }, { 0, 1, 8.0 / 42 },
+               { 1, 1, 4.0 / 42 }, { 2, 1, 2.0 / 42 },
+               { -2, 2, 1.0 / 42 }, { -1, 2, 2.0 / 42 }, { 0, 2, 4.0 / 42 },
+               { 1, 2, 2.0 / 42 }, { 2, 2, 1.0 / 42 } };
+      break;
+    case DiffusionKernel::Burkes:
+      taps = { { 1, 0, 8.0 / 32 }, { 2, 0, 4.0 / 32 },
+               { -2, 1, 2.0 / 32 }, { -1, 1, 4.0 / 32 }, { 0, 1, 8.0 / 32 },
+               { 1, 1, 4.0 / 32 }, { 2, 1, 2.0 / 32 } };
+      break;
+    case DiffusionKernel::Sierra:
+      taps = { { 1, 0, 5.0 / 32 }, { 2, 0, 3.0 / 32 },
+               { -2, 1, 2.0 / 32 }, { -1, 1, 4.0 / 32 }, { 0, 1, 5.0 / 32 },
+               { 1, 1, 4.0 / 32 }, { 2, 1, 2.0 / 32 },
+               { -1, 2, 2.0 / 32 }, { 0, 2, 3.0 / 32 }, { 1, 2, 2.0 / 32 } };
+      break;
+  }
+
+  for (int y = 0; y < h; ++y) {
+    const bool ltr = (y % 2 == 0) || !p.serpentine;
+    for (int xi = 0; xi < w; ++xi) {
+      const int x = ltr ? xi : (w - 1 - xi);
+      const size_t i = size_t(y) * stride + size_t(x);
+      if (i >= n) return out;
+      double* px = &acc[i * 4];
+      if (p.skipTransparent && (px[3] <= 0.0 || src[i].a == 0)) {
+        out[i] = src[i];
+        continue;
+      }
+      const int ar = clampInt(int(std::lround(px[0])), 0, 255);
+      const int ag = clampInt(int(std::lround(px[1])), 0, 255);
+      const int ab = clampInt(int(std::lround(px[2])), 0, 255);
+      const Color chosen = palette[size_t(nearestToRgb(ar, ag, ab))];
+      out[i] = chosen;
+      px[0] = px[0] - chosen.r;
+      px[1] = px[1] - chosen.g;
+      px[2] = px[2] - chosen.b;
+      px[3] = 0.0; // alpha not diffused in perceptual mode (source alpha kept below)
+      out[i].a = src[i].a;
+      const double sign = ltr ? 1.0 : -1.0;
+      for (const Tap& tap : taps) {
+        const int nx = x + int(tap.dx * sign), ny = y + tap.dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        double* np = &acc[(size_t(ny) * stride + size_t(nx)) * 4];
+        np[0] += px[0] * tap.w;
+        np[1] += px[1] * tap.w;
+        np[2] += px[2] * tap.w;
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<Color> hueShiftRamp(const Color& base, int steps, const RampParams& p)
+{
+  std::vector<Color> out;
+  if (steps < 2 || steps > 4096) return out;
+
+  double minL = clamp01(p.minL), maxL = clamp01(p.maxL);
+  if (maxL - minL < 0.02) maxL = minL + 0.02 < 1.0 ? minL + 0.02 : 1.0;
+  if (maxL <= minL) { minL = 0.1; maxL = 0.9; }
+  const double gamma = p.gamma >= 0.05 ? p.gamma : 0.05;
+  const double shadowLoss = clamp01(p.shadowChromaLoss);
+  const double shadowHue = std::fmod(p.shadowHueDeg, 360.0);
+  const double highlightHue = std::fmod(p.highlightHueDeg, 360.0);
+  const double shadowShift = std::max(0.0, p.shadowShiftDeg);
+  const double highlightShift = std::max(0.0, p.highlightShiftDeg);
+
+  const OkLab lab = rgbToOkLab(base.r / 255.0, base.g / 255.0, base.b / 255.0);
+  double baseC = std::hypot(lab.a, lab.b);
+  double baseHue = 230.0;
+  if (baseC >= 0.005) {
+    baseHue = std::atan2(lab.b, lab.a) / kDegToRad;
+    if (baseHue < 0.0) baseHue += 360.0;
+  } else {
+    baseC = 0.04; // achromatic base gets a gentle cool tint so hue shifting is visible
+  }
+
+  out.reserve(size_t(steps));
+  for (int i = 0; i < steps; ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(steps - 1);
+    const double L = minL + (maxL - minL) * std::pow(t, gamma);
+    double hue = pullHueDeg(baseHue, shadowHue, shadowShift * (1.0 - t) * (1.0 - t));
+    hue = pullHueDeg(hue, highlightHue, highlightShift * t * t);
+    const double chromaScale = (1.0 - shadowLoss * (1.0 - t) * (1.0 - t)) * (1.0 - 0.15 * t * t);
+    const double C = baseC * chromaScale;
+    const double hr = hue * kDegToRad;
+    out.push_back(okLabToRgb(L, C * std::cos(hr), C * std::sin(hr), base.a));
+  }
+  return out;
+}
+
+PaletteMergeResult mergePalettes(const std::vector<std::vector<Color>>& palettes,
+                                 const PaletteMergeParams& p)
+{
+  PaletteMergeResult res;
+  res.remaps.resize(palettes.size());
+
+  struct Entry { Color c; double weight; int firstOrder; };
+  std::vector<Entry> entries;
+  std::vector<std::vector<int>> localIdx(palettes.size());
+  for (size_t pi = 0; pi < palettes.size(); ++pi) {
+    localIdx[pi].resize(palettes[pi].size());
+    for (size_t ci = 0; ci < palettes[pi].size(); ++ci) {
+      const Color& c = palettes[pi][ci];
+      int found = -1;
+      for (size_t e = 0; e < entries.size(); ++e) {
+        if (entries[e].c == c) { found = int(e); break; }
+      }
+      if (found < 0) {
+        found = int(entries.size());
+        entries.push_back(Entry{ c, 0.0, int(entries.size()) });
+      }
+      entries[size_t(found)].weight += 1.0;
+      localIdx[pi][ci] = found;
+    }
+  }
+
+  const int cap = std::max(1, std::min(256, p.maxColors));
+  if (entries.empty()) {
+    for (size_t pi = 0; pi < palettes.size(); ++pi)
+      res.remaps[pi].assign(palettes[pi].size(), 0);
+    return res;
+  }
+
+  if (int(entries.size()) <= cap) {
+    for (const Entry& e : entries) res.merged.push_back(e.c);
+  } else {
+    // 3D coordinates per entry (OkLab L,a,b or RGB r,g,b).
+    std::vector<std::vector<double>> coords(entries.size(), std::vector<double>(3, 0.0));
+    for (size_t e = 0; e < entries.size(); ++e) {
+      const Color& c = entries[e].c;
+      if (p.space == MatchSpace::Rgb) {
+        coords[e][0] = c.r; coords[e][1] = c.g; coords[e][2] = c.b;
+      } else {
+        const OkLab l = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+        coords[e][0] = l.L; coords[e][1] = l.a; coords[e][2] = l.b;
+      }
+    }
+
+    struct Box { std::vector<int> idx; double score = 0.0; int order = 0; };
+    std::vector<Box> boxes(1);
+    for (size_t e = 0; e < entries.size(); ++e) boxes[0].idx.push_back(int(e));
+    int nextOrder = 1;
+
+    auto computeScore = [&](Box& b) {
+      double mn[3] = { 1e30, 1e30, 1e30 }, mx[3] = { -1e30, -1e30, -1e30 };
+      for (int ei : b.idx) {
+        for (int k = 0; k < 3; ++k) {
+          const double v = coords[size_t(ei)][k];
+          if (v < mn[k]) mn[k] = v;
+          if (v > mx[k]) mx[k] = v;
+        }
+      }
+      double s = 0.0;
+      for (int k = 0; k < 3; ++k) {
+        const double r = mx[k] - mn[k];
+        s += r * r;
+      }
+      b.score = s;
+    };
+    computeScore(boxes[0]);
+
+    while (int(boxes.size()) < cap) {
+      // Pick the splittable box with the largest geometric spread (ties: more
+      // entries, then earliest box in the array -> fully deterministic).
+      int pick = -1;
+      for (size_t bi = 0; bi < boxes.size(); ++bi) {
+        if (boxes[bi].idx.size() < 2) continue;
+        if (pick < 0 || boxes[bi].score > boxes[size_t(pick)].score * (1.0 + 1e-12) ||
+            (std::abs(boxes[bi].score - boxes[size_t(pick)].score) <= boxes[size_t(pick)].score * 1e-12 &&
+             (boxes[bi].idx.size() > boxes[size_t(pick)].idx.size()))) {
+          pick = int(bi);
+        }
+      }
+      if (pick < 0) break; // all remaining boxes are single unique colors
+
+      Box& b = boxes[size_t(pick)];
+      double mn[3] = { 1e30, 1e30, 1e30 }, mx[3] = { -1e30, -1e30, -1e30 };
+      for (int ei : b.idx) {
+        for (int k = 0; k < 3; ++k) {
+          const double v = coords[size_t(ei)][k];
+          if (v < mn[k]) mn[k] = v;
+          if (v > mx[k]) mx[k] = v;
+        }
+      }
+      int axis = 0;
+      double bestRange = mx[0] - mn[0];
+      for (int k = 1; k < 3; ++k) {
+        if (mx[k] - mn[k] > bestRange * (1.0 + 1e-12)) {
+          bestRange = mx[k] - mn[k];
+          axis = k;
+        }
+      }
+
+      std::vector<int> sorted = b.idx;
+      std::stable_sort(sorted.begin(), sorted.end(), [&](int a, int bb) {
+        if (coords[size_t(a)][axis] != coords[size_t(bb)][axis])
+          return coords[size_t(a)][axis] < coords[size_t(bb)][axis];
+        return entries[size_t(a)].firstOrder < entries[size_t(bb)].firstOrder;
+      });
+      double totalW = 0.0;
+      for (int ei : sorted) totalW += entries[size_t(ei)].weight;
+      double accW = 0.0;
+      size_t cut = 0;
+      for (size_t si = 0; si < sorted.size(); ++si) {
+        accW += entries[size_t(sorted[si])].weight;
+        cut = si + 1;
+        if (accW >= totalW * 0.5) break;
+      }
+      cut = std::max<size_t>(1, std::min<size_t>(sorted.size() - 1, cut));
+
+      Box right;
+      right.order = nextOrder++;
+      right.idx.assign(sorted.begin() + cut, sorted.end());
+      b.idx.assign(sorted.begin(), sorted.begin() + cut);
+      computeScore(b);
+      computeScore(right);
+      boxes.push_back(std::move(right));
+    }
+
+    // Stable palette order: boxes ordered by earliest original entry inside them.
+    std::vector<int> boxFirst(boxes.size(), 0);
+    for (size_t bi = 0; bi < boxes.size(); ++bi) {
+      int f = entries.size();
+      for (int ei : boxes[bi].idx) f = std::min(f, entries[size_t(ei)].firstOrder);
+      boxFirst[bi] = f;
+    }
+    std::vector<size_t> boxOrder(boxes.size());
+    for (size_t i = 0; i < boxes.size(); ++i) boxOrder[i] = i;
+    std::stable_sort(boxOrder.begin(), boxOrder.end(),
+                     [&](size_t a, size_t b) { return boxFirst[a] < boxFirst[b]; });
+
+    for (size_t bi : boxOrder) {
+      const std::vector<int>& idx = boxes[bi].idx;
+      int bestMedoid = idx[0];
+      double bestCost = 1e30;
+      for (int m : idx) {
+        double cost = 0.0;
+        for (int e : idx) {
+          const double d0 = coords[size_t(m)][0] - coords[size_t(e)][0];
+          const double d1 = coords[size_t(m)][1] - coords[size_t(e)][1];
+          const double d2 = coords[size_t(m)][2] - coords[size_t(e)][2];
+          cost += entries[size_t(e)].weight * (d0 * d0 + d1 * d1 + d2 * d2);
+        }
+        if (cost < bestCost - 1e-9 ||
+            (std::abs(cost - bestCost) <= 1e-9 &&
+             entries[size_t(m)].firstOrder < entries[size_t(bestMedoid)].firstOrder)) {
+          bestCost = cost;
+          bestMedoid = m;
+        }
+      }
+      res.merged.push_back(entries[size_t(bestMedoid)].c);
+    }
+  }
+
+  for (size_t pi = 0; pi < palettes.size(); ++pi) {
+    res.remaps[pi].resize(palettes[pi].size(), 0);
+    for (size_t ci = 0; ci < palettes[pi].size(); ++ci) {
+      const int idx = nearestColor(res.merged, palettes[pi][ci], p.space, -1);
+      res.remaps[pi][ci] = idx < 0 ? 0 : idx;
+    }
+  }
+  return res;
+}
+
+PixelBuf heightToNormalRgba(const PixelBuf& src, int w, int h,
+                            const HeightNormalParams& p)
+{
+  const size_t n = w > 0 && h > 0
+    ? std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h))
+    : 0;
+  PixelBuf out(size_t(w) * size_t(h), Color{ 128, 128, 255, 255 });
+  if (n == 0) return out;
+
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const double dx = (sampleHeight(src, w, h, x + 1, y, p.wrap) -
+                         sampleHeight(src, w, h, x - 1, y, p.wrap)) * p.strength;
+      const double dy = (sampleHeight(src, w, h, x, y + 1, p.wrap) -
+                         sampleHeight(src, w, h, x, y - 1, p.wrap)) * p.strength;
+      double nx = -dx;
+      double ny = p.flipY ? dy : -dy;
+      const double nz = 1.0;
+      const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      nx /= len; ny /= len;
+      out[size_t(y) * size_t(w) + size_t(x)] = Color{
+        toByte(nx * 0.5 + 0.5), toByte(ny * 0.5 + 0.5), toByte(nz / len * 0.5 + 0.5), 255
+      };
+    }
+  }
+  return out;
+}
+
+PixelBuf heightShadowRgba(const PixelBuf& src, int w, int h,
+                          const HeightShadowParams& p)
+{
+  const size_t n = w > 0 && h > 0
+    ? std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h))
+    : 0;
+  PixelBuf out(size_t(w) * size_t(h), Color{ 255, 255, 255, 255 });
+  if (n == 0 || p.elevationDeg >= 89.9 || p.elevationDeg <= 0.0) return out;
+
+  const double ar = p.angleDeg * kDegToRad;
+  const double lx = std::cos(ar), ly = std::sin(ar);
+  const double tanEl = std::tan(p.elevationDeg * kDegToRad);
+  if (tanEl <= 1e-6) return out;
+
+  // Heights from sampleHeight are in 0..1 (luminance). Convert to pixel units
+  // via heightScale so ray slope (tan(elevation) pixels per pixel) matches.
+  const double scale = p.heightScale > 0.0 ? p.heightScale : 16.0;
+  const double softPx = p.softness * scale;
+  const double maxT = std::min<double>(std::max(w, h), 256.0);
+  const int steps = std::max(1, int(std::ceil(maxT)));
+
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const double h0 = sampleHeight(src, w, h, x, y, p.wrap) * scale;
+      double maxExcess = 0.0;
+      for (int s = 1; s <= steps; ++s) {
+        const double t = double(s);
+        const int sx = int(std::floor(x + lx * t));
+        const int sy = int(std::floor(y + ly * t));
+        if (!p.wrap && (sx < 0 || sy < 0 || sx >= w || sy >= h)) break;
+        const double hs = sampleHeight(src, w, h, sx, sy, p.wrap) * scale;
+        const double excess = hs - (h0 + t * tanEl);
+        if (excess > maxExcess) maxExcess = excess;
+        if (p.softness <= 0.0 && maxExcess > 1e-6) break;
+      }
+      double vis = 1.0;
+      if (maxExcess > 1e-6) {
+        vis = softPx > 0.0 ? clamp01(1.0 - maxExcess / softPx) : 0.0;
+      }
+      const uint8_t b = toByte(vis);
+      out[size_t(y) * size_t(w) + size_t(x)] = Color{ b, b, b, 255 };
+    }
+  }
+  return out;
 }
 
 } // namespace fxd
