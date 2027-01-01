@@ -20,8 +20,18 @@
 #include "base/memory.h"
 #include "base/string.h"
 #include "fmt/format.h"
+#include "os/error.h"
+#include "os/window.h"
+#include "ui/display.h"
 #include "ui/system.h"
 #include "ui/ui.h"
+
+#if LAF_WINDOWS
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#endif
 
 #include <cstdarg>
 #include <cstdio>
@@ -106,7 +116,13 @@ public:
       }
     }
 
-    m_textbox.setText(m_textbox.text() + msg);
+    // game-fx: bound total text length so an error storm cannot cause O(N^2)
+    // string copies or gigabytes of textbox allocation.
+    std::string combined = m_textbox.text() + msg;
+    constexpr size_t kMaxConsoleChars = 1024 * 1024;
+    if (combined.size() > kMaxConsoleChars)
+      combined.erase(0, combined.size() - kMaxConsoleChars);
+    m_textbox.setText(combined);
 
     if (autoScroll) {
       maxSize = m_view.getScrollableSize();
@@ -275,6 +291,39 @@ void Console::printf(const char* format, ...)
   m_console->flushRedraw();
 }
 
+void Console::bringToFront()
+{
+  if (!m_withUI || !m_console || !m_console->display() ||
+      !m_console->display()->nativeWindow())
+    return;
+
+  if (!m_console->isVisible())
+    m_console->openWindow();
+
+  m_console->manager()->attractFocus(m_console);
+
+#if LAF_WINDOWS
+  // Non-modal native raise: brief TOPMOST toggle brings the console above the
+  // main window without running an Aseprite modal loop (so timers don't pump).
+  HWND hwnd = static_cast<HWND>(m_console->display()->nativeWindow()->nativeHandle());
+  if (hwnd) {
+    if (IsIconic(hwnd))
+      ShowWindow(hwnd, SW_RESTORE);
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetForegroundWindow(hwnd);
+    SetActiveWindow(hwnd);
+  }
+#else
+  m_console->display()->nativeWindow()->activate();
+#endif
+
+  m_console->invalidate();
+  m_console->flushRedraw();
+}
+
 // static
 void Console::showException(const std::exception& e)
 {
@@ -291,14 +340,23 @@ void Console::showException(const std::exception& e)
     if (Console::isUIAvailable()) {
       ui::execute_from_ui_thread([text] {
         Console console;
-        console.printf(text.c_str());
+        console.printf("%s", text.c_str());
+        console.bringToFront();
+        os::error_message(text.c_str());
       });
     }
     return;
   }
 
   Console console;
-  console.printf(text.c_str());
+  console.printf("%s", text.c_str());
+  // game-fx: in GUI show a native foreground message box too. Previously this
+  // only opened a non-modal Console window behind the main window (or before
+  // main window appeared), so users saw no script error at all.
+  if (Console::isUIAvailable()) {
+    console.bringToFront();
+    os::error_message(text.c_str());
+  }
 }
 
 // static

@@ -8,6 +8,7 @@
   #include "config.h"
 #endif
 
+#include "app/app.h"
 #include "app/console.h"
 #include "app/script/docobj.h"
 #include "app/script/engine.h"
@@ -140,13 +141,15 @@ public:
     lua_State* L = m_askPoint->L;
 
     if (m_askPoint && m_askPoint->onchange.get(L)) {
+      const int baseStack = lua_gettop(L);
       lua_newtable(L); // Create "ev" argument with ev.point
       push_obj(L, rect.origin());
       lua_setfield(L, -2, "point");
-      if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        if (const char* s = lua_tostring(L, -1))
-          Console().printf("%s\n", s);
+      if (pcallWithTraceback(L, 1, 0) != LUA_OK) {
+        std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1) : "(Lua error in onchange)";
+        App::instance()->scriptEngine()->consoleError(msg.c_str());
       }
+      lua_settop(L, baseStack);
     }
   }
 
@@ -155,13 +158,15 @@ public:
     lua_State* L = m_askPoint->L;
 
     if (m_askPoint && m_askPoint->onclick.get(L)) {
+      const int baseStack = lua_gettop(L);
       lua_newtable(L); // Create "ev" argument with ev.point
       push_obj(L, rect.origin());
       lua_setfield(L, -2, "point");
-      if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        if (const char* s = lua_tostring(L, -1))
-          Console().printf("%s\n", s);
+      if (pcallWithTraceback(L, 1, 0) != LUA_OK) {
+        std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1) : "(Lua error in onclick)";
+        App::instance()->scriptEngine()->consoleError(msg.c_str());
       }
+      lua_settop(L, baseStack);
     }
     cancel();
   }
@@ -171,11 +176,13 @@ public:
     lua_State* L = m_askPoint->L;
 
     if (m_askPoint && m_askPoint->oncancel.get(L)) {
+      const int baseStack = lua_gettop(L);
       lua_newtable(L); // Create empty "ev" table as argument
-      if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        if (const char* s = lua_tostring(L, -1))
-          Console().printf("%s\n", s);
+      if (pcallWithTraceback(L, 1, 0) != LUA_OK) {
+        std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1) : "(Lua error in oncancel)";
+        App::instance()->scriptEngine()->consoleError(msg.c_str());
       }
+      lua_settop(L, baseStack);
     }
     cancel();
   }

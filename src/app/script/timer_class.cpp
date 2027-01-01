@@ -67,24 +67,43 @@ int Timer_new(lua_State* L)
         if (timer->runningRef() == LUA_REFNIL)
           return;
 
+        const int stackTop = lua_gettop(L);
+        // game-fx: pin the timer userdata so GC cannot collect it inside ontick
+        // while we still call timer->stop() below.
+        lua_rawgeti(L, LUA_REGISTRYINDEX, timer->runningRef());
+        const int pinRef = luaL_ref(L, LUA_REGISTRYINDEX);
+
         try {
           // Get the timer, and get the function that is inside the
           // timer uservalue
           lua_rawgeti(L, LUA_REGISTRYINDEX, timer->runningRef());
           lua_getuservalue(L, -1);
           if (lua_isfunction(L, -1)) {
-            if (lua_pcall(L, 0, 0, 0)) {
-              if (const char* s = lua_tostring(L, -1))
-                App::instance()->scriptEngine()->consolePrint(s);
+            lua_remove(L, -2); // remove timer, keep function on top for pcall
+            if (pcallWithTraceback(L, 0, 0) != LUA_OK) {
+              std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1)
+                                                    : "(unknown Lua error in Timer ontick)";
+              // game-fx: stop timer on uncaught error. Otherwise "Stop script"
+              // or a transient failure re-fired every interval forever (and
+              // re-opened permission dialogs inside nested modal loops).
+              timer->stop();
+              lua_settop(L, stackTop);
+              luaL_unref(L, LUA_REGISTRYINDEX, pinRef);
+              App::instance()->scriptEngine()->consoleError(msg.c_str());
+              return;
             }
           }
-          else {
-            lua_pop(L, 1); // Pop the value which should have been a function
-          }
-          lua_pop(L, 1); // Pop timer
+          // game-fx: restore exact stack depth (old code leaked 1 timer entry
+          // on the Lua stack on EVERY failed tick).
+          lua_settop(L, stackTop);
+          luaL_unref(L, LUA_REGISTRYINDEX, pinRef);
         }
         catch (const std::exception& ex) {
-          App::instance()->scriptEngine()->consolePrint(ex.what());
+          std::string msg = ex.what();
+          timer->stop();
+          lua_settop(L, stackTop);
+          luaL_unref(L, LUA_REGISTRYINDEX, pinRef);
+          App::instance()->scriptEngine()->consoleError(msg.c_str());
         }
       });
     }

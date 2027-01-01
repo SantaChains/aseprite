@@ -311,6 +311,8 @@ void Dialog_connect_signal(lua_State* L,
     if (dlg->showRef == LUA_REFNIL)
       return;
 
+    const int baseStack = lua_gettop(L); // game-fx: restore to this exact depth
+
     // Get the function "n" from the uservalue table of the dialog
     lua_rawgeti(L, LUA_REGISTRYINDEX, dlg->showRef);
     lua_getuservalue(L, -1);
@@ -325,9 +327,10 @@ void Dialog_connect_signal(lua_State* L,
 
     if (lua_isfunction(L, -2)) {
       try {
-        if (lua_pcall(L, 1, 0, 0)) {
-          if (const char* s = lua_tostring(L, -1))
-            App::instance()->scriptEngine()->consolePrint(s);
+        if (pcallWithTraceback(L, 1, 0) != LUA_OK) {
+          std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1)
+                                                : "(unknown Lua error in Dialog callback)";
+          App::instance()->scriptEngine()->consoleError(msg.c_str());
         }
       }
       catch (const std::exception& ex) {
@@ -337,10 +340,9 @@ void Dialog_connect_signal(lua_State* L,
         App::instance()->scriptEngine()->handleException(ex);
       }
     }
-    else {
-      lua_pop(L, 1); // Pop the value which should have been a function
-    }
-    lua_pop(L, 2); // Pop uservalue & userdata
+    // game-fx: pop function/uservalue/dlg + any leftover error value in one
+    // step (previously a failed pcall leaked 2 entries on the Lua stack).
+    lua_settop(L, baseStack);
   });
 }
 

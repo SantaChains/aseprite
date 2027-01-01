@@ -118,7 +118,13 @@ namespace {
 class ConsoleEngineDelegate : public script::EngineDelegate {
 public:
   ConsoleEngineDelegate(Console& console) : m_console(console) {}
-  void onConsoleError(const char* text) override { onConsolePrint(text); }
+  // game-fx: surface script errors: write to console AND raise it above the
+  // main window so callback/script failures are never silently hidden.
+  void onConsoleError(const char* text) override
+  {
+    m_console.printf("%s\n", text ? text : "(unknown script error)");
+    m_console.bringToFront();
+  }
   void onConsolePrint(const char* text) override { m_console.printf("%s\n", text); }
 
 private:

@@ -38,6 +38,7 @@
 #include "ui/cursor_type.h"
 #include "ui/mouse_button.h"
 
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <stack>
@@ -571,14 +572,45 @@ void Engine::printLastResult()
   m_printLastResult = true;
 }
 
+namespace {
+
+int tracebackMsgh(lua_State* L)
+{
+  // lua_tostring also handles numbers. For table/userdata/boolean error objects
+  // avoid luaL_tolstring (its __tostring metamethod could longjmp again) and
+  // emit an explicit type marker so the error is NEVER silently swallowed.
+  const char* msg = lua_tostring(L, 1);
+  std::string fallback;
+  if (!msg) {
+    fallback = fmt::format("(non-string error object of Lua type '{}')", luaL_typename(L, 1));
+    msg = fallback.c_str();
+  }
+  luaL_traceback(L, L, msg, 1);
+  return 1;
+}
+
+} // anonymous namespace
+
+int pcallWithTraceback(lua_State* L, int nargs, int nresults)
+{
+  const int base = lua_gettop(L) - nargs;
+  lua_pushcfunction(L, tracebackMsgh);
+  lua_insert(L, base); // place message handler below the function being called
+  const int status = lua_pcall(L, nargs, nresults, base);
+  lua_remove(L, base); // remove handler, leaving results (or traceback error on top)
+  return status;
+}
+
 bool Engine::evalCode(const std::string& code, const std::string& filename)
 {
   bool ok = true;
+  m_lastError.clear();
   try {
-    if (luaL_loadbuffer(L, code.c_str(), code.size(), filename.c_str()) || lua_pcall(L, 0, 1, 0)) {
+    if (luaL_loadbuffer(L, code.c_str(), code.size(), filename.c_str()) != LUA_OK ||
+        pcallWithTraceback(L, 0, 1) != LUA_OK) {
       const char* s = lua_tostring(L, -1);
-      if (s)
-        onConsoleError(s);
+      m_lastError = s ? s : "(unknown Lua error)";
+      onConsoleError(m_lastError.c_str());
       ok = false;
       m_returnCode = -1;
     }
@@ -620,6 +652,7 @@ void Engine::handleException(const std::exception& ex)
   std::string msg(fmt::format("{}{}", where, traceback));
   lua_pop(L, 2);
 
+  m_lastError = msg;
   onConsoleError(msg.c_str());
 }
 
@@ -628,9 +661,12 @@ bool Engine::evalFile(const std::string& filename, const Params& params)
   std::stringstream buf;
   {
     std::ifstream s(FSTREAM_PATH(filename));
-    // Returns false if we cannot open the file
-    if (!s)
+    // game-fx: report the failure instead of silently returning false.
+    if (!s) {
+      m_lastError = fmt::format("cannot open Lua script file '{}'", filename.c_str());
+      onConsoleError(m_lastError.c_str());
       return false;
+    }
     buf << s.rdbuf();
   }
   std::string absFilename = base::get_absolute_path(filename);
@@ -651,6 +687,10 @@ bool Engine::evalFile(const std::string& filename, const Params& params)
 
 bool Engine::evalUserFile(const std::string& filename, const Params& params)
 {
+  // game-fx: explicitly running a script again resets earlier "Stop script"
+  // denials so the permission dialog can be shown again if needed.
+  reset_session_denied_scripts();
+
   // Set the _SCRIPT_PATH global so require() can find .lua files from
   // the script path.
   std::string path = base::get_file_path(base::get_absolute_path(filename));
@@ -680,7 +720,23 @@ void Engine::stopDebugger()
 
 void Engine::onConsoleError(const char* text)
 {
-  if (text && m_delegate)
+  if (!text)
+    return;
+
+  // game-fx: throttle identical consecutive error bursts (e.g. event listeners
+  // that keep re-triggering) so they cannot flood the Console UI to a standstill.
+  static std::string lastText;
+  static auto lastTime = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  if (lastText == text &&
+      std::chrono::duration<double>(now - lastTime).count() < 2.0) {
+    lastTime = now;
+    return;
+  }
+  lastText = text;
+  lastTime = now;
+
+  if (m_delegate)
     m_delegate->onConsoleError(text);
   else
     onConsolePrint(text);

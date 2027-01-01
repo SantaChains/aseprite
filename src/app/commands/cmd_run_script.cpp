@@ -24,6 +24,7 @@
 #include "app/ui/optional_alert.h"
 #include "base/fs.h"
 #include "fmt/format.h"
+#include "os/error.h"
 #include "ui/manager.h"
 
 namespace app {
@@ -71,7 +72,15 @@ void RunScriptCommand::onExecute(Context* context)
       return;
   }
 
-  App::instance()->scriptEngine()->evalUserFile(m_filename, m_params);
+  auto engine = App::instance()->scriptEngine();
+  if (!engine->evalUserFile(m_filename, m_params) && context->isUIAvailable()) {
+    // game-fx: show the actual Lua error in a foreground native dialog (native
+    // modal loop doesn't pump Aseprite timers, so no reentrant callbacks).
+    std::string detail = engine->lastError();
+    if (detail.size() > 3000)
+      detail = detail.substr(0, 3000) + "\n... (truncated, see Console for full text)";
+    os::error_message(fmt::format("Lua script failed: {}\n\n{}", m_filename, detail).c_str());
+  }
 
   if (context->isUIAvailable())
     ui::Manager::getDefault()->invalidate();

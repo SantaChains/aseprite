@@ -105,6 +105,11 @@ public:
   void handleException(const std::exception& ex);
 
   void consolePrint(const char* text) { onConsolePrint(text); }
+  // game-fx: route callback errors through the error delegate (not plain print)
+  void consoleError(const char* text) { onConsoleError(text); }
+
+  // game-fx: full error message + Lua traceback from the last failed script run.
+  const std::string& lastError() const { return m_lastError; }
 
   int returnCode() const { return m_returnCode; }
 
@@ -121,7 +126,12 @@ private:
   EngineDelegate* m_delegate;
   bool m_printLastResult;
   int m_returnCode;
+  std::string m_lastError;
 };
+
+// game-fx: like lua_pcall, but pushes a message handler below the function so
+// uncaught errors come back with a full stack traceback (and never NULL).
+int pcallWithTraceback(lua_State* L, int nargs, int nresults);
 
 class ScopedEngineDelegate {
 public:

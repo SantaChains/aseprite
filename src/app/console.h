@@ -21,6 +21,10 @@ public:
 
   void printf(const char* format, ...);
 
+  // game-fx: non-modally bring the console window in front of the main window
+  // and activate it (used for script errors so they aren't hidden behind UI).
+  void bringToFront();
+
   static void showException(const std::exception& e);
   static void notifyNewDisplayConfiguration();
 

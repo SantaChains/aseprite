@@ -142,8 +142,14 @@ int DefaultCliDelegate::execScript(const std::string& filename, const Params& pa
     App::instance()->inputChain().prioritize(&scriptInputChain, nullptr);
   }
   auto engine = App::instance()->scriptEngine();
-  if (!engine->evalUserFile(filename, params))
-    throw base::Exception("Error executing script %s", filename.c_str());
+  if (!engine->evalUserFile(filename, params)) {
+    // game-fx: include the real Lua error message + traceback in the exception
+    // (previously discarded, so Console only showed "Error executing script").
+    std::string detail = engine->lastError();
+    if (detail.empty())
+      detail = "(unknown script error)";
+    throw base::Exception("Error executing script %s:\n%s", filename.c_str(), detail.c_str());
+  }
   return engine->returnCode();
 }
 #endif // ENABLE_SCRIPTING

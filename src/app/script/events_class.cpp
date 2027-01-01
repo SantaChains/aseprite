@@ -118,8 +118,10 @@ protected:
     script::Engine* engine = App::instance()->scriptEngine();
     lua_State* L = engine->luaState();
 
+    const int baseStack = lua_gettop(L); // game-fx: preserve outer Lua C call args
     try {
       for (EventListener callbackRef : m_listeners[eventType]) {
+        lua_settop(L, baseStack);
         // Get user-defined callback function
         lua_rawgeti(L, LUA_REGISTRYINDEX, callbackRef);
 
@@ -133,14 +135,17 @@ protected:
           }
         }
 
-        if (lua_pcall(L, callbackArgs, 0, 0)) {
-          if (const char* s = lua_tostring(L, -1))
-            engine->consolePrint(s);
+        if (pcallWithTraceback(L, callbackArgs, 0) != LUA_OK) {
+          std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1)
+                                                : "(unknown Lua error in event callback)";
+          lua_pop(L, 1); // game-fx: pop error object (was leaking stack entries)
+          engine->consoleError(msg.c_str());
         }
       }
     }
     catch (const std::exception& ex) {
-      engine->consolePrint(ex.what());
+      lua_settop(L, baseStack);
+      engine->consoleError(ex.what());
     }
   }
 

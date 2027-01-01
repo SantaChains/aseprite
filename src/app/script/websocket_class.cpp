@@ -96,11 +96,12 @@ int WebSocket_new(lua_State* L)
           lua_pushlstring(L, msgData.c_str(), msgData.length());
           lua_pushlstring(L, msgError.c_str(), msgError.length());
 
-          if (lua_pcall(L, 3, 0, 0)) {
-            if (const char* s = lua_tostring(L, -1)) {
-              App::instance()->scriptEngine()->consolePrint(s);
-              ws->stop();
-            }
+          if (pcallWithTraceback(L, 3, 0) != LUA_OK) {
+            std::string msg = lua_isstring(L, -1) ? lua_tostring(L, -1)
+                                                  : "(unknown Lua error in WebSocket callback)";
+            lua_pop(L, 1); // game-fx: pop traceback error (was leaking stack)
+            App::instance()->scriptEngine()->consoleError(msg.c_str());
+            ws->stop();
           }
         });
       });
