@@ -130,9 +130,25 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
   没有自动写 Scripts 目录或绑定快捷键（写文件路径由调用方指定）。
 - 回放 = 普通 Lua 脚本：Scripts 菜单直接跑；`aseprite -b --script macro.lua` 批处理；MCP `run_lua` 送进实时会话。
 
-**T3 批处理与动作面板（M，UI 层）**——未做，是深化路线的下一步 GUI 工作。
-- CLI 等价（Windows 一行）：`for %%f in (*.aseprite) do aseprite -b --script macro.lua --save-as out\%%~nf.png "%%f"`；
-- GUI：Scripts 菜单已有目录扫描；补"对文件夹批量跑选中脚本"对话框 + 脚本快捷键绑定（若 keys 机制不支持脚本，则 Macro 菜单放最近动作）。
+**T3 批处理与动作面板（2027-01-01 已落地）**
+- 原生命令 `BatchProcess`（`src/fork/cmd_batch_process.cpp`，`isListed` → 可在 Edit > Keyboard Shortcuts 绑定快捷键）；
+  File > Scripts 菜单新增 **Batch Process...**（gui.xml 一行，字面文本）。
+- GUI：选脚本 / 输入文件夹 / 通配模式（`;` 或 `|` 分隔多模式）/ 输出文件夹 / 输出格式（png jpg bmp gif aseprite webp），
+  逐文件 `load_document → setActiveDocument → evalFile(script) → saveCopyAs → closeDocument`，结束弹摘要（成功数/错误列表）。
+- **输出文件夹留空 = 脚本自管保存**（导出雪碧图等场景），循环只负责 open→run→close。
+- 编程等价（headless/CLI 可跑）：
+  ```lua
+  app.command.BatchProcess{
+    script = "my-batch.lua",        -- 绝对路径，或 Scripts 目录内相对路径
+    input  = "D:/sprites",          -- 输入文件夹
+    pattern = "*.aseprite;*.ase",   -- 通配模式，多模式用 ; 分隔
+    output = "D:/out",              -- 留空 = 脚本自己保存
+    format = "png",
+  }
+  ```
+  命令行等价：`for %%f in (*.aseprite) do aseprite -b --script macro.lua --save-as out\%%~nf.png "%%f"`（BatchProcess 是它的 GUI 化 + 脚本可编程化）。
+- 真机验证：`try/smoke-batch.lua`——模式 A（导出反色 PNG，像素级校验）+ 模式 B（脚本自存）各 2 文件全过。
+- 边界：脚本在 UI 上下文执行（会拿到活动精灵），不要在批处理脚本里开对话框；单文件失败不中断批次，错误进摘要。
 
 ### 深化第一批（2027-01-01 晚已落地，提交随宏 T1/T2 之后）
 
@@ -159,7 +175,7 @@ Aseprite 里导入为参考层/带 tag 的帧序列。可复用的先例是 blen
 | ~~LDtk 规则 JSON 导出（`fxd.autotile_ldtk`）~~ ✅ | 高（竞品卖点；语义已对齐） | S-M | 已落地 + schema 校验；剩余真机 LDtk 导入 |
 | ~~Godot TileSet 碰撞/自定义数据层；SpriteFrames `.tres` 下沉 kernel~~ ✅ | 高（补齐 Godot 闭环） | M | 已落地 + Godot 4.8 真机验证 |
 | ~~T1 参数 `toString` + T2 宏记录器~~ ✅ | 高（全市场空白；Adobe Actions 等价且更强） | M | 已落地 + CLI 录制→回放验证 |
-| T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键 | 中 | M | 下一步：把已生成的 Lua 接进 GUI |
+| ~~T3 批处理动作面板 / 宏自动写 Scripts 目录与快捷键~~ | 中 | M | BatchProcess 已落地（对话框 + 编程调用 + 快捷键可绑）；宏写 Scripts 目录仍待做 |
 | LDtk 真机导入验证（装 LDtk 后） | 高（闭环） | S | 待本机安装 LDtk |
 | Blender 3D→2D 两段脚本样例 | 中 | S | 有空就出 |
 | Pixel Composer 深绑、Unity/Unreal 导出 | 低 | L | 不做 |

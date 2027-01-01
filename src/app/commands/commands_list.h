@@ -11,6 +11,7 @@ FOR_EACH_COMMAND(AdvancedMode)
 FOR_EACH_COMMAND(Apply)
 FOR_EACH_COMMAND(AutocropSprite)
 FOR_EACH_COMMAND(BackgroundFromLayer)
+FOR_EACH_COMMAND(BatchProcess) // game-fx: T3 batch processing
 FOR_EACH_COMMAND(BrightnessContrast)
 FOR_EACH_COMMAND(Cancel)
 FOR_EACH_COMMAND(CanvasSize)

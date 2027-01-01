@@ -740,6 +740,7 @@
           <item command="OpenScriptFolder" text="@.file_open_script_folder" />
           <item command="Refresh" text="@.file_rescan_script_folder" />
           <separator />
+          <item command="BatchProcess" text="Batch Process..." group="file_scripts_batch" /> <!-- game-fx -->
           <item command="Debugger" text="@.file_debugger" />
         </menu>
         <separator group="file_app" />
