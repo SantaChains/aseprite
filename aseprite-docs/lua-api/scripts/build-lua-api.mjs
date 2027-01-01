@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MT_TO_CLASS, IGNORED_METATABLES, CLASS_DESC, CONSTRUCTORS, METHOD_SIGS, PROP_TYPES,
-  COLLECTIONS, PIXEL_COLOR, FXD_TABLE, ENUM_NOTES,
+  COLLECTIONS, PIXEL_COLOR, FXD_TABLE, FXD_NAMESPACES, ENUM_NOTES,
 } from "./api-curated.mjs";
 import { extractCppBindings } from "./extract-cpp-bindings.mjs";
 
@@ -319,6 +319,8 @@ dts.push("");
 dts.push("--- `fxd`：game-fx fork 内置程序化生成器命名空间（纯函数表，非官方上游 Aseprite API）");
 dts.push("---@class FxdModule");
 for (const [k, [ps, ret, note]] of Object.entries(FXD_TABLE).sort()) {
+  // Namespace keys (fxd.color / fxd.palette) are sub-tables, not functions.
+  if (FXD_NAMESPACES[k]) { dts.push(`--- ${sanitizeComment(note)}`); dts.push(`---@field ${k} table`); continue; }
   const parsed = parseParams(ps);
   const fnParts = parsed.map((p) => `${p.name === "..." ? "..." : p.name}${p.optional && p.name !== "..." ? "?" : ""}: ${cleanInlineType(p.type)}`);
   dts.push(`--- ${sanitizeComment(note)}`);
@@ -480,7 +482,17 @@ appFields.params = { type: "table", other_fields: true };
 const readGlobals = {
   app: { type: "table", fields: appFields, other_fields: false },
   json: { type: "table", fields: { decode: LC_FN, encode: LC_FN }, other_fields: false },
-  fxd: { type: "table", fields: Object.fromEntries(Object.keys(FXD_TABLE).map((k) => [k, LC_FN])), other_fields: false },
+  fxd: {
+    type: "table",
+    fields: {
+      ...Object.fromEntries(Object.keys(FXD_TABLE).filter((k) => !FXD_NAMESPACES[k]).map((k) => [k, LC_FN])),
+      ...Object.fromEntries(Object.entries(FXD_NAMESPACES).map(([ns, fns]) => [
+        ns,
+        { type: "table", fields: Object.fromEntries(fns.map((f) => [f, LC_FN])), other_fields: false },
+      ])),
+    },
+    other_fields: false,
+  },
 };
 for (const en of ENUM_NAMES) {
   const fields = {};
@@ -609,11 +621,16 @@ md.push("- `json.decode` 返回的 `JsonObject` 是 `userdata`（不是 Lua tabl
 md.push("");
 md.push("## `fxd` 程序化生成器（本 fork 扩展）");
 md.push("");
-md.push(`\`fxd\` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 \`fxd\`），${Object.keys(FXD_TABLE).length} 个函数键如下：`);
+md.push(`\`fxd\` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 \`fxd\`），${Object.keys(FXD_TABLE).filter((k) => !FXD_NAMESPACES[k]).length} 个函数键 + ${Object.keys(FXD_NAMESPACES).length} 个命名空间。命名空间：`);
+md.push("");
+for (const ns of Object.keys(FXD_NAMESPACES).sort()) {
+  md.push(`- **\`fxd.${ns}\`**（子表）：${FXD_NAMESPACES[ns].map((f) => `\`fxd.${ns}.${f}\``).join("、")}`);
+}
 md.push("");
 md.push("| 函数 | 参数 | 返回 | 说明 |");
 md.push("| --- | --- | --- | --- |");
 for (const [k, [ps, ret, note]] of Object.entries(FXD_TABLE).sort()) {
+  if (FXD_NAMESPACES[k]) continue; // namespaces listed above
   md.push(`| \`fxd.${k}\` | \`${ps.replace(/\|/g, "\\|")}\` | \`${ret}\` | ${note.replace(/\|/g, "\\|")} |`);
 }
 md.push("");

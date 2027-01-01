@@ -240,39 +240,60 @@ ok_result({ changed = count, layers = #layers, frames = to - from + 1 })
       const pairs = (args.mappings as { from: string; to: string }[])
         .map((m) => `{ ${luaColor(m.from)}, ${luaColor(m.to)} }`)
         .join(", ");
+      // RGB sprites take the kernel path (fxd.palette.remapRgb walks the image
+      // buffer; per-pixel exact RGBA compare). INDEXED/GRAY keep the
+      // palette-aware loop: their pixel values are palette indices / graya, and
+      // matching goes through pixel_rgba + pixel_value (palette nearest with the
+      // transparent slot skipped) - raw byte compare there would be wrong.
       const body = `
 ${luaOpen(file)}
 local layer = find_layer(spr, "${luaEscape(args.layer)}")
 if not layer then error("Layer not found: ${luaEscape(args.layer)}") end
 if layer.isGroup then error("Cannot remap colors on a group layer") end
-local map = { ${pairs} }
+local fromC, toC = {}, {}
+do
+  local pairs = { ${pairs} }
+  for i, m in ipairs(pairs) do fromC[i] = m[1]; toC[i] = m[2] end
+end
 local from = ${args.start_frame}
 local to = ${args.end_frame ?? "#spr.frames"}
 if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
 local count = 0
-app.transaction(function()
-  for fi = from, to do
-    local cel = layer:cel(spr.frames[fi])
-    if cel then
-      local img, commit = cel_img(cel)
-      for y = 0, img.height - 1 do
-        for x = 0, img.width - 1 do
-          local v = img:getPixel(x, y)
-          local r, g, b, a = pixel_rgba(spr, v)
-          r, g, b, a = r or 0, g or 0, b or 0, a or 0
-          for _, m in ipairs(map) do
-            if r == m[1].red and g == m[1].green and b == m[1].blue and a == m[1].alpha then
-              local nv = pixel_value(spr, m[2])
-              if nv ~= v then img:putPixel(x, y, nv); count = count + 1 end
-              break
-            end
+local function eachCel(fn)
+  app.transaction(function()
+    for fi = from, to do
+      local cel = layer:cel(spr.frames[fi])
+      if cel then fn(cel) end
+    end
+  end)
+end
+if spr.colorMode == ColorMode.RGB then
+  eachCel(function(cel)
+    local img, commit = cel_img(cel)
+    local changed = fxd.palette.remapRgb(img, fromC, toC)
+    count = count + changed
+    if changed > 0 then commit() end
+  end)
+else
+  eachCel(function(cel)
+    local img, commit = cel_img(cel)
+    for y = 0, img.height - 1 do
+      for x = 0, img.width - 1 do
+        local v = img:getPixel(x, y)
+        local r, g, b, a = pixel_rgba(spr, v)
+        r, g, b, a = r or 0, g or 0, b or 0, a or 0
+        for i, fc in ipairs(fromC) do
+          if r == fc.red and g == fc.green and b == fc.blue and a == fc.alpha then
+            local nv = pixel_value(spr, toC[i])
+            if nv ~= v then img:putPixel(x, y, nv); count = count + 1 end
+            break
           end
         end
       end
-      commit()
     end
-  end
-end)
+    commit()
+  end)
+end
 save(spr)
 ok_result({ changed = count, mappings = ${args.mappings.length} })
 `;
@@ -311,42 +332,21 @@ ok_result({ mode = "${args.mode}" })
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const keyLua = ({
-        // HSL lightness (max+min)/2, matching the key name.
-        lightness: "light",
-        hue: "hue",
-        saturation: "sat",
-        luminance: "0.299 * r + 0.587 * g + 0.114 * b",
-        rgb: "r * 65536 + g * 256 + b",
-      } as Record<string, string>)[String(args.by ?? "lightness")];
+      // Sort keys live in the fork kernel (fxd.palette.sortPermutation): HSL
+      // lightness/saturation, HSV hue, Rec.709 luminance, packed rgb - the same
+      // code path as fxd.quantize's color math, no Lua-side key duplication.
       const body = `
 ${luaOpen(file)}
 local p = get_palette(spr)
 local n = #p
+if n == 0 then error("Sprite has an empty palette") end
 local cols = {}
 for i = 0, n - 1 do
   local c = p:getColor(i)
-  local r, g, b = c.red, c.green, c.blue
-  local mx, mn = math.max(r, g, b), math.min(r, g, b)
-  -- Consistent HSL lightness + saturation (sat = (mx-mn)/(2-|2L-1|) in byte scale).
-  local light = (mx + mn) / 510
-  local denom = 1 - math.abs(2 * light - 1)
-  local sat = (mx == mn or denom <= 0) and 0 or (mx - mn) / 255 / denom
-  local hue = 0
-  if mx ~= mn then
-    local d = mx - mn
-    if mx == r then hue = ((g - b) / d) % 6
-    elseif mx == g then hue = (b - r) / d + 2
-    else hue = (r - g) / d + 4 end
-    hue = hue * 60
-  end
-  cols[#cols + 1] = { i = i, r = r, g = g, b = b, a = c.alpha, sat = sat, light = light, hue = hue, key = ${keyLua} }
+  cols[#cols + 1] = { r = c.red, g = c.green, b = c.blue, a = c.alpha }
 end
-table.sort(cols, function(a, b)
-  if a.key == b.key then return a.i < b.i end
-  local lt = a.key < b.key
-  return ${args.reverse ? "not lt" : "lt"}
-end)
+-- perm[new(1-based)] = old(1-based); kernel computes the sort keys.
+local perm = fxd.palette.sortPermutation(cols, "${args.by ?? "lightness"}", ${args.reverse ? "true" : "false"})
 local remapPixels = (spr.colorMode == ColorMode.INDEXED and ${args.remap_pixels ? "true" : "false"})
 local layers = {}
 local function collect(ls)
@@ -357,13 +357,11 @@ local function collect(ls)
 end
 collect(spr.layers)
 local remapped = 0
-local old2new = {}
-for new_i = 0, n - 1 do old2new[cols[new_i + 1].i] = new_i end
 -- Palette rewrite and pixel index rewrite MUST share ONE transaction: a single
 -- Ctrl+Z must never roll back only half and scramble every color.
 app.transaction(function()
   for j = 0, n - 1 do
-    local c = cols[j + 1]
+    local c = cols[perm[j + 1]]
     p:setColor(j, Color{ r = c.r, g = c.g, b = c.b, a = c.a })
   end
   spr:setPalette(p)
@@ -373,22 +371,14 @@ app.transaction(function()
         local cel = layer:cel(frame)
         if cel then
           local img, commit = cel_img(cel)
-          local changed = false
-          for y = 0, img.height - 1 do
-            for x = 0, img.width - 1 do
-              local v = img:getPixel(x, y)
-              local nv = old2new[v]
-              if nv ~= nil and nv ~= v then
-                img:putPixel(x, y, nv)
-                remapped = remapped + 1
-                changed = true
-              end
-            end
-          end
-          if changed then commit() end
+          -- Kernel path: byte LUT per pixel over the image buffer.
+          local changed = fxd.palette.remapIndexed(img, perm)
+          if changed > 0 then remapped = remapped + changed; commit() end
         end
       end
     end
+    local old2new = {}
+    for new_i = 0, n - 1 do old2new[perm[new_i + 1] - 1] = new_i end
     if old2new[spr.transparentColor] ~= nil then
       spr.transparentColor = old2new[spr.transparentColor]
     end

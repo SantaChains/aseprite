@@ -773,6 +773,118 @@ int Fx_commandEnabled(lua_State* L)
   return 1;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): fxd.palette - palette sort permutation + fast pixel
+// remap. These walk the image buffer row-by-row (getPixelAddress) so indexed
+// remaps are a byte LUT per pixel and RGB remaps a per-pixel compare, instead
+// of per-pixel Lua calls (~200ms/1024^2 measured for the Lua loop).
+// ---------------------------------------------------------------------------
+
+// fxd.palette.sortPermutation(colors, by[, reverse]) -> perm
+//   colors: array of Color/{r,g,b,a}; by: "lightness"|"hue"|"saturation"|
+//   "luminance"|"rgb"; perm[newIndex(1-based)] = oldIndex(1-based); ties keep
+//   the original palette order regardless of reverse.
+int FxPalette_sortPermutation(lua_State* L)
+{
+  luaL_checktype(L, 1, LUA_TTABLE);
+  std::vector<fxd::Color> pal;
+  pal.reserve(size_t(lua_rawlen(L, 1)));
+  for (lua_Integer i = 1;; ++i) {
+    lua_rawgeti(L, 1, i);
+    if (lua_isnil(L, -1)) { lua_pop(L, 1); break; }
+    pal.push_back(colorArg(L, -1));
+    lua_pop(L, 1);
+  }
+  const std::string by = luaL_optstring(L, 2, "lightness");
+  fxd::PaletteSortKey key;
+  if (by == "lightness") key = fxd::PaletteSortKey::Lightness;
+  else if (by == "hue") key = fxd::PaletteSortKey::Hue;
+  else if (by == "saturation") key = fxd::PaletteSortKey::Saturation;
+  else if (by == "luminance") key = fxd::PaletteSortKey::Luminance;
+  else if (by == "rgb") key = fxd::PaletteSortKey::Rgb;
+  else return luaL_error(L, "fxd.palette.sortPermutation: by must be lightness, hue, saturation, luminance, or rgb (got '%s')", by.c_str());
+  const bool reverse = lua_toboolean(L, 3) != 0;
+
+  const std::vector<int> perm = fxd::paletteSortPermutation(pal, key, reverse);
+  lua_newtable(L);
+  for (size_t i = 0; i < perm.size(); ++i) {
+    lua_pushinteger(L, lua_Integer(perm[i]) + 1);
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  return 1;
+}
+
+// Shared row-walker: calls fn(rowPtr, pixelCount) for each row.
+template <typename Fn>
+void walkImageRows(doc::Image* img, Fn fn)
+{
+  const int w = img->width(), h = img->height();
+  if (w <= 0 || h <= 0) return;
+  const size_t bpp = img->colorMode() == doc::ColorMode::INDEXED ? 1 : 4;
+  const size_t rowBytes = size_t(w) * bpp;
+  auto* base = img->getPixelAddress(0, 0);
+  const size_t stride = h > 1
+    ? reinterpret_cast<uintptr_t>(img->getPixelAddress(0, 1)) - reinterpret_cast<uintptr_t>(base)
+    : rowBytes;
+  for (int y = 0; y < h; ++y)
+    fn(reinterpret_cast<uint8_t*>(base) + size_t(y) * stride, size_t(w));
+}
+
+// fxd.palette.remapIndexed(img, perm) -> changedCount
+//   img: INDEXED Image; perm 1-based array where perm[new] = old (from
+//   sortPermutation). Transparent slot 0 is never touched by a permutation
+//   that leaves it in place.
+int FxPalette_remapIndexed(lua_State* L)
+{
+  doc::Image* img = get_image_from_arg(L, 1);
+  if (img->colorMode() != doc::ColorMode::INDEXED)
+    luaL_error(L, "fxd.palette.remapIndexed expects an INDEXED image");
+  luaL_checktype(L, 2, LUA_TTABLE);
+  const lua_Integer n = lua_rawlen(L, 2);
+  if (n < 1 || n > 256) return luaL_error(L, "fxd.palette.remapIndexed: perm must hold 1..256 entries");
+  int lut[256];
+  for (int i = 0; i < 256; ++i) lut[i] = -1;
+  for (lua_Integer newI = 1; newI <= n; ++newI) {
+    lua_rawgeti(L, 2, newI);
+    const lua_Integer oldI = luaL_checkinteger(L, -1);
+    lua_pop(L, 1);
+    if (oldI < 1 || oldI > 256) return luaL_error(L, "fxd.palette.remapIndexed: perm entries must be 1..256");
+    lut[int(oldI) - 1] = int(newI) - 1;
+  }
+  int changed = 0;
+  walkImageRows(img, [&](uint8_t* row, size_t count) {
+    changed += fxd::remapIndexedLUT(row, count, lut);
+  });
+  lua_pushinteger(L, changed);
+  return 1;
+}
+
+// fxd.palette.remapRgb(img, fromColors, toColors) -> changedCount
+//   img: RGB Image; from/to arrays of equal length; exact RGBA match including
+//   alpha; first matching mapping wins.
+int FxPalette_remapRgb(lua_State* L)
+{
+  doc::Image* img = get_image_from_arg(L, 1);
+  if (img->colorMode() != doc::ColorMode::RGB)
+    luaL_error(L, "fxd.palette.remapRgb expects an RGB image");
+  luaL_checktype(L, 2, LUA_TTABLE);
+  luaL_checktype(L, 3, LUA_TTABLE);
+  const lua_Integer n = lua_rawlen(L, 2);
+  if (n != lua_rawlen(L, 3)) return luaL_error(L, "fxd.palette.remapRgb: from and to must have the same length");
+  std::vector<fxd::Color> from, to;
+  from.reserve(size_t(n)); to.reserve(size_t(n));
+  for (lua_Integer i = 1; i <= n; ++i) {
+    lua_rawgeti(L, 2, i); from.push_back(colorArg(L, -1)); lua_pop(L, 1);
+    lua_rawgeti(L, 3, i); to.push_back(colorArg(L, -1)); lua_pop(L, 1);
+  }
+  int changed = 0;
+  walkImageRows(img, [&](uint8_t* row, size_t count) {
+    changed += fxd::remapColorsExact(row, count, from.data(), to.data(), from.size());
+  });
+  lua_pushinteger(L, changed);
+  return 1;
+}
+
 const luaL_Reg kColorFunctions[] = {
   { "toOklab",   FxColor_toOklab   },
   { "fromOklab", FxColor_fromOklab },
@@ -798,6 +910,7 @@ const luaL_Reg kFunctions[] = {
   { "commands", Fx_commands },
   { "commandEnabled", Fx_commandEnabled },
   { "color",    nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
+  { "palette",  nullptr     }, // namespace placeholder; replaced by the sub-table in register_fxd_module
   { nullptr, nullptr },
 };
 
@@ -835,15 +948,25 @@ int Fx_listNamespaces(lua_State* L)
 
 } // namespace
 
+const luaL_Reg kPaletteFunctions[] = {
+  { "sortPermutation", FxPalette_sortPermutation },
+  { "remapIndexed",    FxPalette_remapIndexed    },
+  { "remapRgb",        FxPalette_remapRgb        },
+  { nullptr, nullptr },
+};
+
 void register_fxd_module(lua_State* L)
 {
   lua_newtable(L);
   luaL_setfuncs(L, kFunctions, 0);
-  // fxd.color sub-table (the "color" entry in kFunctions is a nil placeholder
-  // so listOps and the LuaLS table stay in sync; overwrite it here).
+  // Namespace sub-tables ("color"/"palette" entries in kFunctions are nil
+  // placeholders so listOps/listNamespaces stay in sync; replaced here).
   lua_newtable(L);
   luaL_setfuncs(L, kColorFunctions, 0);
   lua_setfield(L, -2, "color");
+  lua_newtable(L);
+  luaL_setfuncs(L, kPaletteFunctions, 0);
+  lua_setfield(L, -2, "palette");
   lua_pushvalue(L, -1);
   lua_setglobal(L, "fxd");
   lua_pop(L, 1);

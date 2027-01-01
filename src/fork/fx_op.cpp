@@ -863,4 +863,84 @@ int nearestColor(const std::vector<Color>& palette, const Color& c,
   return best;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): palette sort + pixel remap kernels. See fx_op.h.
+// ---------------------------------------------------------------------------
+
+std::vector<int> paletteSortPermutation(const std::vector<Color>& palette,
+                                        PaletteSortKey key, bool reverse)
+{
+  const int n = int(palette.size());
+  std::vector<int> order(static_cast<size_t>(n));
+  for (int i = 0; i < n; ++i) order[size_t(i)] = i;
+
+  auto keyOf = [&](const Color& c) -> double {
+    switch (key) {
+      case PaletteSortKey::Lightness: {
+        const int mx = std::max({ c.r, c.g, c.b }), mn = std::min({ c.r, c.g, c.b });
+        return (mx + mn) / 510.0;
+      }
+      case PaletteSortKey::Saturation: {
+        const int mx = std::max({ c.r, c.g, c.b }), mn = std::min({ c.r, c.g, c.b });
+        const double light = (mx + mn) / 510.0;
+        const double denom = 1.0 - std::abs(2.0 * light - 1.0);
+        return (mx == mn || denom <= 0.0) ? 0.0 : (mx - mn) / 255.0 / denom;
+      }
+      case PaletteSortKey::Hue: {
+        const Hsv hsv = rgbToHsv(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+        return hsv.h;
+      }
+      case PaletteSortKey::Luminance:
+        return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+      case PaletteSortKey::Rgb:
+      default:
+        return c.r * 65536.0 + c.g * 256.0 + c.b;
+    }
+  };
+
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+    const double ka = keyOf(palette[size_t(a)]), kb = keyOf(palette[size_t(b)]);
+    if (ka != kb) return reverse ? (kb < ka) : (ka < kb);
+    return a < b; // ties keep the original palette order
+  });
+
+  // order[newIndex] = oldIndex is what stable_sort produced; the contract is
+  // exactly out[newIndex] = oldIndex, no inversion needed.
+  return order;
+}
+
+int remapIndexedLUT(uint8_t* pixels, size_t count, const int* lut)
+{
+  int changed = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const int nv = lut[pixels[i]];
+    if (nv >= 0 && nv != int(pixels[i])) {
+      pixels[i] = static_cast<uint8_t>(nv);
+      ++changed;
+    }
+  }
+  return changed;
+}
+
+int remapColorsExact(uint8_t* rgba, size_t count,
+                     const Color* from, const Color* to, size_t n)
+{
+  int changed = 0;
+  for (size_t i = 0; i < count; ++i) {
+    uint8_t* p = rgba + i * 4;
+    for (size_t m = 0; m < n; ++m) {
+      const Color& f = from[m];
+      if (p[0] == f.r && p[1] == f.g && p[2] == f.b && p[3] == f.a) {
+        const Color& t = to[m];
+        if (p[0] != t.r || p[1] != t.g || p[2] != t.b || p[3] != t.a) {
+          p[0] = t.r; p[1] = t.g; p[2] = t.b; p[3] = t.a;
+          ++changed;
+        }
+        break; // first matching mapping wins
+      }
+    }
+  }
+  return changed;
+}
+
 } // namespace fxd

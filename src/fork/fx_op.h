@@ -53,6 +53,32 @@ enum class MatchSpace { Rgb, OkLab, Yiq };
 int nearestColor(const std::vector<Color>& palette, const Color& c,
                  MatchSpace space = MatchSpace::OkLab, int skip = -1);
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-01): palette sort + pixel remap kernels. Pure functions on
+// raw buffers so the doc layer (fx_lua) can walk image rows without copying
+// through a PixelBuf. All index parameters are 0-based unless noted.
+// ---------------------------------------------------------------------------
+
+enum class PaletteSortKey { Lightness, Hue, Saturation, Luminance, Rgb };
+
+// Stable sort permutation: out[newIndex] = oldIndex (0-based). Ties keep the
+// original palette order regardless of `reverse` (only the key order flips).
+// Keys match the MCP sort_palette criteria: Lightness = HSL (max+min)/2,
+// Hue = HSV hue in turns, Saturation = HSL (mx-mn)/(2-|2L-1|), Luminance =
+// Rec.709, Rgb = packed r*65536+g*256+b.
+std::vector<int> paletteSortPermutation(const std::vector<Color>& palette,
+                                        PaletteSortKey key, bool reverse);
+
+// In-place remap of `count` INDEXED pixel bytes through lut[old] (lut[old] < 0
+// keeps the original value). Returns the number of pixels whose value changed.
+int remapIndexedLUT(uint8_t* pixels, size_t count, const int* lut);
+
+// In-place remap of `count` RGBA pixels: any pixel equal (r,g,b,a) to from[i]
+// is overwritten with to[i]; first matching mapping wins; non-matching pixels
+// are untouched. Returns the number of changed pixels.
+int remapColorsExact(uint8_t* rgba, size_t count,
+                     const Color* from, const Color* to, size_t n);
+
 // Deterministic integer hash, stable across compilers and platforms.
 uint32_t hashU32(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);
 double hash01(uint32_t seed, int32_t a, int32_t b, uint32_t salt = 0);

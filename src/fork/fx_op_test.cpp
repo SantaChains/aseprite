@@ -449,6 +449,55 @@ int main()
     expect(spacesDiffer, "nearest: RGB and OkLab rankings differ on some input (spaces are distinct, not aliased)");
   }
 
+  // game-fx (2027-01-01): palette sort permutation + remap kernels.
+  {
+    // Sort by luminance on a known gradient: black < gray < white, and the
+    // permutation is a plain identity-reorder (no reversal).
+    const std::vector<Color> gray3 = { Color{255, 255, 255, 255}, Color{0, 0, 0, 255}, Color{128, 128, 128, 255} };
+    auto perm = paletteSortPermutation(gray3, PaletteSortKey::Luminance, false);
+    expect(perm.size() == 3 && perm[0] == 1 && perm[1] == 2 && perm[2] == 0, "sort luminance: dark, mid, light");
+
+    // Ties keep original order (stable) regardless of reverse.
+    const std::vector<Color> ties = { Color{10, 200, 10, 255}, Color{200, 10, 10, 255}, Color{10, 10, 200, 255}, Color{0, 0, 0, 255} };
+    // Sort keys are packed: Rgb = r*65536+g*256+b, so black(0) < blue < green < red.
+    perm = paletteSortPermutation(ties, PaletteSortKey::Rgb, false);
+    expect(perm[0] == 3 && perm[1] == 2 && perm[2] == 0 && perm[3] == 1, "sort rgb ascending: black, blue, green, red (packed key order)");
+    auto rev = paletteSortPermutation(ties, PaletteSortKey::Rgb, true);
+    expect(rev[0] == 1 && rev[1] == 0 && rev[2] == 2 && rev[3] == 3, "sort rgb reversed: red, green, blue, black; ties keep original order");
+
+    // Hue: red (h=0) < green (~1/3) < blue (~2/3).
+    const std::vector<Color> pal = { Color{255, 0, 0, 255}, Color{0, 255, 0, 255}, Color{0, 0, 255, 255} };
+    perm = paletteSortPermutation(pal, PaletteSortKey::Hue, false);
+    expect(perm[0] == 0 && perm[1] == 1 && perm[2] == 2, "sort hue: red, green, blue");
+    // Saturation: gray3 is white/black/gray — all s=0, ties keep palette order.
+    perm = paletteSortPermutation(gray3, PaletteSortKey::Saturation, false);
+    expect(perm[0] == 0 && perm[1] == 1 && perm[2] == 2, "sort saturation: all s=0 in gray3 -> identity (stability demo)");
+
+    // Indexed LUT remap: exact counts, -1 keeps, identity changes nothing.
+    uint8_t px[6] = { 0, 1, 2, 1, 255, 3 };
+    int lut[256];
+    for (int i = 0; i < 256; ++i) lut[i] = -1;
+    expect(remapIndexedLUT(px, 6, lut) == 0, "LUT all-keep changes nothing");
+    lut[1] = 5; lut[255] = 0; lut[0] = 0;
+    expect(remapIndexedLUT(px, 6, lut) == 3, "LUT remap counts changed pixels (self-maps are not changes)");
+    expect(px[0] == 0 && px[1] == 5 && px[2] == 2 && px[3] == 5 && px[4] == 0 && px[5] == 3, "LUT remap values correct");
+
+    // Exact RGBA remap: alpha participates, first mapping wins, no-match untouched.
+    uint8_t rgba[16] = {
+      1, 2, 3, 255,   // matches from[0] -> to[0]
+      9, 9, 9, 255,   // no match
+      1, 2, 3, 128,   // alpha differs -> no match from[0]
+      4, 5, 6, 255,   // matches from[1] (identity: not counted as changed)
+    };
+    const Color from[2] = { Color{1, 2, 3, 255}, Color{4, 5, 6, 255} };
+    const Color to[2] = { Color{200, 0, 0, 255}, Color{4, 5, 6, 255} };
+    expect(remapColorsExact(rgba, 4, from, to, 2) == 1, "exact remap counts only real changes");
+    expect(rgba[0] == 200 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255, "exact remap replaced pixel 0");
+    expect(rgba[4] == 9 && rgba[5] == 9, "exact remap left no-match untouched");
+    expect(rgba[8] == 1 && rgba[11] == 128, "exact remap alpha participates in matching");
+    expect(rgba[12] == 4 && rgba[15] == 255, "exact remap identity mapping untouched");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

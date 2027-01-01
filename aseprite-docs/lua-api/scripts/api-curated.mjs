@@ -606,6 +606,12 @@ export const PIXEL_COLOR = {
 
 // game-fx fork procedural generators on global table `fxd` (pure Lua functions / native-backed).
 // Exact option fields documented from src/fork/fx_lua.cpp & fx_op.cpp (verified 2026-12-28).
+// Namespace keys inside FXD_TABLE (color/palette) hold sub-tables; their function
+// lists live here so luacheck std gets proper nested tables (other_fields=false).
+export const FXD_NAMESPACES = {
+  color: ["toOklab", "fromOklab", "toHsv", "fromHsv", "deltaE", "luminance", "nearest"],
+  palette: ["sortPermutation", "remapIndexed", "remapRgb"],
+};
 export const FXD_TABLE = {
   autotile: ["grid: table, rules: table, seed?: integer", "table", "IntGrid 自动瓦片规则引擎（LDtk 式；返回输出后的 cells 数组）。grid = `{ w, h, cells = {...} }`：w/h 1..8192 且 w·h ≤ 2^22，cells 长度必须等于 w·h（0=空）。rules 数组每项 `{ matchValue, outValue, pattern, pw, ph, chance, checker, modX, modY, modOffsetX, modOffsetY, groupId }`：pattern 长度必须等于 pw·ph（pw/ph 1..31，乘积 ≤ 961；0=通配、-1=必须为空、n>0=必须等于 n，且中心格必须等于 matchValue；无 pattern 时默认 3×3 通配），chance 0..1。seed 0..4294967295 默认 1。规则按顺序逐格判定，首个匹配生效并写入 outValue。"],
   cable: ["opts: table, frame: integer, totalFrames: integer", "Image", "解析式缆绳/摆动条带单帧生成（周期 totalFrames 无缝；frame 0-based，totalFrames ≥ 1）。opts: `width`/`height`（1..8192 默认 64）、`x0`/`y0`/`x1`/`y1`（默认 0.15·w、0.25·h、0.85·w、y0）、`cables`（1..64 默认 1）、`seed`、`spread`（端点垂直散布像素默认 0）、`sag`（沿重力方向垂度像素默认 0.2·w）、`gravityAngle`（重力方向角度，**度**，默认 90 = 向下）、`anchorMode`（`'both'` 默认或 `'start'`）、`swing`（**像素位移幅度**默认 4，不是角度！）、`cycles`（默认 1）、`phase`（**圈数 turns**，默认 0，0.25 = 1/4 周期）、`segments`（2..1024 默认 32）、`thickness`（0.25..256 默认 2）、`thicknessEnd`（<0 用 thickness）、`color`/`outlineColor`（`'#rgb'`/`'#rrggbb'`/`'#rrggbbaa'` 或 `{r,g,b,a}` 表）、`outline`（默认 false）。"],
@@ -616,9 +622,13 @@ export const FXD_TABLE = {
   noise: ["opts: table", "Image", "Perlin/fbm 噪声整图生成（返回新 RGB `Image`；`gen_noise` 工具再写回 `cel.image`）。opts: `width`/`height`（1..8192 默认 64，height 缺省 = width）、`periodX`/`periodY`（**横跨画布宽/高的 Perlin 晶格周期个数**，1..4096，默认 8 或取 `scale`，整数周期可无缝回绕，**不是像素波长**！）、`octaves`（1..12 默认 1）、`gain`（默认 0.5）、`blendMode`（**fbm octave 之间**的合并方式：`add` 默认归一化加权、`max`、`min`、`mul`，不是与原图层混合！）、`colorA`（低值颜色默认黑）、`colorB`（高值颜色默认白）——两者接受 `'#rgb'`/`'#rrggbb'`/`'#rrggbbaa'` 或 `{r,g,b,a}`/`{red,green,blue,alpha}` 表；`levelInMin`/`levelInMax`（默认 0/1）与 `levelOutMin`/`levelOutMax`（默认 0/1）色阶重映射；`seed`（0..4294967295）。"],
   pixelate: ["src: Image, opts?: table", "Image", "空间像素化降采样（RGB Image → 新 gw×gh Image；输出尺寸就是 gw×gh，不会放大回原尺寸）。opts: `gw`/`gh`（1..8192 默认 32）、`algo`（`'box'` 默认，alpha 加权平均且透明像素不参与、`'nearest'`、`'kcentroid'`）。"],
   quantize: ["src: Image, opts?: table", "Image", "颜色量化与有序 Bayer 抖动（RGB Image 返回同尺寸新图）。opts: `space`（`'rgb'` 默认、`'hsv'`、`'yiq'`、`'oklab'`）、`levels`（每通道色阶数 2..256 默认 16）、`levelsR`/`levelsG`/`levelsB`（0 用 levels，否则 2..256）、`alphaStep`（0 保留 alpha，否则 2..256；1 非法）、`bayerSize`（2、4 或 8，默认 4）、`contrast`（0..1 默认 0=全 Bayer，1=无抖动）、`invert`（默认 false）。"],
-  listNamespaces: ["", "table", "返回 fxd 的子命名空间名数组（当前为 `{ 'color' }`）。命名空间下再有函数，如 `fxd.color.deltaE`。"],
+  listNamespaces: ["", "table", "返回 fxd 的子命名空间名数组（当前为 `{ 'color', 'palette' }`）。命名空间下再有函数，如 `fxd.color.deltaE`、`fxd.palette.sortPermutation`。"],
   commands: ["", "table", "返回**全部已注册命令 id** 的字节数序数组（2027-01-01 实测 183 个，含滤镜/导出/变换等 `app.command` 可调用的一切）。`app.command` 的 `__index` 是函数，脚本无法枚举——本函数是唯一的发现途径。全部 id 均可经 `app.command[id]{params}` 调用。"],
   commandEnabled: ["id: string", "boolean|nil", "查询命令当前是否可用（菜单灰置等价物）：返回 `boolean`；id 不存在或无 GUI 上下文返回 `nil`（区别于 false：`nil`=不存在，`false`=存在但禁用）。id 为数字时按 `luaL_checkstring` 语义转字符串（'5' 不存在 → nil）。"],
+  palette: ["", "table", "**命名空间**（不是可调用函数）：调色板排序与像素重映射内核，供 sort_palette / remap_colors 类编排使用。\n" +
+    "- `sortPermutation(colors, by[, reverse]) -> perm`：colors 为 Color/`{r,g,b,a}` 数组；by = `'lightness'`（HSL (max+min)/2）、`'hue'`（HSV 圈数）、`'saturation'`（HSL (mx-mn)/(2-|2L-1|)）、`'luminance'`（Rec.709）、`'rgb'`（r·65536+g·256+b）。返回 `perm[new(1-based)] = old(1-based)`；平局保持原调色板顺序（reverse 只翻转键序，不翻转平局）。\n" +
+    "- `remapIndexed(img, perm) -> changed`：img 必须是 INDEXED `Image`；按 perm 建字节 LUT 逐行重映射（像素值 = 调色板索引），返回发生变化的像素数。perm 长度 1..256。\n" +
+    "- `remapRgb(img, fromColors, toColors) -> changed`：img 必须是 RGB `Image`；逐像素精确 RGBA 匹配（含 alpha），首条命中的映射生效，未命中不动；from/to 长度必须相等。"],
   color: ["", "table", "**命名空间**（不是可调用函数）：`fxd.color.*` 暴露内核色彩空间数学，与 `fxd.quantize` 内部使用的实现同源（OkLab 白点 L=1.000000、往返误差 ≤ 2/255；HSV 往返 ≤ 1/255）。颜色参数接受 Aseprite `Color` userdata **或** `{r,g,b,a}` 表（0..255；a 缺省 255）。子函数：`toOklab(c) -> {L,a,b}`；`fromOklab(L,a,b[,alpha]) -> {r,g,b,a}`；`toHsv(c) -> {h,s,v}`（h 为圈数 [0,1)）；`fromHsv(h,s,v[,alpha])`；`deltaE(c1,c2) -> number`（CIE76 over OkLab，红-绿 ≈ 0.520、红-暗红 ≈ 0.273）；`luminance(c) -> 0..1`（Rec.709）；`nearest(palette, c[,space[,skip]]) -> 1-based index|nil`（space `'oklab'` 默认/`'rgb'`/`'yiq'`，skip 为 1-based 排除索引，平局取最小索引）。"],
 };
 
