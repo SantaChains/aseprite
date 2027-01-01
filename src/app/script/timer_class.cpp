@@ -14,6 +14,7 @@
 #include "ui/timer.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace app { namespace script {
 
@@ -54,7 +55,7 @@ int Timer_new(lua_State* L)
   if (lua_istable(L, 1)) {
     auto type = lua_getfield(L, 1, "interval");
     if (type != LUA_TNIL)
-      timer->setInterval(std::max(1, int(lua_tonumber(L, -1) * 1000.0)));
+      timer->setInterval(std::max(1, int(std::lround(lua_tonumber(L, -1) * 1000.0)))); // game-fx: round, not truncate (see Frame_set_duration)
     lua_pop(L, 1);
 
     type = lua_getfield(L, 1, "ontick");
@@ -125,7 +126,7 @@ int Timer_get_interval(lua_State* L)
 int Timer_set_interval(lua_State* L)
 {
   const auto timer = get_obj<Timer>(L, 1);
-  int interval = int(lua_tonumber(L, 2) * 1000.0);
+  int interval = int(std::lround(lua_tonumber(L, 2) * 1000.0)); // game-fx: round, not truncate (see Frame_set_duration)
   timer->setInterval(std::max(1, interval));
   return 1;
 }

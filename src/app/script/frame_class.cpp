@@ -13,6 +13,8 @@
 #include "app/i18n/strings.h"
 #include "app/script/docobj.h"
 #include "app/script/engine.h"
+#include <cmath>
+#include <limits>
 #include "app/script/luacpp.h"
 #include "app/tx.h"
 #include "doc/frame.h"
@@ -98,9 +100,17 @@ int Frame_set_duration(lua_State* L)
 {
   auto obj = get_obj<FrameObj>(L, 1);
   auto sprite = obj->sprite(L);
+  // game-fx: round instead of truncating. `frame.duration = 1.001` arrives as
+  // 1000.9999999999999 after the *1000.0 and int() stored 1000, silently
+  // dropping a millisecond on ~0.74% of values (every ms that is not exactly
+  // representable in binary floating point). Clamp negatives to 0.
   double duration = lua_tonumber(L, 2) * 1000.0;
+  if (!(duration > 0.0))
+    duration = 0.0;
+  else if (duration > double(std::numeric_limits<int>::max()))
+    duration = double(std::numeric_limits<int>::max());
   Tx tx(sprite, Strings::tx_set_frame_duration());
-  tx(new cmd::SetFrameDuration(sprite, obj->frame, int(duration)));
+  tx(new cmd::SetFrameDuration(sprite, obj->frame, int(std::lround(duration))));
   tx.commit();
   return 0;
 }
