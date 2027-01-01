@@ -1642,3 +1642,13 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - 教训入档：Lua 字符串 `<` 是 `strcoll`（locale 感知，Windows 中文 collation 大小写不敏感），**不是字节序**——验证字节序排序必须手写字节比较，用 `<` 会误报（实测 `SelectionAsGrid`/`SelectTile` 在两种规则下顺序相反，各自都对）。
   - `lua-api/` 重生成；`npm run check` 42 文件 299/299。
   - 参数名枚举暂不做：`NewParams::m_params` 是 private，需给上游 `new_params.h` 加虚方法（侵入），收益边际；`fxd.commands()` 已解决"发现"的根本问题。
+
+### 能力增强续 2（2027-01-01）：A5 palette 内核落地
+
+- **A5 `fxd.palette` 命名空间**（roadmap P1.1/P1.2 的调色板部分）| 已实现（源码 + 内核单测 + 真机探针 + e2e + lua-api 重生成）
+  - `fx_op.h/.cpp` 纯内核：`paletteSortPermutation`（5 种排序键：HSL lightness/saturation、HSV hue、Rec.709 luminance、packed rgb；**stable**：平局保持原调色板顺序，reverse 只翻转键序）、`remapIndexedLUT`（INDEXED 字节 LUT）、`remapColorsExact`（RGBA 精确匹配，首条命中生效）。
+  - `fx_lua.cpp` `fxd.palette.{sortPermutation, remapIndexed, remapRgb}`：经 `getPixelAddress` 逐行走缓冲（stride 自适应），替代逐像素 Lua 循环（该循环实测 ~200ms/1024²）；`remapIndexed` 拒绝非 INDEXED 与超长 perm。
+  - MCP `sort_palette`/`remap_colors` 改为薄封装：sort 仍保证调色板重写 + 像素重映射在**同一事务**；remap_colors **RGB 走内核，INDEXED/GRAY 保留调色板感知循环**（其像素值是索引/graya，原始字节比较会错——核验轮纪律：不悄悄改行为）。
+  - 测试：内核契约 ~12 断言（其中 4 处期望值系我算错后逐个验算修正——RGB packed 键序 black<blue<green<red、反向 [1,0,2,3]、gray3 全 s=0 的稳定性演示、LUT 变更数 3）；真机探针 17 项全过（含 4 条错误路径）；**既有 e2e**（audit-regressions remap 精确 RGBA 含 alpha 区分 + sort_palette 单次 undo 回滚 + batch.e2e 双模式 remap）在门禁中通过 = 重写后的 Lua 在真实二进制上行为不变。
+  - lua-api：FXD_TABLE 增 listNamespaces 更新 + palette 条目；新增 `FXD_NAMESPACES` 导出驱动三处输出（luacheck std 嵌套表 other_fields=false、aseprite.d.lua 命名空间字段为 table、reference.md 命名空间节）——此前 `fxd.color.*` 实际上从未被 Luacheck 字段表登记（本轮 W143×14 暴露），现已结构化解决。
+  - 门禁：42 文件 299/299，Luacheck 190 文件 0 告警；fx-op-tests 全过；build-cli 与 build-ui 均重链（15:02/15:24）。
