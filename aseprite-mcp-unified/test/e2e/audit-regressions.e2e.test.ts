@@ -287,6 +287,86 @@ ok_result({ s = table.concat(rows, ";"), allPal = allPal, ndist = ndist })
     expect((await snapshot()).allPal).toBe(true);
   });
 
+  it("fixes legacy quantize_palette skipping palette[0] on RGB and palette_index out-of-range fallback", async () => {
+    const qFile = join(dir, "quant-rgb-black.aseprite");
+    expect((await call("create_sprite", { file: qFile, width: 4, height: 4, colorMode: "rgb" })).isError).toBeFalsy();
+    expect((await call("set_palette", { file: qFile, colors: ["#000000", "#404040", "#ffffff"] })).isError).toBeFalsy();
+    await luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+for y = 0, 3 do for x = 0, 3 do im:putPixel(x, y, app.pixelColor.rgba(0, 0, 0, 255)) end end
+save(spr)
+ok_result({ ok = true })
+`);
+    const q = await call("quantize_palette", { file: qFile });
+    expect(q.isError, JSON.stringify(q)).toBeFalsy();
+    const px = await luaOk(`
+${luaOpen(qFile)}
+local v = spr.layers[1]:cel(spr.frames[1]).image:getPixel(0, 0)
+ok_result({ r = app.pixelColor.rgbaR(v), g = app.pixelColor.rgbaG(v), b = app.pixelColor.rgbaB(v) })
+`);
+    expect(px).toMatchObject({ r: 0, g: 0, b: 0 });
+
+    // INDEXED shrink-palette tolerance in interpolate_frames (pixel index >= #pal must not raise).
+    const iFile = join(dir, "interp-shrunk-pal.aseprite");
+    expect((await call("create_sprite", { file: iFile, width: 4, height: 4, colorMode: "indexed" })).isError).toBeFalsy();
+    await luaOk(`
+${luaOpen(iFile)}
+local pal = Palette(8)
+for i = 0, 7 do pal:setColor(i, Color(i * 30, i * 30, i * 30, 255)) end
+spr:setPalette(pal)
+local l = spr.layers[1]
+spr:newEmptyFrame()
+if l:cel(spr.frames[1]) then spr:deleteCel(l:cel(spr.frames[1])) end
+local im1 = Image(4, 4, ColorMode.INDEXED)
+im1:clear()
+im1:putPixel(0, 0, 5)
+spr:newCel(l, spr.frames[1], im1, Point(0, 0))
+local im2 = Image(4, 4, ColorMode.INDEXED)
+im2:clear()
+im2:putPixel(0, 0, 6)
+spr:newCel(l, spr.frames[2], im2, Point(0, 0))
+local small = Palette(4)
+for i = 0, 3 do small:setColor(i, Color(i * 60, i * 60, i * 60, 255)) end
+spr:setPalette(small)
+save(spr)
+ok_result({ ok = true })
+`);
+    const interpIdx = await call("interpolate_frames", { file: iFile, frame_a: 1, frame_b: 2, count: 1 });
+    expect(interpIdx.isError, JSON.stringify(interpIdx)).toBeFalsy();
+  });
+
+  it("interpolate_frames interpolates in premultiplied alpha without dark halos", async () => {
+    const f = join(dir, "interp-premul.aseprite");
+    expect((await call("create_sprite", { file: f, width: 4, height: 4, colorMode: "rgb" })).isError).toBeFalsy();
+    await luaOk(`
+${luaOpen(f)}
+local l = spr.layers[1]
+spr:newEmptyFrame()
+if l:cel(spr.frames[1]) then spr:deleteCel(l:cel(spr.frames[1])) end
+local im1 = Image(4, 4, ColorMode.RGB)
+im1:clear()
+spr:newCel(l, spr.frames[1], im1, Point(0, 0))
+local im2 = Image(4, 4, ColorMode.RGB)
+im2:clear()
+im2:putPixel(0, 0, app.pixelColor.rgba(255, 0, 0, 255))
+spr:newCel(l, spr.frames[2], im2, Point(0, 0))
+save(spr)
+ok_result({ ok = true })
+`);
+    const r = await call("interpolate_frames", { file: f, frame_a: 1, frame_b: 2, count: 1 });
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
+    const mid = await luaOk(`
+${luaOpen(f)}
+local v = spr.layers[1]:cel(spr.frames[2]).image:getPixel(0, 0)
+ok_result({ r = app.pixelColor.rgbaR(v), g = app.pixelColor.rgbaG(v), a = app.pixelColor.rgbaA(v) })
+`);
+    expect(mid.r).toBe(255); // straight-alpha blending produced r=128 (dark red halo)
+    expect(mid.g).toBe(0);
+    expect(Number(mid.a)).toBeGreaterThanOrEqual(126);
+    expect(Number(mid.a)).toBeLessThanOrEqual(130);
+  });
+
   it("remap_colors matches full RGBA and writes target alpha", async () => {
     const rFile = join(dir, "remap-alpha.aseprite");
     expect((await call("create_sprite", { file: rFile, width: 8, height: 8 })).isError).toBeFalsy();

@@ -262,9 +262,15 @@ local function parse_color(s)
   cachedColors = cachedColors + 1
   return c
 end
--- Nearest palette entry by squared RGB distance, skipping the transparent index.
+-- Nearest palette entry by squared RGB distance. Only INDEXED sprites skip the
+-- transparent slot (spr.transparentColor is meaningless on RGB/GRAY and defaults
+-- to 0, which used to exclude palette color #0 such as pure black). Fallback is
+-- clamped to 0 rather than skip so shrunk/tiny palettes never yield out-of-range
+-- indices that make pal:getColor raise luaL_error.
 local function palette_index(spr, c)
-  local pal, skip = get_palette(spr), spr.transparentColor
+  local pal = get_palette(spr)
+  if #pal == 0 then return 0 end
+  local skip = (spr.colorMode == ColorMode.INDEXED) and spr.transparentColor or -1
   local best, bestD = nil, math.huge
   for i = 0, #pal - 1 do
     if i ~= skip then
@@ -275,7 +281,7 @@ local function palette_index(spr, c)
       if d == 0 then break end
     end
   end
-  return best or skip
+  return best or 0
 end
 local function pixel_value(spr, c, cache)
   local mode = spr.colorMode

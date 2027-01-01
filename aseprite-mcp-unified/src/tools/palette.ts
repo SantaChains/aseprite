@@ -271,6 +271,7 @@ ok_result({ changed = count, layers = #layers, frames = to - from + 1, dither = 
       const body = `
 ${luaOpen(file)}
 local pal = get_palette(spr)
+if #pal == 0 then error("quantize_palette: sprite palette is empty") end
 local from = ${startFrame}
 local to = ${endFrameLua}
 if from < 1 or to > #spr.frames or from > to then error("Frame range out of bounds") end
@@ -300,8 +301,9 @@ app.transaction(function()
             if nv == nil then
               local r, g, b, a = pixel_rgba(spr, v)
               if r then
-                -- palette_index skips spr.transparentColor so opaque pixels
-                -- never quantize into the transparent slot.
+                -- palette_index skips spr.transparentColor on INDEXED sprites
+                -- (and never on RGB/GRAY) so opaque pixels never snap to the
+                -- transparent slot while RGB palette color #0 stays reachable.
                 local idx = palette_index(spr, Color{ r = r, g = g, b = b, a = a })
                 local c = pal:getColor(idx)
                 nv = pixel_value(spr, Color{ r = c.red, g = c.green, b = c.blue, a = a })

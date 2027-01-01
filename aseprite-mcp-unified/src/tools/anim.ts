@@ -391,8 +391,8 @@ ok_result({ source = src_idx, target = target_idx, copied = copied, skipped = sk
     domain: "anim_ext",
     description:
       "Create count in-between frames between frame_a and frame_b by per-pixel linear interpolation " +
-      "(GhostFrames-style in-betweens; for pixel art keep count low, 1-3). New frames are inserted after frame_a. " +
-      "INDEXED sprites map interpolated colors to the nearest palette entry.",
+      "in premultiplied alpha (so transparent->opaque edges keep their hue instead of darkening; for pixel art keep count low, 1-3). " +
+      "New frames are inserted after frame_a. INDEXED sprites map interpolated colors to the nearest non-transparent palette entry.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -435,20 +435,41 @@ app.transaction(function()
         -- so decode per mode before interpolating; rgbaR/G/B/A only parse RGB.
         local ar, ag, ab, aa, br, bg, bb, ba
         if mode == ColorMode.INDEXED then
-          if a ~= spr.transparentColor then local c = pal:getColor(a); ar, ag, ab, aa = c.red, c.green, c.blue, c.alpha end
-          if b ~= spr.transparentColor then local c = pal:getColor(b); br, bg, bb, ba = c.red, c.green, c.blue, c.alpha end
+          aa, ba = 0, 0
+          if a ~= spr.transparentColor and a >= 0 and a < #pal then
+            local c = pal:getColor(a)
+            if c.alpha > 0 then ar, ag, ab, aa = c.red, c.green, c.blue, c.alpha end
+          end
+          if b ~= spr.transparentColor and b >= 0 and b < #pal then
+            local c = pal:getColor(b)
+            if c.alpha > 0 then br, bg, bb, ba = c.red, c.green, c.blue, c.alpha end
+          end
         elseif mode == ColorMode.GRAY then
           aa, ar = pc.grayaA(a), pc.grayaV(a)
           ba, br = pc.grayaA(b), pc.grayaV(b)
           ag, ab, bg, bb = ar, ar, br, br
+          if aa == 0 then ar, ag, ab = 0, 0, 0 end
+          if ba == 0 then br, bg, bb = 0, 0, 0 end
         else
           ar, ag, ab, aa = pc.rgbaR(a), pc.rgbaG(a), pc.rgbaB(a), pc.rgbaA(a)
           br, bg, bb, ba = pc.rgbaR(b), pc.rgbaG(b), pc.rgbaB(b), pc.rgbaA(b)
+          if aa == 0 then ar, ag, ab = 0, 0, 0 end
+          if ba == 0 then br, bg, bb = 0, 0, 0 end
         end
-        local r = math.floor((ar or 0) + ((br or 0) - (ar or 0)) * t + 0.5)
-        local g = math.floor((ag or 0) + ((bg or 0) - (ag or 0)) * t + 0.5)
-        local bl = math.floor((ab or 0) + ((bb or 0) - (ab or 0)) * t + 0.5)
-        local al = math.floor((aa or 0) + ((ba or 0) - (aa or 0)) * t + 0.5)
+        -- Premultiplied alpha interpolation: straight-alpha blending mixes in
+        -- transparent pixels' (0,0,0) and produces dark halos on moving edges.
+        ar, ag, ab = ar or 0, ag or 0, ab or 0
+        br, bg, bb = br or 0, bg or 0, bb or 0
+        local alExact = aa + (ba - aa) * t
+        local al = math.floor(alExact + 0.5)
+        local r, g, bl = 0, 0, 0
+        if alExact > 0 then
+          local p_ar, p_ag, p_ab = ar * aa / 255, ag * aa / 255, ab * aa / 255
+          local p_br, p_bg, p_bb = br * ba / 255, bg * ba / 255, bb * ba / 255
+          r = math.min(255, math.max(0, math.floor((p_ar + (p_br - p_ar) * t) * 255 / alExact + 0.5)))
+          g = math.min(255, math.max(0, math.floor((p_ag + (p_bg - p_ag) * t) * 255 / alExact + 0.5)))
+          bl = math.min(255, math.max(0, math.floor((p_ab + (p_bb - p_ab) * t) * 255 / alExact + 0.5)))
+        end
         if mode == ColorMode.INDEXED then
           if al < 128 then out:putPixel(px, py, spr.transparentColor)
           else

@@ -1790,3 +1790,14 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
 - **修复状态**：**未改 legacy 分支**——刻意保留 `quantize_palette` 无新参数时的既有逐像素行为不变（不影响主线/旧脚本预期）；修复只需把 `tcol` 跳过条件加 `isIdx` 判断，留待确认可改默认行为时单独提交。
 - **Lua API 差异补充**：本 fork `Sprite` 除无 `.image` 外也无 `.palette` 属性（用 `get_palette(spr)` 或 `spr.palettes[1]`）；`Sprite` 上没有 `spr.palette` 时 `pal:getColor` 会直接抛 `attempt to index nil`。
 - **`fxd.height_shadow` 量纲教训（本批开发中自测发现并已在提交前修复）**：`luminance()` 返回 0..1，而 ray-march 步距 `t` 是像素；若直接比较 `hs - (h0 + t*tanEl)`，则 `t=1` 处仰角 30° 就抬升 0.577 个高度单位，平滑球面几乎投不出影子。已引入 `opts.heightScale`（h=1 相对 h=0 的世界像素高度，默认 16），高度统一乘 `heightScale` 转为像素单位再比较，`softness` 为占 `heightScale` 的比例；新增平滑穹顶非平凡阴影与 `heightScale` 影长单调性单测。
+
+### 2027-01-02（完备修复轮：色板索引 / 透明槽 / 预乘 alpha 三类同源缺陷全部修复）
+
+- **`quantize_palette` legacy 路径 RGB 黑变灰 + `palette_index` 共享助手同源 bug（已修复）**
+  - 根因不仅在 `quantize_palette`，而在公共 Lua helper `palette_index`（`src/lua/snippets.ts`）无条件跳过 `spr.transparentColor`：RGB/GRAY 精灵该值默认 0，导致调色板第 0 色（常为纯黑）永不可达，`quantize_palette` 与所有经 `palette_index`/`pixel_value` 匹配的调用一并受影响。
+  - 彻底修复：`skip` 仅在 `spr.colorMode == ColorMode.INDEXED` 时取 `spr.transparentColor`，其余模式为 `-1`；`#pal == 0` 直接返回 0；兜底由 `best or skip` 改为 `best or 0`，杜绝调色板缩小或仅 1 色时返回越界/负索引令 `pal:getColor` 抛 `luaL_error`。
+  - `quantize_palette` legacy 入口补 `#pal == 0` 明确报错（不再在 `pal:getColor` 处崩溃）。全量审计其余 `transparentColor` 引用点（`pixel_rgba`、`hex_rows`、`drawing.ts`、`transform.ts`、`anim.ts`、`palette.ts`）确认均有 `INDEXED` 守卫或补守卫。
+- **`interpolate_frames` 直 alpha 插值产生黑边 + 缩小色板越界崩溃（已修复）**
+  - 原实现对 ARGB 四通道独立做线性插值，透明像素 RGB 被当成 0：透明 → 纯红 `(255,0,0,255)` 的中点算成 `(128,0,0,128)` 暗红，运动补间边缘出现黑/暗色光晕；INDEXED 分支 `pal:getColor(a)` 未检查 `a < #pal`，调色板缩小后像素残留旧索引会直接抛错中断补间。
+  - 修复：改**预乘 alpha 插值**（`p_rgb = rgb * a / 255` 先插值，再除以未取整的精确 alpha `alExact` 还原直色——避免分母先四舍五入到 128 引起 255→254 的 1 LSB 漂移），`a==0` 时 RGB 归零；INDEXED 解码增加 `0 <= a < #pal` 与 `c.alpha > 0` 守卫。对两端全不透明像素数学上与旧式逐通道插值完全一致（既有 e2e 兼容）。
+  - 验证：新增真机 e2e 3 项（RGB 纯黑量化到 `#000000`、缩小色板后 `interpolate_frames` 不抛错、透明→纯红中点 `r=255, a≈128`）。`npm run check` **42 文件 / 302 用例全绿**，`npm run build` 已重编 `dist/`。
