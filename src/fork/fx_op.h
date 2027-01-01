@@ -150,6 +150,43 @@ struct QuantizeParams {
 PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p);
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-02): gradient map. Maps each pixel's brightness through a
+// color ramp (piecewise-linear over sorted stops). The gap this fills: no
+// mainstream pixel editor ships a native luminance->ramp op (Pixelorama only
+// recently added one; Aseprite relies on a community extension). Competitive
+// research 2026-H2, see aseprite-docs/competitor-research.md.
+// ---------------------------------------------------------------------------
+
+enum class GradientMapSpace { Luminance, OkLabL, Value };
+enum class GradientMapInterp { Rgb, OkLab };
+enum class GradientMapAlpha { Keep, Opaque, Multiply };
+
+struct GradientStop {
+  double pos = 0.0; // 0..1, ramp position
+  Color color{0, 0, 0, 255};
+};
+
+struct GradientMapParams {
+  GradientMapSpace space = GradientMapSpace::Luminance;
+  GradientMapInterp interp = GradientMapInterp::OkLab;
+  GradientMapAlpha alphaMode = GradientMapAlpha::Keep;
+  double gamma = 1.0;  // input curve exponent, >= 0.01
+  bool dither = false; // ordered Bayer pick between adjacent stop colors
+  int bayerSize = 4;   // 2, 4 or 8 (used only when dither)
+};
+
+// src is straight RGBA. Empty stops -> exact copy of src. One stop -> constant
+// color (alpha per alphaMode). Stops are sorted internally (stable, ties keep
+// input order, equal positions = hard step). t comes from the chosen space,
+// then t^gamma, then the ramp. With dither=true there is NO interpolation:
+// each pixel picks one of the two adjacent stop colors via ordered Bayer
+// (classic pixel-art gradient-map dithering), so output colors are always
+// ramp members.
+PixelBuf gradientMapRgba(const PixelBuf& src, int w, int h,
+                         const std::vector<GradientStop>& stops,
+                         const GradientMapParams& p);
+
+// ---------------------------------------------------------------------------
 // game-fx (2026-12-24): pixelate + error diffusion. Pixelate = alpha-weighted
 // spatial downscale to an exact gw x gh grid (cells always partition the
 // source, no gaps/overlaps). NOTE: keep this file pure ASCII; MSVC under

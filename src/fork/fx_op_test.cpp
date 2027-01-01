@@ -498,6 +498,121 @@ int main()
     expect(rgba[12] == 4 && rgba[15] == 255, "exact remap identity mapping untouched");
   }
 
+  // Gradient map: identity on empty ramp, exact 2-stop gray ramp, stops sorted
+  // internally, step at equal positions, alpha modes, dither determinism,
+  // clamping outside the ramp, single-stop constant.
+  {
+    const int w = 8, h = 4;
+    PixelBuf src;
+    src.reserve(w * h);
+    for (int i = 0; i < w * h; ++i) {
+      const uint8_t v = uint8_t(i * 255 / (w * h - 1));
+      src.push_back(Color{ v, v, v, uint8_t(i % 3 == 0 ? 0 : 255) });
+    }
+
+    GradientMapParams gp; // defaults: luma space, oklab interp, keep alpha
+    expect(gradientMapRgba(src, w, h, {}, gp) == src, "gradient map empty ramp is identity");
+
+    // Black->white ramp in RGB interp is exact identity on grays (t == value).
+    GradientMapParams lin;
+    lin.interp = GradientMapInterp::Rgb;
+    std::vector<GradientStop> ramp = { { 0.0, Color{0, 0, 0, 255} }, { 1.0, Color{255, 255, 255, 255} } };
+    {
+      const PixelBuf out = gradientMapRgba(src, w, h, ramp, lin);
+      expect(out.size() == src.size(), "gradient map size preserved");
+      bool exact = true;
+      for (size_t i = 0; i < src.size(); ++i) {
+        if (out[i].r != src[i].r || out[i].g != src[i].g || out[i].b != src[i].b) exact = false;
+        if (out[i].a != src[i].a) exact = false; // keep alpha
+      }
+      expect(exact, "gradient map bw ramp reproduces grays and keeps alpha");
+    }
+
+    // OkLab interp differs from Rgb interp on a saturated ramp but stays within range.
+    std::vector<GradientStop> sat = { { 0.0, Color{10, 20, 200, 255} }, { 1.0, Color{240, 200, 30, 255} } };
+    GradientMapParams lab; lab.interp = GradientMapInterp::OkLab;
+    GradientMapParams rgbp; rgbp.interp = GradientMapInterp::Rgb;
+    {
+      const PixelBuf a = gradientMapRgba(src, w, h, sat, lab);
+      const PixelBuf b = gradientMapRgba(src, w, h, sat, rgbp);
+      expect(a != b, "oklab and rgb interp differ on saturated ramp");
+      for (const Color& c : a)
+        expect(c.a == src[&c - &a[0]].a, "oklab interp keeps alpha");
+    }
+
+    // Unsorted stops are sorted internally: reversed ramp equals sorted ramp.
+    {
+      const std::vector<GradientStop> rev = { ramp[1], ramp[0] };
+      expect(gradientMapRgba(src, w, h, ramp, lin) == gradientMapRgba(src, w, h, rev, lin),
+             "gradient map stops sorted internally");
+    }
+
+    // Equal positions: hard step; below-first clamps to first, above-last to last.
+    {
+      std::vector<GradientStop> step = { { 0.5, Color{0, 0, 255, 255} }, { 0.5, Color{255, 0, 0, 255} } };
+      const PixelBuf out = gradientMapRgba(src, w, h, step, lin);
+      // value 0.2 (below step) -> blue; value 0.8 (above) -> red.
+      expect(out[uint8_t(0.2 * 31)].b == 255 && out[uint8_t(0.2 * 31)].r == 0, "step ramp low side blue");
+      expect(out[uint8_t(0.8 * 31)].r == 255 && out[uint8_t(0.8 * 31)].b == 0, "step ramp high side red");
+    }
+    {
+      std::vector<GradientStop> wide = { { 0.4, Color{0, 255, 0, 255} }, { 0.6, Color{0, 255, 0, 255} } };
+      const PixelBuf out = gradientMapRgba(src, w, h, wide, lin);
+      expect(out[0].r == 0 && out[0].g == 255 && out[0].b == 0, "below ramp clamps to first stop");
+      expect(out.back().r == 0 && out.back().g == 255 && out.back().b == 0, "above ramp clamps to last stop");
+    }
+
+    // Single stop: constant color.
+    {
+      const std::vector<GradientStop> one = { { 0.7, Color{90, 10, 130, 255} } };
+      const PixelBuf out = gradientMapRgba(src, w, h, one, lin);
+      bool constant = true;
+      for (const Color& c : out)
+        if (c.r != 90 || c.g != 10 || c.b != 130) constant = false;
+      expect(constant, "single stop ramp is constant color");
+    }
+
+    // Alpha modes on a fully opaque ramp.
+    {
+      const std::vector<GradientStop> ha = { { 0.0, Color{0, 0, 0, 64} }, { 1.0, Color{255, 255, 255, 192} } };
+      GradientMapParams op; op.alphaMode = GradientMapAlpha::Opaque;
+      const PixelBuf out = gradientMapRgba(src, w, h, ha, op);
+      expect(out[0].a == 64, "opaque alpha mode: low end uses stop alpha");
+      expect(out.back().a == 192, "opaque alpha mode: high end uses stop alpha");
+
+      GradientMapParams mu; mu.alphaMode = GradientMapAlpha::Multiply;
+      const PixelBuf m = gradientMapRgba(src, w, h, ha, mu);
+      // src[0] has alpha 0 -> 0*64 = 0; last is opaque -> 255*192/255 = 192.
+      expect(m[0].a == 0, "multiply alpha mode: transparent stays transparent");
+      expect(m.back().a == 192, "multiply alpha mode: opaque src scales stop alpha");
+    }
+
+    // Dither: deterministic, changes some pixels vs non-dithered, stays in ramp
+    // member colors for a two-color ramp.
+    {
+      GradientMapParams d1 = lin; d1.dither = true; d1.bayerSize = 4;
+      GradientMapParams d2 = lin; d2.dither = true; d2.bayerSize = 4;
+      expect(gradientMapRgba(src, w, h, ramp, d1) == gradientMapRgba(src, w, h, ramp, d2),
+             "gradient map dither deterministic");
+      const PixelBuf flat = gradientMapRgba(src, w, h, ramp, lin);
+      const PixelBuf dit = gradientMapRgba(src, w, h, ramp, d1);
+      int changed = 0;
+      for (size_t i = 0; i < dit.size(); ++i)
+        if (dit[i] != flat[i]) ++changed;
+      expect(changed > 0, "dither changes some pixels");
+      for (const Color& c : dit)
+        expect(c.r == 0 || c.r == 255, "dithered output stays ramp members");
+    }
+
+    // Gamma: gamma > 1 darkens midtones (maps toward low end) for luma space.
+    {
+      GradientMapParams g1 = lin; g1.gamma = 2.2;
+      const PixelBuf a = gradientMapRgba(src, w, h, ramp, g1);
+      // src[16] has v=131 (luma ~0.51); gamma 2.2 maps it to ~0.23 -> dark gray.
+      expect(a[16].r < 100, "gamma 2.2 darkens midtones");
+    }
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

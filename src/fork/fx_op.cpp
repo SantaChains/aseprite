@@ -476,6 +476,153 @@ PixelBuf quantizeRgba(const PixelBuf& src, int w, int h, const QuantizeParams& p
   return out;
 }
 
+namespace {
+
+double gradientMapValue(const Color& c, GradientMapSpace space)
+{
+  switch (space) {
+    case GradientMapSpace::OkLabL: {
+      const OkLab lab = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+      return lab.L;
+    }
+    case GradientMapSpace::Value:
+      return std::max({ c.r / 255.0, c.g / 255.0, c.b / 255.0 });
+    case GradientMapSpace::Luminance:
+    default:
+      return luminance(c);
+  }
+}
+
+double gradientClamp01(double v)
+{
+  return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+}
+
+// Containing segment for t: hi = first index with pos > t (k >= 2 guaranteed).
+size_t gradientSegmentHi(const std::vector<GradientStop>& sorted, double t)
+{
+  size_t hi = 1;
+  while (hi < sorted.size() && sorted[hi].pos < t)
+    ++hi;
+  return hi;
+}
+
+Color gradientRampAt(const std::vector<GradientStop>& sorted, double t,
+                     GradientMapInterp interp, GradientMapAlpha alphaMode,
+                     uint8_t srcAlpha)
+{
+  const size_t k = sorted.size();
+  const GradientStop* a = nullptr;
+  const GradientStop* b = nullptr;
+  double f = 0.0;
+
+  if (k == 1) {
+    a = b = &sorted[0];
+  }
+  else if (t <= sorted.front().pos) {
+    a = b = &sorted[0];
+  }
+  else if (t >= sorted.back().pos) {
+    a = b = &sorted[k - 1];
+  }
+  else {
+    const size_t hi = gradientSegmentHi(sorted, t);
+    a = &sorted[hi - 1];
+    b = &sorted[std::min(hi, k - 1)];
+    const double span = b->pos - a->pos;
+    f = span > 0.0 ? gradientClamp01((t - a->pos) / span) : 1.0;
+  }
+
+  Color out;
+  if (interp == GradientMapInterp::OkLab && a != b) {
+    const OkLab la = rgbToOkLab(a->color.r / 255.0, a->color.g / 255.0, a->color.b / 255.0);
+    const OkLab lb = rgbToOkLab(b->color.r / 255.0, b->color.g / 255.0, b->color.b / 255.0);
+    out = okLabToRgb(la.L + (lb.L - la.L) * f,
+                     la.a + (lb.a - la.a) * f,
+                     la.b + (lb.b - la.b) * f,
+                     255);
+  }
+  else {
+    // +0.5 round: truncation turns 255*(v/255) == v-epsilon into v-1.
+    out = Color{
+      uint8_t(a->color.r + (b->color.r - a->color.r) * f + 0.5),
+      uint8_t(a->color.g + (b->color.g - a->color.g) * f + 0.5),
+      uint8_t(a->color.b + (b->color.b - a->color.b) * f + 0.5),
+      255 };
+  }
+
+  switch (alphaMode) {
+    case GradientMapAlpha::Opaque:
+      out.a = uint8_t(a->color.a + (b->color.a - a->color.a) * f + 0.5);
+      break;
+    case GradientMapAlpha::Multiply:
+      out.a = uint8_t(srcAlpha * (a->color.a + (b->color.a - a->color.a) * f + 0.5) / 255);
+      break;
+    case GradientMapAlpha::Keep:
+    default: out.a = srcAlpha; break;
+  }
+  return out;
+}
+
+} // namespace
+
+PixelBuf gradientMapRgba(const PixelBuf& src, int w, int h,
+                         const std::vector<GradientStop>& stops,
+                         const GradientMapParams& p)
+{
+  const size_t n = w > 0 && h > 0
+    ? std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h))
+    : 0;
+  PixelBuf out(src.begin(), src.begin() + n);
+  if (stops.empty())
+    return out; // identity: no ramp, no mapping
+
+  // Stable sort by pos: ties keep input order so equal positions form a
+  // deterministic hard step in declaration order.
+  std::vector<GradientStop> sorted(stops);
+  std::stable_sort(sorted.begin(), sorted.end(),
+                   [](const GradientStop& a, const GradientStop& b) {
+                     return a.pos < b.pos;
+                   });
+
+  const double gamma = p.gamma >= 0.01 ? p.gamma : 0.01;
+  const int bayer = p.bayerSize == 2 ? 2 : (p.bayerSize == 8 ? 8 : 4);
+  const size_t k = sorted.size();
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t idx = static_cast<size_t>(y) * w + x;
+      if (idx >= n) return out;
+      double t = gradientClamp01(gradientMapValue(src[idx], p.space));
+      if (gamma != 1.0)
+        t = std::pow(t, gamma);
+
+      if (p.dither && k >= 2) {
+        // Pixel-art ordered dithering: no interpolation, the output is always
+        // one of the two adjacent ramp stop colors. Inside the segment
+        // [a,b] the mix fraction f decides via Bayer threshold, so f=0.25
+        // paints ~25% of pixels with b's color in the classic Bayer pattern.
+        const size_t hi = gradientSegmentHi(sorted, t);
+        const GradientStop& a = sorted[hi - 1];
+        const GradientStop& b = sorted[std::min(hi, k - 1)];
+        const double span = b.pos - a.pos;
+        const double f = span > 0.0 ? gradientClamp01((t - a.pos) / span) : 1.0;
+        const GradientStop& s = bayerThreshold(bayer, x, y, false) < f ? b : a;
+        Color c = s.color;
+        switch (p.alphaMode) {
+          case GradientMapAlpha::Keep: c.a = src[idx].a; break;
+          case GradientMapAlpha::Multiply: c.a = uint8_t(src[idx].a * s.color.a / 255); break;
+          case GradientMapAlpha::Opaque: break;
+        }
+        out[idx] = c;
+      }
+      else {
+        out[idx] = gradientRampAt(sorted, t, p.interp, p.alphaMode, src[idx].a);
+      }
+    }
+  }
+  return out;
+}
+
 double evalSine(double base, double amplitude, int cycles, double phase,
                 int frame, int totalFrames)
 {

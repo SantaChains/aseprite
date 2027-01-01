@@ -479,6 +479,94 @@ int Fx_errdiffuse(lua_State* L)
   return 1;
 }
 
+// game-fx (2027-01-02): luminance -> color ramp mapping. Competitive gap fill:
+// Aseprite core has no gradient map (community extension GradientSprite only),
+// see aseprite-docs/competitor-research.md. fxd.gradient_map(image, stops, opts)
+// where stops is an array of { pos = 0..1, color = packed RGBA int }
+// (0xAABBGGRR, low byte R, same convention as errdiffuse), and opts =
+// { space = "luma"|"oklab"|"value", interp = "oklab"|"rgb",
+//   alphaMode = "keep"|"opaque"|"multiply", gamma = 0.01..100,
+//   dither = bool, bayerSize = 2|4|8 }.
+int Fx_gradientmap(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  std::vector<fxd::GradientStop> stops;
+  if (lua_istable(L, 2)) {
+    for (lua_Integer i = 1;; ++i) {
+      lua_rawgeti(L, 2, i);
+      if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        break;
+      }
+      if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        return luaL_error(L, "fxd.gradient_map: stop %d must be a table { pos, color }", int(i));
+      }
+      fxd::GradientStop st;
+      st.pos = optNum(L, -1, "pos", 0.0);
+      if (st.pos < 0.0 || st.pos > 1.0) {
+        lua_pop(L, 1);
+        return luaL_error(L, "fxd.gradient_map: stop %d pos must be in 0..1", int(i));
+      }
+      lua_getfield(L, -1, "color");
+      if (!lua_isinteger(L, -1)) {
+        lua_pop(L, 2);
+        return luaL_error(L,
+                          "fxd.gradient_map: stop %d color must be a 0xRRGGBBAA integer"
+                          " (low byte R, i.e. app.pixelColor.rgba(r,g,b,a))",
+                          int(i));
+      }
+      const lua_Integer iv = luaL_checkinteger(L, -1);
+      lua_pop(L, 1);
+      if (iv < 0 || static_cast<lua_Unsigned>(iv) > 4294967295u) {
+        lua_pop(L, 1);
+        return luaL_error(L, "fxd.gradient_map: stop %d color must be in 0..4294967295", int(i));
+      }
+      const uint32_t v = static_cast<uint32_t>(iv);
+      st.color = fxd::Color{ uint8_t(v & 0xff), uint8_t((v >> 8) & 0xff),
+                             uint8_t((v >> 16) & 0xff), uint8_t((v >> 24) & 0xff) };
+      lua_pop(L, 1);
+      stops.push_back(st);
+    }
+  }
+  if (stops.size() > 1024)
+    return luaL_error(L, "fxd.gradient_map: ramp must hold at most 1024 stops");
+
+  fxd::GradientMapParams p;
+  if (lua_istable(L, 3)) {
+    const std::string space = optStr(L, 3, "space", "luma");
+    if (space == "luma") p.space = fxd::GradientMapSpace::Luminance;
+    else if (space == "oklab") p.space = fxd::GradientMapSpace::OkLabL;
+    else if (space == "value") p.space = fxd::GradientMapSpace::Value;
+    else return luaL_error(L, "fxd.gradient_map: unknown space '%s' (expected luma, oklab, or value)", space.c_str());
+
+    const std::string interp = optStr(L, 3, "interp", "oklab");
+    if (interp == "oklab") p.interp = fxd::GradientMapInterp::OkLab;
+    else if (interp == "rgb") p.interp = fxd::GradientMapInterp::Rgb;
+    else return luaL_error(L, "fxd.gradient_map: unknown interp '%s' (expected oklab or rgb)", interp.c_str());
+
+    const std::string am = optStr(L, 3, "alphaMode", "keep");
+    if (am == "keep") p.alphaMode = fxd::GradientMapAlpha::Keep;
+    else if (am == "opaque") p.alphaMode = fxd::GradientMapAlpha::Opaque;
+    else if (am == "multiply") p.alphaMode = fxd::GradientMapAlpha::Multiply;
+    else return luaL_error(L, "fxd.gradient_map: unknown alphaMode '%s' (expected keep, opaque, or multiply)", am.c_str());
+
+    p.gamma = optNum(L, 3, "gamma", 1.0);
+    p.dither = optBool(L, 3, "dither", false);
+    p.bayerSize = optInt(L, 3, "bayerSize", 4);
+  }
+  if (p.gamma < 0.01 || p.gamma > 100.0)
+    return luaL_error(L, "fxd.gradient_map: gamma must be in 0.01..100");
+  if (p.bayerSize != 2 && p.bayerSize != 4 && p.bayerSize != 8)
+    return luaL_error(L, "fxd.gradient_map: bayerSize must be 2, 4, or 8");
+
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  const fxd::PixelBuf out = fxd::gradientMapRgba(src, w, h, stops, p);
+  pushRgbaImage(L, out, w, h);
+  return 1;
+}
+
 // game-fx (2026-12-25): IntGrid auto-tile rule engine binding.
 // fxd.autotile(grid, rules, seed) ->
 //   grid  = { w=, h=, cells={...} }          (0 = empty)
@@ -904,6 +992,7 @@ const luaL_Reg kFunctions[] = {
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
   { "errdiffuse", Fx_errdiffuse },
+  { "gradient_map", Fx_gradientmap },
   { "autotile", Fx_autotile },
   { "listOps",  Fx_listOps  },
   { "listNamespaces", Fx_listNamespaces },
