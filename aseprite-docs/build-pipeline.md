@@ -22,6 +22,8 @@ aseprite 编译管线笔记(game-fx 定制版)
 - 缓存: 官方有原生 -DENABLE_CCACHE=on(laf 集成), 但 Windows 官方明确
   enable_ccache=off(MSVC 不走 ccache); Windows 想要编译缓存 => sccache
   (cl + Ninja 兼容, 经 CMAKE_C(XX)_COMPILER_LAUNCHER 挂载)。
+  实测修正(2027-01-01, 见 2.2): ccache 4.13 对 MSVC 的 cl 是可用的, 前提是
+  调试信息用 /Z7 而不是 /Zi; 本仓库 PATH 中的 ccache 已在用, 不需要 sccache。
 - 官方下载 Skia 用 curl --ssl-revoke-best-effort => Windows schannel 的
   证书吊销检查失败是常见坑, 我们的下载脚本一律带上这个参数。
 - 官方测试命令: ninja + ctest(ENABLE_TESTS=ON 时), 我们定制版暂关。
@@ -30,14 +32,74 @@ aseprite 编译管线笔记(game-fx 定制版)
 2 我们的脚本(aseprite-docs/scripts/)
 ========================================================================
 
-build-headless.bat  CLI-only: -DENABLE_UI=OFF -DENABLE_TESTS=OFF
-                    + GAMEFX: 强制 -DCMAKE_C(XX)_COMPILER=cl
-                    (PATH 里 VS 组件/MinGW 的 clang 会抢在 cl 前, 导致
-                     libjpeg BuildPackages 的 INST_ID 判空而 configure 崩)
-build-ui.bat        GUI: -DLAF_BACKEND=skia + SKIA_DIR/LIBRARY_DIR 指向
-                    deps/skia; 首次 configure 前先应用 aseprite2-ui-mods.patch
-                    并把 aseprite-modern-theme 装进 data/extensions/
+2027-01-01 整理后只剩 3 个批处理(此前 try/autotile-dbg/ 的 6 个散装 bat 已删):
+
+build-ui.bat       [target] [ninja args...] / --reconfigure [target]
+                   GUI: -DLAF_BACKEND=skia + SKIA_DIR/LIBRARY_DIR 指向
+                   deps/skia; 强制 cl; JOBS 默认 12(env 可覆盖)。
+                   缺省 target=aseprite(ninja phony 别名 -> bin\aseprite.exe)。
+                   常用快目标: app-lib, bin\aseprite.exe,
+                     src\app\CMakeFiles\app-lib.dir\__\fork\fx_lua.cpp.obj
+build-headless.bat [target] [ninja args...] / --reconfigure [target]
+                   CLI-only: -DENABLE_UI=OFF -DENABLE_TESTS=OFF
+                   + GAMEFX: 强制 -DCMAKE_C(XX)_COMPILER=cl
+                   (PATH 里 VS 组件/MinGW 的 clang 会抢在 cl 前, 导致
+                    libjpeg BuildPackages 的 INST_ID 判空而 configure 崩)
+                   JOBS 默认 4。
+test-fx-op.bat     独立 cl 编译 fx_op.cpp + fx_op_test.cpp 并跑契约测试
+                   (ENABLE_TESTS=OFF 时不经 ctest; 产物 build-cli\fx-op-tests.exe)
+
+脚本约定: 仓库根 = %~dp0..\..(不再写死盘符路径); vcvars 默认
+D:\IDEA\vs26\...\vcvars64.bat(env VSDEVCMD 覆盖); 配了缓存后**不再**每次跑
+`cmake -B .`——ninja 的 build.ninja regen 规则会在 CMake 列表变化时自己重跑
+cmake; 配置失败/构建失败都 exit /b 非零, 不再把错误码吞掉。
 Skia 解压位置: deps/skia(zip 内顶层就是 out/Release-x64/...)
+
+配置里固定传: -DCMAKE_C(XX)_FLAGS 默认值(/DWIN32 /D_WINDOWS [/EHsc]，显式
+写死是因为曾把 CMAKE_CXX_FLAGS 覆盖成 "/FS" 把默认宏全冲掉) +
+-DCMAKE_C(XX)_FLAGS_RELWITHDEBINFO="/MT /Z7 /O2 /Ob1 /D NDEBUG"(用 /Z7 不用
+/Zi, 理由见 2.2)。/FS 不必传给 cl: CMake 的 Ninja MSVC rule 自带 /FS。
+
+### 2.1 ninja 目标核实(2027-01-01, 澄清此前的误记)
+
+- `aseprite` 目标**存在**, 是 phony 别名: `build aseprite: phony bin\aseprite.exe`
+  (build-ui 与 build-cli 的 build.ninja 均有; `ninja -t query aseprite` 可证;
+  `ninja -C build-ui -n aseprite` 正常返回)。`bin\aseprite.exe`、`app-lib` 也
+  都是合法目标。此前"目标不存在"的实测, 实际是**在仓库根目录**直接 `ninja aseprite`
+  触发 `loading 'build.ninja': The system cannot find the file specified`——
+  ninja 必须在 `-C <builddir>` 里跑。
+- `aseprite2-ui-mods.patch` 已入库(dbe763c), 脚本不再有 patch 步骤; 文件仅存档。
+
+### 2.2 编译缓存: ccache 已生效, /Z7 是关键(2027-01-01 实测)
+
+- 根 CMakeLists `ENABLE_CCACHE=ON` 已自动找到 PATH 里的 ccache 4.13.6
+  (D:/langcode/gcc/mingw64/bin/ccache.exe) 并设 RULE_LAUNCH_COMPILE/LINK ——
+  build.ninja 的命令本来就是 `ccache.exe cl.exe ...`。**所以 sccache 0 请求
+  不是没挂缓存, 是 ccache 抢在前面把活干了**; sccache 一直没被用到。
+- 之前 ccache 形同虚设的真因: RelWithDebInfo 用 `/Zi`, ccache 直接判
+  `Compiler option /Zi is unsupported` -> unsupported_compiler_option。
+  改前统计: Cacheable 409/8374 = 4.88%, 命中 106。
+- 修复: RelWithDebInfo 的 C/CXX 旗标换成 `/MT /Z7 /O2 /Ob1 /D NDEBUG`。
+  `/Z7` 把调试信息嵌进 .obj, 链接器照样产出 bin\aseprite.pdb(实测 CLI 386MB/
+  UI 147MB 正常生成, 两个 exe `--version` 正常)。ccache 容量从默认 5GiB
+  提到 8GiB(`ccache -M 8G`; 填满 2515 个对象后实际只占 0.7GB,zstd 压缩)。
+- 实测(/Zi -> /Z7 后的两个全量重建):
+  - 改前 Cacheable 4.88% -> 改后 2515/2601 = 96.69% (Uncacheable 86 是 lib.exe
+    等链接调用, 本就不该进编译缓存)。
+  - build-cli 全量(j4): 1410 cacheable / 0 hit / 1410 miss, 13m15s(冷缓存填充)。
+  - build-ui 全量(j12): 新增 1105 cacheable, **0 hit**(跨目录没共享), 6m21s。
+  - 热验证: `touch src/fork/fx_op.cpp` 后 build-headless app-lib -> 1/1
+    direct cache hit, 总耗时 19s(含 libjpeg 外部工程检查与重链 app-lib.lib)。
+  - 无改动跑 build-ui.bat app-lib: `ninja: no work to do`, 8s(vcvars 开销)。
+- 跨目录(build-cli <-> build-ui)为什么不命中: 两边同一目标的编译命令并不相同
+  ——例如 tinyxml2, CLI 多一个 `-I third_party/curl/include`, 且 -I 指向各自的
+  build-cli / build-ui 生成目录; ccache 的命令行哈希(及预处理输出里的绝对路径)
+  不同 -> miss。设 base_dir 也只能归一化路径, 补不了 -I 集合差异, 还会让现有
+  缓存整体失效, 暂不做。结论: 缓存收益主要在同目录增量重建与重复全量重建。
+- 顺带发现并修复: 旧脚本给 CMAKE_C(XX)_FLAGS 传 "/FS" 覆盖掉了 CMake 默认的
+  /DWIN32 /D_WINDOWS [/EHsc](build-ui cache 里只剩 /FS); 现显式传回默认值,
+  /FS 交给 CMake 的 Ninja MSVC rule 自带。
+
 
 ========================================================================
 3 已踩坑全录(按出现顺序, 都已解掉)
