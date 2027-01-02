@@ -53,15 +53,15 @@ export const exportTools: ToolDef[] = [
   {
     name: "export_image",
     description:
-      "Export the sprite to PNG/GIF/etc; format follows the output extension. Optional integer upscale. " +
-      "Live mode exports the in-memory canvas (PNG composite; other formats: CLI on a live snapshot); otherwise (or from_disk=true) uses the disk file via CLI.",
+      "Export the sprite (format follows output extension). Optional integer upscale. " +
+      "Live mode composites the in-memory canvas for PNG; other formats use CLI on a live snapshot; otherwise (or from_disk=true) CLI reads the disk file.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output path (.png, .gif, ...)"),
-      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor applied to the exported image (1-64, default 1)"),
-      frame: z.number().int().min(1).optional().describe("1-based frame to export (default 1; GIF exports full animation unless frame is given)"),
-      from_disk: z.boolean().optional().describe("Force exporting the on-disk file even if open in the live editor (default false)"),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer upscale 1-64 (default 1)"),
+      frame: z.number().int().min(1).optional().describe("1-based frame (default 1; GIF exports all frames unless given)"),
+      from_disk: z.boolean().optional().describe("Use the on-disk file even if open in the live editor (default false)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -139,16 +139,16 @@ end
   },
   {
     name: "export_spritesheet",
-    description: "Export a sprite sheet PNG with optional JSON metadata. type: horizontal/vertical/rows/columns/packed. " +
-      "In live mode an open sprite is snapshotted from memory (including unsaved edits) unless from_disk=true; otherwise reads the file on disk via CLI.",
+    description: "Export a spritesheet PNG with optional JSON metadata. " +
+      "Live mode snapshots the open in-memory sprite (incl. unsaved edits) unless from_disk=true; else CLI reads disk.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       output: z.string().describe("Output sheet .png path"),
-      type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).default("horizontal").describe("Spritesheet layout arrangement: horizontal, vertical, rows, columns, or packed (default 'horizontal')"),
+      type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).default("horizontal").describe("Layout: horizontal, vertical, rows, columns, packed (default horizontal)"),
       data: z.string().optional().describe("Optional JSON metadata output path"),
-      scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for spritesheet cells (1-64, default 1)"),
-      from_disk: z.boolean().optional().describe("Force reading the on-disk file instead of the live in-memory snapshot"),
+      scale: z.number().int().min(1).max(64).default(1).describe("Integer upscale 1-64 (default 1)"),
+      from_disk: z.boolean().optional().describe("Read the on-disk file instead of the live snapshot"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

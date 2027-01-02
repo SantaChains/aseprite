@@ -90,15 +90,15 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
   {
     name: "set_palette",
     description:
-      "Replace the sprite palette with a list of hex colors. On INDEXED sprites, slot index 0 is normally the transparent slot " +
-      "(transparentColor defaults to 0, which is 0-based); putting an opaque color in the transparent slot makes pixels with that index render transparent " +
-      "and triggers a `warning` in the result. Pass transparentIndex to also set which palette slot is transparent. " +
-      "INDEXED pixel indices are NOT remapped: colors re-render against the new palette, and shrinking the palette reports outOfRangePixels.",
+      "Replace the sprite palette with hex colors. INDEXED: slot 0 is normally the transparent slot " +
+      "(transparentColor defaults 0, 0-based); an opaque color there makes that index render transparent " +
+      "and adds `warning`. transparentIndex sets the transparent slot. " +
+      "Pixel indices are NOT remapped; shrinking the palette reports outOfRangePixels.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      colors: z.array(z.string()).min(1).describe("Palette colors as hex strings (#rrggbb or #rrggbbaa), ordered from slot 0"),
-      transparentIndex: z.number().int().min(0).optional().describe("Optional 0-based index of the transparent slot to set via spr.transparentColor (INDEXED sprites)"),
+      colors: z.array(z.string()).min(1).describe("Hex colors (#rrggbb or #rrggbbaa), slot 0 first"),
+      transparentIndex: z.number().int().min(0).optional().describe("0-based transparent slot (INDEXED only)"),
     },
     handler: async (args, ctx) => {
       const ti = args.transparentIndex;

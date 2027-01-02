@@ -11,19 +11,19 @@ export const viewTools: ToolDef[] = [
   {
     name: "view_sprite",
     description:
-      "Return an image of the sprite so you can see your work (reads the live in-memory sprite when already open in Aseprite). " +
-      "Upscaled with a checkerboard and optional pixel grid. Explicit scale is honored (sliced into row strips when tall); " +
-      "omitted scale auto-picks a sharp scale capped to ~1568px width. " +
-      "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x).",
+      "Return an image of the sprite so you can see your work (uses the live in-memory sprite when open). " +
+      "Upscaled with checkerboard + optional pixel grid. Explicit scale is honored (row strips when tall); " +
+      "omitted scale auto-picks a sharp scale, width capped ~1568px. " +
+      "critique=true returns one review sheet (color/grayscale/silhouette/color-blind/true 1x).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Sprite file path (.aseprite or .png)"),
-      frame: z.number().int().min(1).default(1).describe("1-based frame number (range-checked against the sprite)"),
-      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; explicit scale is never silently reduced)"),
+      frame: z.number().int().min(1).default(1).describe("1-based frame (range-checked against the sprite)"),
+      scale: z.number().int().min(1).max(64).optional().describe("Upscale factor (auto if omitted; explicit never reduced)"),
       grid: z.boolean().default(false).describe("Draw pixel grid lines"),
-      critique: z.boolean().default(false).describe("true returns a multi-panel review sheet (color / grayscale / silhouette / color-blind / true 1x) instead of plain upscaled view (default false)"),
-      x: z.number().int().optional().describe("Optional left X pixel coordinate of a sub-region to crop for inspection (default 0)"), y: z.number().int().optional().describe("Optional top Y pixel coordinate of a sub-region to crop for inspection (default 0)"),
-      width: z.number().int().min(1).optional().describe("Optional width in pixels of the region to crop (defaults to sprite width minus x)"), height: z.number().int().min(1).optional().describe("Optional height in pixels of the region to crop (defaults to sprite height minus y)"),
+      critique: z.boolean().default(false).describe("Return multi-panel review sheet instead of plain upscaled view (default false)"),
+      x: z.number().int().optional().describe("Crop left X (default 0)"), y: z.number().int().optional().describe("Crop top Y (default 0)"),
+      width: z.number().int().min(1).optional().describe("Crop width (default: sprite width - x)"), height: z.number().int().min(1).optional().describe("Crop height (default: sprite height - y)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

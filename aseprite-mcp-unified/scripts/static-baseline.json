@@ -1,6 +1,6 @@
 {
-  "comment": "Static quality hard limits. maxUndescribedParams is DOCUMENTATION ONLY (see below). maxCoreListBytes is the context budget cap.",
+  "comment": "Static quality hard limits. maxUndescribedParams is DOCUMENTATION ONLY (see below). maxCoreListBytes is the enforced core tools/list JSON cap: 33500 keeps a 1.5KB reserve under the 35000B context ceiling, so adding core params/descriptions requires compressing existing text first instead of nibbling the reserve.",
   "maxUndescribedParams": 0,
   "maxUndescribedParamsNote": "Not read by static-check.mjs: rule 2 enforces missing .describe() == 0 as an in-code hard gate, so raising this JSON value has no effect. Kept as a human-readable record of the invariant.",
-  "maxCoreListBytes": 35000
+  "maxCoreListBytes": 33500
 }

@@ -58,11 +58,11 @@ ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
     description: "Set a layer's opacity (0-255), visibility, blend mode, or rename it.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
-      file: fileArg, name: z.string().describe("Current name of the target layer"),
-      opacity: z.number().int().min(0).max(255).optional().describe("New layer opacity in 0-255 (0 fully transparent, 255 opaque); omit to leave unchanged"),
-      visible: z.boolean().optional().describe("New layer visibility boolean; omit to leave unchanged"),
-      blendMode: z.enum(["normal", "multiply", "screen", "overlay", "darken", "lighten", "addition", "subtract", "divide"]).optional().describe("New layer blend mode (normal/multiply/screen/overlay/darken/lighten/addition/subtract/divide); omit to leave unchanged"),
-      newName: z.string().min(1).optional().describe("New name to rename the layer to; omit to keep current name (errors if another layer already has that name)"),
+      file: fileArg, name: z.string().describe("Current layer name"),
+      opacity: z.number().int().min(0).max(255).optional().describe("0-255 (0 transparent, 255 opaque); omit = unchanged"),
+      visible: z.boolean().optional().describe("Visibility; omit = unchanged"),
+      blendMode: z.enum(["normal", "multiply", "screen", "overlay", "darken", "lighten", "addition", "subtract", "divide"]).optional().describe("normal/multiply/screen/overlay/darken/lighten/addition/subtract/divide; omit = unchanged"),
+      newName: z.string().min(1).optional().describe("Rename to; omit = keep (errors if another layer has that name)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -197,16 +197,16 @@ ok_result({ frames = #spr.frames })
   {
     name: "set_frame_duration",
     description:
-      "Set existing frame duration in MILLISECONDS (e.g. 83 = 83ms), or all frames with all=true. " +
-      "Prefer `durationMs` (same field name as add_frame/add_frames); legacy `duration` is accepted as an alias and is ALSO MILLISECONDS on this tool (unlike add_frame's legacy `duration`, which is seconds). Do not pass both. " +
-      "When adding new frames prefer add_frame(durationMs) / add_frames(durationMs).",
+      "Set existing frame duration in MILLISECONDS (83 = 83ms), or all frames with all=true. " +
+      "Prefer `durationMs`; legacy `duration` is an alias and is ALSO MILLISECONDS here (unlike add_frame's legacy seconds). Don't pass both. " +
+      "For new frames use add_frame/add_frames(durationMs).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      frame: z.number().int().min(1).optional().describe("1-based target frame index (default 1; ignored when all=true)"),
-      durationMs: z.number().positive().optional().describe("Duration in MILLISECONDS (preferred; e.g. 83 = 83ms)"),
-      duration: z.number().positive().optional().describe("LEGACY alias for durationMs — also MILLISECONDS on this tool (e.g. 83, NOT 0.083 seconds). Do not pass both."),
-      all: z.boolean().default(false).describe("Apply duration to all frames instead of only `frame` (default false)"),
+      frame: z.number().int().min(1).optional().describe("1-based frame (default 1; ignored when all=true)"),
+      durationMs: z.number().positive().optional().describe("MILLISECONDS (preferred; e.g. 83 = 83ms)"),
+      duration: z.number().positive().optional().describe("LEGACY alias of durationMs, also MILLISECONDS here (83, NOT 0.083). Don't pass both."),
+      all: z.boolean().default(false).describe("Apply to all frames (default false)"),
     },
     handler: async (args, ctx) => {
       if (args.durationMs !== undefined && args.duration !== undefined) {

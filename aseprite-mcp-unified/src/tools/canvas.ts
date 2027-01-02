@@ -14,11 +14,11 @@ export const canvasTools: ToolDef[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Output .aseprite path"),
-      width: z.number().int().min(1).max(4096).default(32).describe("Canvas width in pixels (1-4096, default 32)"),
-      height: z.number().int().min(1).max(4096).default(32).describe("Canvas height in pixels (1-4096, default 32)"),
-      colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb").describe("Initial sprite color mode: 'rgb', 'grayscale', or 'indexed' (default 'rgb')"),
-      background: z.string().optional().describe("Optional hex color to fill the canvas"),
-      overwrite: z.boolean().optional().describe("Allow replacing an existing file (default false: fail if it exists)"),
+      width: z.number().int().min(1).max(4096).default(32).describe("Width px (1-4096, default 32)"),
+      height: z.number().int().min(1).max(4096).default(32).describe("Height px (1-4096, default 32)"),
+      colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb").describe("rgb, grayscale, or indexed (default rgb)"),
+      background: z.string().optional().describe("Hex color to fill the canvas"),
+      overwrite: z.boolean().optional().describe("Replace an existing file (default false: fail)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);

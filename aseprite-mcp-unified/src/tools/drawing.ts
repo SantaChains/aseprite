@@ -6,9 +6,9 @@ import { luaColor, luaEscape, rejectTraversal, resolveUserPath } from "../core/s
 import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
 
-const fileArg = z.string().describe("Sprite file path (.aseprite; a single-frame .png is opened and saved back in place)");
-const layerArg = z.string().optional().describe("Layer name (default: first layer); supports group/child paths");
-const frameArg = z.number().int().min(1).optional().describe("Frame number, 1-based (default 1)");
+const fileArg = z.string().describe("Sprite path (.aseprite; single-frame .png is saved back in place)");
+const layerArg = z.string().optional().describe("Layer name (default: first layer; group/child paths ok)");
+const frameArg = z.number().int().min(1).optional().describe("Frame, 1-based (default 1)");
 
 // Embed a pixel list as a Lua table of {x, y, Color{...}}.
 function pixelsLua(pixels: Pixel[]): string {
@@ -52,12 +52,12 @@ function encodeGroups(groups: Array<{ frame?: number; pixels: Pixel[] }>) {
   return { colsLua: `{${cols.join(",")}}`, groupsLua: `{${groupsLua}}`, totalDrawn, totalErased };
 }
 
-const paletteShape = z.record(z.string(), z.string()).optional().describe("Single character -> hex color (#rrggbb or #rrggbbaa). '.' and space are reserved for 'leave unchanged' (they never erase; map a key to '#00000000' to erase).");
-const rowsShape = z.array(z.string()).optional().describe("One string per pixel row, top to bottom. Each character indexes into palette (except '.'/space, which leave that pixel unchanged — use a #00000000 palette key to erase).");
+const paletteShape = z.record(z.string(), z.string()).optional().describe("Char -> hex color (#rrggbb[a]). '.' and space mean leave-unchanged (never erase; map a key to '#00000000' to erase).");
+const rowsShape = z.array(z.string()).optional().describe("One string per row, top to bottom; chars index palette ('.'/space leave unchanged).");
 const stampsShape = z.record(z.string(), z.object({ rows: z.array(z.string()), palette: paletteShape }))
-  .optional().describe("Reusable stamp definitions referenced by place ([stampName, x, y, flip]).");
+  .optional().describe("Reusable stamps referenced by place ([name,x,y,flip]).");
 const placeShape = z.array(z.tuple([z.string(), z.number().int(), z.number().int(), z.enum(["h", "v", "hv"]).optional()]))
-  .optional().describe("Stamp placements: [stampName, originX, originY, optionalFlip]. Later placements overwrite earlier ones.");
+  .optional().describe("Stamp placements: [name,x,y,flip?]; later overwrite earlier.");
 
 const MAX_PIXEL_MAP_FILE_BYTES = 8 * 1024 * 1024;
 function readRowsFileAbs(abs: string): string[] {
@@ -95,7 +95,7 @@ export const drawingTools: ToolDef[] = [
       file: fileArg,
       pixels: z.array(z.tuple([z.number().int(), z.number().int(), z.string()])).min(1).describe("List of [x, y, #hex]"),
       symmetry: z.enum(["none", "x", "y", "xy"]).default("none")
-        .describe("Also draw each pixel mirrored around the canvas center (x = horizontally, y = vertically)"),
+        .describe("Also draw mirrored: x horizontally, y vertically"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -138,35 +138,34 @@ ok_result(out)
     name: "pixel_map",
     description:
       "Token-efficient drawing: single-char palette keys + one string per pixel row (.aseprite or single-frame .png). " +
-      "'.' and space leave pixels unchanged (NOT erase; map a key to '#00000000' to erase). " +
-      "Repeat parts via stamps + place [name,x,y,flip]. " +
-      "Large inputs: rowsFile (text lines), jsonFile (JSON; may contain rowsFile relative to the JSON dir), " +
-      "or frames:[{frame,rows}] for multi-frame draws in ONE transaction/save. " +
-      "Caps: 65536 pixels/frame, 131072/call. drawn = actual in-bounds writes (incl. erase cells; erased/outOfBounds); '.'/space never count. " +
+      "'.'/space leave pixels unchanged (NOT erase; map a key to '#00000000' to erase). " +
+      "Repeat parts via stamps + place. Big inputs: rowsFile, jsonFile (relative rowsFile ok), " +
+      "or frames:[{frame,rows}] in ONE transaction/save. Caps: 65536 px/frame, 131072/call. " +
+      "drawn = in-bounds writes (incl. erase; erased/outOfBounds); '.'/space don't count. " +
       "Compare matrixRows/matrixCols with sprite size for dropped rows. " +
-      "INDEXED sprites: out-of-palette colors snap to nearest entry and report snappedColors/paletteWarning (strictColors=true errors before writing).",
+      "INDEXED: colors snap to nearest and report snappedColors/paletteWarning (strictColors errors before writing).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       palette: paletteShape,
       rows: rowsShape,
-      x: z.number().int().optional().describe("X origin of rows (0-based, default 0)"),
-      y: z.number().int().optional().describe("Y origin of rows (0-based, default 0)"),
+      x: z.number().int().optional().describe("X origin (default 0)"),
+      y: z.number().int().optional().describe("Y origin (default 0)"),
       stamps: stampsShape,
       place: placeShape,
-      rowsFile: z.string().optional().describe("Path to a local text file with one pixel row per line (CRLF/LF ok). Requires inline `palette`. Mutually exclusive with rows/jsonFile/frames."),
-      jsonFile: z.string().optional().describe("Path to a local JSON object holding a pixel_map payload ({palette, rows|rowsFile, stamps, place, x, y} or {palette, frames}). Unknown fields are rejected. Inline x/y/layer may override. Mutually exclusive with rows/rowsFile/frames."),
+      rowsFile: z.string().optional().describe("Text file, one row per line (CRLF ok). Needs inline `palette`. Exclusive with rows/jsonFile/frames."),
+      jsonFile: z.string().optional().describe("JSON object payload ({palette, rows|rowsFile, stamps, place, x, y} or {palette, frames}); unknown fields rejected; inline args override where noted. Exclusive with rows/rowsFile/frames."),
       frames: z.array(z.object({
-        frame: z.number().int().min(1).describe("Target frame number (1-based)"),
-        palette: paletteShape.describe("Optional per-frame palette merged over the top-level palette"),
+        frame: z.number().int().min(1).describe("Target frame (1-based)"),
+        palette: paletteShape.describe("Per-frame palette merged over top-level"),
         rows: rowsShape,
-        x: z.number().int().optional().describe("X origin for this frame (default 0)"),
-        y: z.number().int().optional().describe("Y origin for this frame (default 0)"),
+        x: z.number().int().optional().describe("X origin (default 0)"),
+        y: z.number().int().optional().describe("Y origin (default 0)"),
         place: placeShape,
-      })).optional().describe("Batch multi-frame drawing: draw many frames in one transaction/save. Uses shared top-level palette unless overridden per frame. Mutually exclusive with top-level rows/rowsFile."),
-      createFrames: z.boolean().optional().describe("When true, auto-append empty frames up to the highest requested frame index (default false: out-of-range frames error before any mutation)"),
-      strictColors: z.boolean().optional().describe("INDEXED sprites: when true, error before drawing if any color is missing from the palette (default false: snap to nearest + report)"),
-      save: z.boolean().optional().describe("Save the file after drawing in batch mode (default true). Worker/live: false skips this call's disk write; flush later with save=true"),
+      })).optional().describe("Multi-frame batch in one transaction/save; uses top-level palette unless overridden per frame. Exclusive with top-level rows/rowsFile."),
+      createFrames: z.boolean().optional().describe("Auto-append empty frames up to the highest requested frame (default false: out-of-range frames error before any change)"),
+      strictColors: z.boolean().optional().describe("INDEXED: true errors before drawing if a color is missing from the palette (default false: snap to nearest + report)"),
+      save: z.boolean().optional().describe("Save after drawing in batch mode (default true). Worker/live: false skips this write; flush later with save=true"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -375,17 +374,17 @@ ok_result(out)
   {
     name: "read_pixels",
     description:
-      "Read a rectangle back as compact palette + char rows (same format pixel_map accepts). " +
-      "Read-only (no cel mutation). Colors beyond " + PALETTE_KEYS.length + " single-char keys are reported via omittedColors/warning. " +
-      "Keys are assigned deterministically by ascending hex value (stable while the color set is unchanged); " +
-      "still match colors by hex in `palette`, not key name (see keyNote).",
+      "Read a rectangle as compact palette + char rows (pixel_map-compatible). Read-only. " +
+      "Colors beyond " + PALETTE_KEYS.length + " single-char keys are reported via omittedColors/warning. " +
+      "Keys are deterministic (ascending hex; stable while the color set is unchanged); " +
+      "match colors by hex in `palette`, not key name (see keyNote).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int().default(0).describe("Left X pixel coordinate of the rectangle to read (default 0)"),
-      y: z.number().int().default(0).describe("Top Y pixel coordinate of the rectangle to read (default 0)"),
-      width: z.number().int().min(1).optional().describe("Optional width of the region to read in pixels (>=1; defaults to sprite width minus x)"),
-      height: z.number().int().min(1).optional().describe("Optional height of the region to read in pixels (>=1; defaults to sprite height minus y)"),
+      x: z.number().int().default(0).describe("Left X (default 0)"),
+      y: z.number().int().default(0).describe("Top Y (default 0)"),
+      width: z.number().int().min(1).optional().describe("Width px (>=1; default: sprite width - x)"),
+      height: z.number().int().min(1).optional().describe("Height px (>=1; default: sprite height - y)"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -423,9 +422,9 @@ local OX, OY = -CX, -CY`;
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x1: z.number().int().describe("Line start X pixel coordinate"), y1: z.number().int().describe("Line start Y pixel coordinate"), x2: z.number().int().describe("Line end X pixel coordinate (inclusive)"), y2: z.number().int().describe("Line end Y pixel coordinate (inclusive)"),
-      color: z.string().default("#000000").describe("Stroke color as hex '#rrggbb' or '#rrggbbaa' (default '#000000')"),
-      thickness: z.number().int().min(1).max(64).default(1).describe("Brush thickness in pixels (1-64, default 1; 1 uses pixel-perfect Bresenham)"),
+      x1: z.number().int().describe("Start X"), y1: z.number().int().describe("Start Y"), x2: z.number().int().describe("End X (inclusive)"), y2: z.number().int().describe("End Y (inclusive)"),
+      color: z.string().default("#000000").describe("Stroke hex (#rrggbb[a]), default #000000"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Thickness 1-64 (default 1; 1 = pixel-perfect Bresenham)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -485,9 +484,9 @@ ok_result({ drawn = true, clipped = clipped })
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int().describe("Left X pixel coordinate of the rectangle's top-left corner"), y: z.number().int().describe("Top Y pixel coordinate of the rectangle's top-left corner"), width: z.number().int().min(1).describe("Rectangle width in pixels (>=1; right edge is x + width - 1)"), height: z.number().int().min(1).describe("Rectangle height in pixels (>=1; bottom edge is y + height - 1)"),
-      color: z.string().default("#000000").describe("Stroke/fill color as hex string (default '#000000')"), fill: z.boolean().default(false).describe("true fills the rectangle interior, false draws outline only (default false)"),
-      thickness: z.number().int().min(1).max(64).default(1).describe("Outline brush thickness in pixels (1-64, default 1; ignored when fill=true)"),
+      x: z.number().int().describe("Top-left X"), y: z.number().int().describe("Top-left Y"), width: z.number().int().min(1).describe("Width px (>=1; right edge = x+width-1)"), height: z.number().int().min(1).describe("Height px (>=1; bottom edge = y+height-1)"),
+      color: z.string().default("#000000").describe("Color hex (#rrggbb[a]), default #000000"), fill: z.boolean().default(false).describe("Fill interior (default outline only)"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Outline thickness 1-64 (default 1; ignored when fill=true)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -514,9 +513,9 @@ ok_result({ drawn = true, clipped = clipped })
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      cx: z.number().int().describe("Circle/ellipse center X pixel coordinate (bounding box spans cx-radius .. cx+radius)"), cy: z.number().int().describe("Circle/ellipse center Y pixel coordinate (bounding box spans cy-radius .. cy+radius)"), radius: z.number().int().min(1).describe("Radius in pixels (>=1); bounding box width/height are 2*radius+1 pixels"),
-      color: z.string().default("#000000").describe("Stroke/fill color as hex string (default '#000000')"), fill: z.boolean().default(false).describe("true draws a filled ellipse, false draws an ellipse outline (default false)"),
-      thickness: z.number().int().min(1).max(64).default(1).describe("Outline brush thickness in pixels (1-64, default 1)"),
+      cx: z.number().int().describe("Center X (box spans cx-radius..cx+radius)"), cy: z.number().int().describe("Center Y (box spans cy-radius..cy+radius)"), radius: z.number().int().min(1).describe("Radius px (>=1; box is 2*radius+1 wide)"),
+      color: z.string().default("#000000").describe("Color hex (#rrggbb[a]), default #000000"), fill: z.boolean().default(false).describe("Fill ellipse (default outline only)"),
+      thickness: z.number().int().min(1).max(64).default(1).describe("Outline thickness 1-64 (default 1)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {
@@ -539,17 +538,17 @@ ok_result({ drawn = true, clipped = clipped })
   },
   {
     name: "fill_area",
-    description: "Paint-bucket flood fill at (x, y) with optional tolerance and contiguous flag. " +
-      "Guarded: the fill is diffed afterwards; when more than max_pixels changed (default: whole canvas area) " +
-      "the cel is rolled back and reports rolled_back=true instead of silently flooding an unbounded region.",
+    description: "Flood fill at (x, y) with tolerance/contiguous. " +
+      "Guarded: the cel is diffed after filling; if more than max_pixels changed (default: canvas area) " +
+      "it rolls back (rolled_back=true) instead of silently flooding.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
-      x: z.number().int().describe("Seed X pixel coordinate where flood fill starts (sprite/canvas coordinates)"), y: z.number().int().describe("Seed Y pixel coordinate where flood fill starts (sprite/canvas coordinates)"), color: z.string().describe("Fill color as hex string '#rrggbb' or '#rrggbbaa'"),
-      tolerance: z.number().int().min(0).max(255).default(0).describe("Color matching tolerance 0-255 (default 0 = exact RGBA match)"),
-      contiguous: z.boolean().default(true).describe("true fills only the connected region containing the seed, false fills all matching pixels (default true)"),
+      x: z.number().int().describe("Seed X (canvas coords)"), y: z.number().int().describe("Seed Y (canvas coords)"), color: z.string().describe("Fill hex (#rrggbb[a])"),
+      tolerance: z.number().int().min(0).max(255).default(0).describe("Tolerance 0-255 (default 0 = exact RGBA)"),
+      contiguous: z.boolean().default(true).describe("true = connected region only (default true)"),
       max_pixels: z.number().int().min(1).optional()
-        .describe("Fill cap: roll back when more than this many pixels change (default: full canvas)"),
+        .describe("Roll back if more than this many pixels change (default: canvas)"),
       layer: layerArg, frame: frameArg,
     },
     handler: async (args, ctx) => {

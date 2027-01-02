@@ -277,9 +277,9 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
-      name: z.string().min(1).describe("Unique animation tag name (creating an existing name updates its frame range/direction)"),
-      from_frame: z.number().int().min(1).describe("1-based first frame of the tag (inclusive)"), to_frame: z.number().int().min(1).describe("1-based last frame of the tag (inclusive, >= from_frame and <= sprite frame count)"),
-      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional().describe("Playback direction of the tag: forward, reverse, pingpong, or pingpong_reverse (new tag default 'forward'; omitted on update = keep existing)"),
+      name: z.string().min(1).describe("Tag name (existing name updates it)"),
+      from_frame: z.number().int().min(1).describe("1-based first frame (inclusive)"), to_frame: z.number().int().min(1).describe("1-based last frame (inclusive; >= from_frame, <= frame count)"),
+      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional().describe("forward|reverse|pingpong|pingpong_reverse (new: default forward; omitted on update: keep current)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
