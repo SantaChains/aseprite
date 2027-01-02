@@ -1,0 +1,2076 @@
+{
+  "meta": {
+    "kernelCommit": "a378262bc",
+    "grid": "96x96 (target), 4x NEAREST previews = 384x384",
+    "paletteModes": {
+      "auto32": "G7 default varbox auto-extracted 32 colors from its own pixelated grid, shared identically with all 3 baselines",
+      "endesga32": "fixed Endesga 32-color preset shared by all methods"
+    },
+    "baselines": {
+      "im_fs": "ImageMagick: -crop WxH+X+Y +repage -filter Mitchell -resize 96x96! -remap palette.ppm",
+      "im_nodither": "ImageMagick: -crop WxH+X+Y +repage -filter Mitchell -resize 96x96! -dither None -remap palette.ppm",
+      "lospec_box": "ImageMagick: -crop WxH+X+Y +repage -filter box -resize 96x96! -dither None -remap palette.ppm"
+    },
+    "metricDefinitions": {
+      "speckComps4": "count of 4-connected exact-RGB components with area <= 2 px",
+      "rComp4": "speckComps4 / total 4-connected exact-RGB component count (area<=2 component share)",
+      "rPix4": "pixels belonging to 4-connected area<=2 components / opaque pixels",
+      "rPix8": "same as rPix4 but with 8-connectivity",
+      "meanOklabDEvsLanczos": "mean per-pixel Euclidean OkLab distance between 96x96 output and Lanczos-downscaled reference crop of identical window"
+    }
+  },
+  "groups": [
+    {
+      "cond": "auto32",
+      "category": "portrait",
+      "cn": "人像",
+      "palette": [
+        "#413027",
+        "#6b6964",
+        "#67625c",
+        "#392a22",
+        "#4a362c",
+        "#31251c",
+        "#2b2019",
+        "#533f34",
+        "#5b473c",
+        "#261c16",
+        "#71706b",
+        "#6b574b",
+        "#615044",
+        "#786050",
+        "#c9beb1",
+        "#1f1813",
+        "#bcad9f",
+        "#836a5a",
+        "#b29f8e",
+        "#a38d7c",
+        "#917b69",
+        "#17120d",
+        "#0d0c09",
+        "#3a0f0e",
+        "#4f1917",
+        "#631a17",
+        "#a94341",
+        "#752221",
+        "#b75653",
+        "#b97268",
+        "#862b27",
+        "#953634"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "opaquePixels": 9216,
+          "speckPixels": 1769,
+          "components": 2016,
+          "speckComponents": 1434
+        },
+        "speckAfter": {
+          "opaquePixels": 9216,
+          "speckPixels": 193,
+          "components": 729,
+          "speckComponents": 163
+        },
+        "finalSpeck4": {
+          "opaquePixels": 9216,
+          "speckPixels": 151,
+          "components": 743,
+          "speckComponents": 129
+        },
+        "finalSpeck8": {
+          "opaquePixels": 9216,
+          "speckPixels": 0,
+          "components": 527,
+          "speckComponents": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 743,
+          "speckComps4": 129,
+          "speckPix4": 151,
+          "comps8": 527,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.016384548611111112,
+          "rComp4": 0.17362045760430686,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.023510569571235825
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 1802,
+          "speckComps4": 1317,
+          "speckPix4": 1617,
+          "comps8": 1227,
+          "speckComps8": 791,
+          "speckPix8": 1000,
+          "rPix4": 0.17545572916666666,
+          "rComp4": 0.7308546059933407,
+          "rPix8": 0.10850694444444445,
+          "rComp8": 0.6446617766911166,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.014146375489055967
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 1831,
+          "speckComps4": 1326,
+          "speckPix4": 1617,
+          "comps8": 1272,
+          "speckComps8": 828,
+          "speckPix8": 1049,
+          "rPix4": 0.17545572916666666,
+          "rComp4": 0.724194429273621,
+          "rPix8": 0.11382378472222222,
+          "rComp8": 0.6509433962264151,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.013890114485602944
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 1934,
+          "speckComps4": 1419,
+          "speckPix4": 1741,
+          "comps8": 1335,
+          "speckComps8": 865,
+          "speckPix8": 1096,
+          "rPix4": 0.1889105902777778,
+          "rComp4": 0.733712512926577,
+          "rPix8": 0.1189236111111111,
+          "rComp8": 0.6479400749063671,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.013831487810510277
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 90.21,
+          "rComp4DropPct": 76.24,
+          "rPix4DropPct": 90.66,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 90.27,
+          "rComp4DropPct": 76.03,
+          "rPix4DropPct": 90.66,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 90.91,
+          "rComp4DropPct": 76.34,
+          "rPix4DropPct": 91.33,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "auto32",
+      "category": "landscape",
+      "cn": "风景建筑",
+      "palette": [
+        "#f0f3f9",
+        "#bed3d5",
+        "#cddadd",
+        "#6390a2",
+        "#a1c1c5",
+        "#577e96",
+        "#b0ccce",
+        "#7d9fb0",
+        "#dde5e9",
+        "#101221",
+        "#466c89",
+        "#080a1a",
+        "#87afbe",
+        "#37587b",
+        "#26456d",
+        "#06060e",
+        "#161a2b",
+        "#1f2337",
+        "#010209",
+        "#000000",
+        "#384352",
+        "#1c3058",
+        "#0e1a46",
+        "#000003",
+        "#283141",
+        "#d8d1b2",
+        "#4d555f",
+        "#000100",
+        "#646766",
+        "#a4adab",
+        "#73797c",
+        "#819084"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckComponents": 2053,
+          "opaquePixels": 9216,
+          "components": 2535,
+          "speckPixels": 2407
+        },
+        "speckAfter": {
+          "speckComponents": 97,
+          "opaquePixels": 9216,
+          "components": 574,
+          "speckPixels": 121
+        },
+        "finalSpeck4": {
+          "speckComponents": 33,
+          "opaquePixels": 9216,
+          "components": 567,
+          "speckPixels": 35
+        },
+        "finalSpeck8": {
+          "speckComponents": 2,
+          "opaquePixels": 9216,
+          "components": 495,
+          "speckPixels": 3
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 567,
+          "speckComps4": 33,
+          "speckPix4": 35,
+          "comps8": 495,
+          "speckComps8": 2,
+          "speckPix8": 3,
+          "rPix4": 0.0037977430555555555,
+          "rComp4": 0.0582010582010582,
+          "rPix8": 0.0003255208333333333,
+          "rComp8": 0.00404040404040404,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.06132840582040752
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 2558,
+          "speckComps4": 2053,
+          "speckPix4": 2429,
+          "comps8": 1921,
+          "speckComps8": 1409,
+          "speckPix8": 1763,
+          "rPix4": 0.2635633680555556,
+          "rComp4": 0.8025801407349492,
+          "rPix8": 0.19129774305555555,
+          "rComp8": 0.7334721499219157,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.02534782907719452
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 2540,
+          "speckComps4": 2065,
+          "speckPix4": 2431,
+          "comps8": 1906,
+          "speckComps8": 1417,
+          "speckPix8": 1768,
+          "rPix4": 0.2637803819444444,
+          "rComp4": 0.812992125984252,
+          "rPix8": 0.1918402777777778,
+          "rComp8": 0.7434417628541448,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.025225700786621678
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 2841,
+          "speckComps4": 2370,
+          "speckPix4": 2794,
+          "comps8": 2119,
+          "speckComps8": 1613,
+          "speckPix8": 1981,
+          "rPix4": 0.3031684027777778,
+          "rComp4": 0.8342133051742344,
+          "rPix8": 0.21495225694444445,
+          "rComp8": 0.761208117036338,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.02608029302092567
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 98.39,
+          "rComp4DropPct": 92.75,
+          "rPix4DropPct": 98.56,
+          "rPix8DropPct": 99.83
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 98.4,
+          "rComp4DropPct": 92.84,
+          "rPix4DropPct": 98.56,
+          "rPix8DropPct": 99.83
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 98.61,
+          "rComp4DropPct": 93.02,
+          "rPix4DropPct": 98.75,
+          "rPix8DropPct": 99.85
+        }
+      }
+    },
+    {
+      "cond": "auto32",
+      "category": "still_life",
+      "cn": "静物",
+      "palette": [
+        "#efe1ca",
+        "#dfd1ba",
+        "#faf0e0",
+        "#d6c09f",
+        "#c5a677",
+        "#3b681c",
+        "#2d560c",
+        "#5f422b",
+        "#477724",
+        "#4e8a1e",
+        "#b28b4d",
+        "#2f0100",
+        "#77a047",
+        "#40322a",
+        "#1e4309",
+        "#6f562d",
+        "#a0c490",
+        "#b3ac31",
+        "#977141",
+        "#7fa779",
+        "#2c211b",
+        "#53110f",
+        "#113000",
+        "#63885a",
+        "#a18686",
+        "#7e323b",
+        "#080100",
+        "#beadb4",
+        "#dfd87d",
+        "#7e6064",
+        "#0b1906",
+        "#b5554b"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "components": 2325,
+          "opaquePixels": 9216,
+          "speckComponents": 1707,
+          "speckPixels": 2074
+        },
+        "speckAfter": {
+          "components": 667,
+          "opaquePixels": 9216,
+          "speckComponents": 85,
+          "speckPixels": 106
+        },
+        "finalSpeck4": {
+          "components": 703,
+          "opaquePixels": 9216,
+          "speckComponents": 60,
+          "speckPixels": 69
+        },
+        "finalSpeck8": {
+          "components": 598,
+          "opaquePixels": 9216,
+          "speckComponents": 0,
+          "speckPixels": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 703,
+          "speckComps4": 60,
+          "speckPix4": 69,
+          "comps8": 598,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.007486979166666667,
+          "rComp4": 0.08534850640113797,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.06028707504879241
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 2535,
+          "speckComps4": 1921,
+          "speckPix4": 2306,
+          "comps8": 1813,
+          "speckComps8": 1214,
+          "speckPix8": 1538,
+          "rPix4": 0.2502170138888889,
+          "rComp4": 0.7577909270216963,
+          "rPix8": 0.16688368055555555,
+          "rComp8": 0.6696083838940982,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.03699178370076802
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 2532,
+          "speckComps4": 1944,
+          "speckPix4": 2357,
+          "comps8": 1810,
+          "speckComps8": 1237,
+          "speckPix8": 1568,
+          "rPix4": 0.2557508680555556,
+          "rComp4": 0.7677725118483413,
+          "rPix8": 0.1701388888888889,
+          "rComp8": 0.6834254143646409,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.036511905531340455
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 2631,
+          "speckComps4": 2032,
+          "speckPix4": 2434,
+          "comps8": 1889,
+          "speckComps8": 1295,
+          "speckPix8": 1644,
+          "rPix4": 0.2641059027777778,
+          "rComp4": 0.7723299125807678,
+          "rPix8": 0.17838541666666666,
+          "rComp8": 0.6855479089465325,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.03602683072277095
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 96.88,
+          "rComp4DropPct": 88.74,
+          "rPix4DropPct": 97.01,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 96.91,
+          "rComp4DropPct": 88.88,
+          "rPix4DropPct": 97.07,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 97.05,
+          "rComp4DropPct": 88.95,
+          "rPix4DropPct": 97.17,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "auto32",
+      "category": "anime",
+      "cn": "高反差动漫",
+      "palette": [
+        "#1e2362",
+        "#29286e",
+        "#21174d",
+        "#0f0f40",
+        "#473b7b",
+        "#c4bbd3",
+        "#fa764a",
+        "#68497a",
+        "#e6b4b3",
+        "#302654",
+        "#cec6db",
+        "#e76550",
+        "#9b4c60",
+        "#a77488",
+        "#bbadc6",
+        "#73355d",
+        "#fe8f4d",
+        "#8a80a6",
+        "#854b68",
+        "#cd5f5c",
+        "#51335f",
+        "#77678b",
+        "#a099b9",
+        "#ffbcae",
+        "#b75659",
+        "#cc2b33",
+        "#da9f9c",
+        "#be8691",
+        "#e8e0f2",
+        "#a12d2a",
+        "#780225",
+        "#45112a"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckComponents": 1475,
+          "components": 1819,
+          "opaquePixels": 9216,
+          "speckPixels": 1711
+        },
+        "speckAfter": {
+          "speckComponents": 104,
+          "components": 439,
+          "opaquePixels": 9216,
+          "speckPixels": 117
+        },
+        "finalSpeck4": {
+          "speckComponents": 84,
+          "components": 469,
+          "opaquePixels": 9216,
+          "speckPixels": 88
+        },
+        "finalSpeck8": {
+          "speckComponents": 0,
+          "components": 357,
+          "opaquePixels": 9216,
+          "speckPixels": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 469,
+          "speckComps4": 84,
+          "speckPix4": 88,
+          "comps8": 357,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.009548611111111112,
+          "rComp4": 0.1791044776119403,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.04974543061121104
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 2217,
+          "speckComps4": 1767,
+          "speckPix4": 2120,
+          "comps8": 1524,
+          "speckComps8": 1043,
+          "speckPix8": 1310,
+          "rPix4": 0.2300347222222222,
+          "rComp4": 0.79702300405954,
+          "rPix8": 0.1421440972222222,
+          "rComp8": 0.6843832020997376,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.030561847090730232
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 2159,
+          "speckComps4": 1722,
+          "speckPix4": 2066,
+          "comps8": 1498,
+          "speckComps8": 1051,
+          "speckPix8": 1313,
+          "rPix4": 0.2241753472222222,
+          "rComp4": 0.7975914775358962,
+          "rPix8": 0.14246961805555555,
+          "rComp8": 0.7016021361815754,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.030633902299742426
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 2286,
+          "speckComps4": 1874,
+          "speckPix4": 2217,
+          "comps8": 1691,
+          "speckComps8": 1247,
+          "speckPix8": 1553,
+          "rPix4": 0.24055989583333334,
+          "rComp4": 0.8197725284339458,
+          "rPix8": 0.1685112847222222,
+          "rComp8": 0.7374334713187463,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.030953621136449436
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 95.25,
+          "rComp4DropPct": 77.53,
+          "rPix4DropPct": 95.85,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 95.12,
+          "rComp4DropPct": 77.54,
+          "rPix4DropPct": 95.74,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 95.52,
+          "rComp4DropPct": 78.15,
+          "rPix4DropPct": 96.03,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "auto32",
+      "category": "interior",
+      "cn": "低饱和室内",
+      "palette": [
+        "#f5ebe6",
+        "#faf0ec",
+        "#463423",
+        "#32271b",
+        "#4c3825",
+        "#d2bcb2",
+        "#8d7559",
+        "#876d4d",
+        "#3e2a17",
+        "#f0e5df",
+        "#c6afa3",
+        "#b4a6aa",
+        "#7c6442",
+        "#927c66",
+        "#544130",
+        "#1a1913",
+        "#aa9b99",
+        "#dbcfcc",
+        "#6d5738",
+        "#998781",
+        "#bea38c",
+        "#b89774",
+        "#5e4a34",
+        "#a3928b",
+        "#887d7c",
+        "#242018",
+        "#e4d8d3",
+        "#7c716f",
+        "#d4c6c5",
+        "#5e544f",
+        "#6c625c",
+        "#a98357"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckComponents": 1162,
+          "components": 1518,
+          "speckPixels": 1361,
+          "opaquePixels": 9216
+        },
+        "speckAfter": {
+          "speckComponents": 57,
+          "components": 401,
+          "speckPixels": 75,
+          "opaquePixels": 9216
+        },
+        "finalSpeck4": {
+          "speckComponents": 30,
+          "components": 430,
+          "speckPixels": 35,
+          "opaquePixels": 9216
+        },
+        "finalSpeck8": {
+          "speckComponents": 1,
+          "components": 373,
+          "speckPixels": 1,
+          "opaquePixels": 9216
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 430,
+          "speckComps4": 30,
+          "speckPix4": 35,
+          "comps8": 373,
+          "speckComps8": 1,
+          "speckPix8": 1,
+          "rPix4": 0.0037977430555555555,
+          "rComp4": 0.06976744186046512,
+          "rPix8": 0.00010850694444444444,
+          "rComp8": 0.002680965147453083,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.03445354330232458
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 1655,
+          "speckComps4": 1225,
+          "speckPix4": 1503,
+          "comps8": 1443,
+          "speckComps8": 1017,
+          "speckPix8": 1276,
+          "rPix4": 0.1630859375,
+          "rComp4": 0.7401812688821753,
+          "rPix8": 0.1384548611111111,
+          "rComp8": 0.7047817047817048,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.015923990646071987
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 1657,
+          "speckComps4": 1241,
+          "speckPix4": 1522,
+          "comps8": 1458,
+          "speckComps8": 1047,
+          "speckPix8": 1313,
+          "rPix4": 0.16514756944444445,
+          "rComp4": 0.7489438744719372,
+          "rPix8": 0.14246961805555555,
+          "rComp8": 0.7181069958847737,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.015854053726683706
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 1744,
+          "speckComps4": 1330,
+          "speckPix4": 1595,
+          "comps8": 1509,
+          "speckComps8": 1116,
+          "speckPix8": 1390,
+          "rPix4": 0.1730685763888889,
+          "rComp4": 0.7626146788990825,
+          "rPix8": 0.1508246527777778,
+          "rComp8": 0.7395626242544732,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.015452666572162821
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 97.55,
+          "rComp4DropPct": 90.57,
+          "rPix4DropPct": 97.67,
+          "rPix8DropPct": 99.92
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 97.58,
+          "rComp4DropPct": 90.68,
+          "rPix4DropPct": 97.7,
+          "rPix8DropPct": 99.92
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 97.74,
+          "rComp4DropPct": 90.85,
+          "rPix4DropPct": 97.81,
+          "rPix8DropPct": 99.93
+        }
+      }
+    },
+    {
+      "cond": "auto32",
+      "category": "blender_render",
+      "cn": "Blender 3D 渲染帧",
+      "palette": [
+        "#635b8a",
+        "#3c2e4b",
+        "#463454",
+        "#584264",
+        "#332841",
+        "#4e3c5d",
+        "#555170",
+        "#6a4b7e",
+        "#4b4e67",
+        "#644676",
+        "#4ddeff",
+        "#5eeeff",
+        "#ebc451",
+        "#b59d56",
+        "#567cb4",
+        "#49638d",
+        "#fda072",
+        "#ea62a9",
+        "#fdcf6e",
+        "#3fcee1",
+        "#f3b16f",
+        "#656571",
+        "#9095a8",
+        "#9ba394",
+        "#b2b468",
+        "#da9561",
+        "#b58fd3",
+        "#d0e697",
+        "#a0df86",
+        "#81cf83",
+        "#bbc788",
+        "#cf5e88"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckPixels": 232,
+          "components": 285,
+          "opaquePixels": 9216,
+          "speckComponents": 201
+        },
+        "speckAfter": {
+          "speckPixels": 4,
+          "components": 85,
+          "opaquePixels": 9216,
+          "speckComponents": 4
+        },
+        "finalSpeck4": {
+          "speckPixels": 4,
+          "components": 113,
+          "opaquePixels": 9216,
+          "speckComponents": 4
+        },
+        "finalSpeck8": {
+          "speckPixels": 0,
+          "components": 97,
+          "opaquePixels": 9216,
+          "speckComponents": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 113,
+          "speckComps4": 4,
+          "speckPix4": 4,
+          "comps8": 97,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.00043402777777777775,
+          "rComp4": 0.035398230088495575,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.023297062198704845
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 517,
+          "speckComps4": 378,
+          "speckPix4": 437,
+          "comps8": 354,
+          "speckComps8": 221,
+          "speckPix8": 275,
+          "rPix4": 0.047417534722222224,
+          "rComp4": 0.7311411992263056,
+          "rPix8": 0.029839409722222224,
+          "rComp8": 0.6242937853107344,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.019550995434428217
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 434,
+          "speckComps4": 321,
+          "speckPix4": 360,
+          "comps8": 307,
+          "speckComps8": 198,
+          "speckPix8": 233,
+          "rPix4": 0.0390625,
+          "rComp4": 0.7396313364055299,
+          "rPix8": 0.025282118055555556,
+          "rComp8": 0.6449511400651465,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.0189645151829035
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 513,
+          "speckComps4": 396,
+          "speckPix4": 451,
+          "comps8": 359,
+          "speckComps8": 254,
+          "speckPix8": 308,
+          "rPix4": 0.04893663194444445,
+          "rComp4": 0.7719298245614035,
+          "rPix8": 0.03342013888888889,
+          "rComp8": 0.7075208913649025,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.019036330636852797
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 98.94,
+          "rComp4DropPct": 95.16,
+          "rPix4DropPct": 99.08,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 98.75,
+          "rComp4DropPct": 95.21,
+          "rPix4DropPct": 98.89,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 98.99,
+          "rComp4DropPct": 95.41,
+          "rPix4DropPct": 99.11,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "portrait",
+      "cn": "人像",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "opaquePixels": 9216,
+          "speckComponents": 387,
+          "components": 580,
+          "speckPixels": 472
+        },
+        "speckAfter": {
+          "opaquePixels": 9216,
+          "speckComponents": 34,
+          "components": 210,
+          "speckPixels": 42
+        },
+        "finalSpeck4": {
+          "opaquePixels": 9216,
+          "speckComponents": 32,
+          "components": 225,
+          "speckPixels": 39
+        },
+        "finalSpeck8": {
+          "opaquePixels": 9216,
+          "speckComponents": 0,
+          "components": 165,
+          "speckPixels": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 225,
+          "speckComps4": 32,
+          "speckPix4": 39,
+          "comps8": 165,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.004231770833333333,
+          "rComp4": 0.14222222222222222,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.10129677575329626
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 454,
+          "speckComps4": 231,
+          "speckPix4": 292,
+          "comps8": 274,
+          "speckComps8": 106,
+          "speckPix8": 142,
+          "rPix4": 0.031684027777777776,
+          "rComp4": 0.5088105726872246,
+          "rPix8": 0.015407986111111112,
+          "rComp8": 0.38686131386861317,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11613896395236452
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 348,
+          "speckComps4": 197,
+          "speckPix4": 258,
+          "comps8": 229,
+          "speckComps8": 109,
+          "speckPix8": 146,
+          "rPix4": 0.027994791666666668,
+          "rComp4": 0.5660919540229885,
+          "rPix8": 0.015842013888888888,
+          "rComp8": 0.4759825327510917,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11028601724866859
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 404,
+          "speckComps4": 245,
+          "speckPix4": 302,
+          "comps8": 258,
+          "speckComps8": 130,
+          "speckPix8": 163,
+          "rPix4": 0.032769097222222224,
+          "rComp4": 0.6064356435643564,
+          "rPix8": 0.017686631944444444,
+          "rComp8": 0.5038759689922481,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11000460160627833
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 86.15,
+          "rComp4DropPct": 72.05,
+          "rPix4DropPct": 86.64,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 83.76,
+          "rComp4DropPct": 74.88,
+          "rPix4DropPct": 84.88,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 86.94,
+          "rComp4DropPct": 76.55,
+          "rPix4DropPct": 87.09,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "landscape",
+      "cn": "风景建筑",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckComponents": 1096,
+          "opaquePixels": 9216,
+          "components": 1390,
+          "speckPixels": 1292
+        },
+        "speckAfter": {
+          "speckComponents": 51,
+          "opaquePixels": 9216,
+          "components": 318,
+          "speckPixels": 58
+        },
+        "finalSpeck4": {
+          "speckComponents": 25,
+          "opaquePixels": 9216,
+          "components": 319,
+          "speckPixels": 28
+        },
+        "finalSpeck8": {
+          "speckComponents": 0,
+          "opaquePixels": 9216,
+          "components": 272,
+          "speckPixels": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 319,
+          "speckComps4": 25,
+          "speckPix4": 28,
+          "comps8": 272,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.0030381944444444445,
+          "rComp4": 0.07836990595611286,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.18186947914863924
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 996,
+          "speckComps4": 621,
+          "speckPix4": 770,
+          "comps8": 590,
+          "speckComps8": 305,
+          "speckPix8": 393,
+          "rPix4": 0.08355034722222222,
+          "rComp4": 0.6234939759036144,
+          "rPix8": 0.042643229166666664,
+          "rComp8": 0.5169491525423728,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.18858954906511477
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 799,
+          "speckComps4": 507,
+          "speckPix4": 615,
+          "comps8": 485,
+          "speckComps8": 268,
+          "speckPix8": 331,
+          "rPix4": 0.06673177083333333,
+          "rComp4": 0.6345431789737171,
+          "rPix8": 0.03591579861111111,
+          "rComp8": 0.5525773195876289,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.18931157144608823
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 958,
+          "speckComps4": 656,
+          "speckPix4": 788,
+          "comps8": 611,
+          "speckComps8": 380,
+          "speckPix8": 464,
+          "rPix4": 0.08550347222222222,
+          "rComp4": 0.6847599164926931,
+          "rPix8": 0.050347222222222224,
+          "rComp8": 0.6219312602291326,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.18882671159738368
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 95.97,
+          "rComp4DropPct": 87.43,
+          "rPix4DropPct": 96.36,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 95.07,
+          "rComp4DropPct": 87.65,
+          "rPix4DropPct": 95.45,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 96.19,
+          "rComp4DropPct": 88.56,
+          "rPix4DropPct": 96.45,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "still_life",
+      "cn": "静物",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckPixels": 1621,
+          "speckComponents": 1345,
+          "components": 1787,
+          "opaquePixels": 9216
+        },
+        "speckAfter": {
+          "speckPixels": 60,
+          "speckComponents": 51,
+          "components": 445,
+          "opaquePixels": 9216
+        },
+        "finalSpeck4": {
+          "speckPixels": 42,
+          "speckComponents": 37,
+          "components": 502,
+          "opaquePixels": 9216
+        },
+        "finalSpeck8": {
+          "speckPixels": 0,
+          "speckComponents": 0,
+          "components": 434,
+          "opaquePixels": 9216
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 502,
+          "speckComps4": 37,
+          "speckPix4": 42,
+          "comps8": 434,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.004557291666666667,
+          "rComp4": 0.07370517928286853,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.1215503710539681
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 1140,
+          "speckComps4": 759,
+          "speckPix4": 952,
+          "comps8": 785,
+          "speckComps8": 432,
+          "speckPix8": 565,
+          "rPix4": 0.1032986111111111,
+          "rComp4": 0.6657894736842105,
+          "rPix8": 0.06130642361111111,
+          "rComp8": 0.5503184713375796,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11757216928614961
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 1275,
+          "speckComps4": 906,
+          "speckPix4": 1124,
+          "comps8": 864,
+          "speckComps8": 522,
+          "speckPix8": 674,
+          "rPix4": 0.12196180555555555,
+          "rComp4": 0.7105882352941176,
+          "rPix8": 0.07313368055555555,
+          "rComp8": 0.6041666666666666,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11689717522287951
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 1349,
+          "speckComps4": 970,
+          "speckPix4": 1194,
+          "comps8": 952,
+          "speckComps8": 604,
+          "speckPix8": 774,
+          "rPix4": 0.12955729166666666,
+          "rComp4": 0.7190511489992587,
+          "rPix8": 0.083984375,
+          "rComp8": 0.634453781512605,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.11647526195275976
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 95.13,
+          "rComp4DropPct": 88.93,
+          "rPix4DropPct": 95.59,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 95.92,
+          "rComp4DropPct": 89.63,
+          "rPix4DropPct": 96.26,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 96.19,
+          "rComp4DropPct": 89.75,
+          "rPix4DropPct": 96.48,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "anime",
+      "cn": "高反差动漫",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "opaquePixels": 9216,
+          "speckPixels": 960,
+          "speckComponents": 837,
+          "components": 1041
+        },
+        "speckAfter": {
+          "opaquePixels": 9216,
+          "speckPixels": 63,
+          "speckComponents": 59,
+          "components": 245
+        },
+        "finalSpeck4": {
+          "opaquePixels": 9216,
+          "speckPixels": 43,
+          "speckComponents": 41,
+          "components": 266
+        },
+        "finalSpeck8": {
+          "opaquePixels": 9216,
+          "speckPixels": 0,
+          "speckComponents": 0,
+          "components": 210
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 266,
+          "speckComps4": 41,
+          "speckPix4": 43,
+          "comps8": 210,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.004665798611111111,
+          "rComp4": 0.15413533834586465,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.15303441694991587
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 992,
+          "speckComps4": 648,
+          "speckPix4": 787,
+          "comps8": 564,
+          "speckComps8": 303,
+          "speckPix8": 382,
+          "rPix4": 0.08539496527777778,
+          "rComp4": 0.6532258064516129,
+          "rPix8": 0.041449652777777776,
+          "rComp8": 0.5372340425531915,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.16606741409397938
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 950,
+          "speckComps4": 684,
+          "speckPix4": 811,
+          "comps8": 581,
+          "speckComps8": 356,
+          "speckPix8": 445,
+          "rPix4": 0.08799913194444445,
+          "rComp4": 0.72,
+          "rPix8": 0.048285590277777776,
+          "rComp8": 0.612736660929432,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.16705281210850367
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 1085,
+          "speckComps4": 819,
+          "speckPix4": 967,
+          "comps8": 693,
+          "speckComps8": 464,
+          "speckPix8": 572,
+          "rPix4": 0.10492621527777778,
+          "rComp4": 0.7548387096774194,
+          "rPix8": 0.062065972222222224,
+          "rComp8": 0.6695526695526696,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.16678198467240887
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 93.67,
+          "rComp4DropPct": 76.4,
+          "rPix4DropPct": 94.54,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 94.01,
+          "rComp4DropPct": 78.59,
+          "rPix4DropPct": 94.7,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 94.99,
+          "rComp4DropPct": 79.58,
+          "rPix4DropPct": 95.55,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "interior",
+      "cn": "低饱和室内",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 120,
+        "y": 0,
+        "w": 720,
+        "h": 720
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "speckComponents": 556,
+          "opaquePixels": 9216,
+          "components": 724,
+          "speckPixels": 682
+        },
+        "speckAfter": {
+          "speckComponents": 35,
+          "opaquePixels": 9216,
+          "components": 194,
+          "speckPixels": 38
+        },
+        "finalSpeck4": {
+          "speckComponents": 30,
+          "opaquePixels": 9216,
+          "components": 232,
+          "speckPixels": 31
+        },
+        "finalSpeck8": {
+          "speckComponents": 0,
+          "opaquePixels": 9216,
+          "components": 202,
+          "speckPixels": 0
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 232,
+          "speckComps4": 30,
+          "speckPix4": 31,
+          "comps8": 202,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.003363715277777778,
+          "rComp4": 0.12931034482758622,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.1397514551986194
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 673,
+          "speckComps4": 364,
+          "speckPix4": 459,
+          "comps8": 455,
+          "speckComps8": 195,
+          "speckPix8": 261,
+          "rPix4": 0.0498046875,
+          "rComp4": 0.5408618127786032,
+          "rPix8": 0.0283203125,
+          "rComp8": 0.42857142857142855,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.1485440206589064
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 483,
+          "speckComps4": 277,
+          "speckPix4": 369,
+          "comps8": 358,
+          "speckComps8": 182,
+          "speckPix8": 258,
+          "rPix4": 0.0400390625,
+          "rComp4": 0.5734989648033126,
+          "rPix8": 0.027994791666666668,
+          "rComp8": 0.5083798882681564,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.14892941600377668
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 534,
+          "speckComps4": 340,
+          "speckPix4": 441,
+          "comps8": 383,
+          "speckComps8": 211,
+          "speckPix8": 291,
+          "rPix4": 0.0478515625,
+          "rComp4": 0.6367041198501873,
+          "rPix8": 0.031575520833333336,
+          "rComp8": 0.5509138381201044,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.14900656775217744
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 91.76,
+          "rComp4DropPct": 76.09,
+          "rPix4DropPct": 93.25,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 89.17,
+          "rComp4DropPct": 77.45,
+          "rPix4DropPct": 91.6,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 91.18,
+          "rComp4DropPct": 79.69,
+          "rPix4DropPct": 92.97,
+          "rPix8DropPct": 100
+        }
+      }
+    },
+    {
+      "cond": "endesga32",
+      "category": "blender_render",
+      "cn": "Blender 3D 渲染帧",
+      "palette": [
+        "be4a2f",
+        "d77643",
+        "ead4aa",
+        "e4a672",
+        "b86f50",
+        "733e39",
+        "3e2731",
+        "a22633",
+        "e43b44",
+        "f77622",
+        "feae34",
+        "fee761",
+        "63c74d",
+        "3e8948",
+        "265c42",
+        "193c3e",
+        "124e89",
+        "0099db",
+        "2ce8f5",
+        "ffffff",
+        "c0cbdc",
+        "8b9bb4",
+        "5a6988",
+        "3a4466",
+        "262b44",
+        "181425",
+        "ff0044",
+        "68386c",
+        "b55088",
+        "f6757a",
+        "e8b796",
+        "c28569"
+      ],
+      "paletteSize": 32,
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "radiusUsed": 4,
+      "stages": [
+        "adjust",
+        "kuwahara",
+        "saturation",
+        "edge_mask",
+        "pixelate",
+        "quantize",
+        "despeckle",
+        "selout",
+        "despeckle_polish"
+      ],
+      "determinism": {
+        "pixelIdentical": true,
+        "paletteIdentical": true
+      },
+      "nearestPreviewsVerified": true,
+      "internalSpeck": {
+        "speckBefore": {
+          "opaquePixels": 9216,
+          "speckComponents": 149,
+          "speckPixels": 171,
+          "components": 198
+        },
+        "speckAfter": {
+          "opaquePixels": 9216,
+          "speckComponents": 11,
+          "speckPixels": 11,
+          "components": 57
+        },
+        "finalSpeck4": {
+          "opaquePixels": 9216,
+          "speckComponents": 11,
+          "speckPixels": 11,
+          "components": 84
+        },
+        "finalSpeck8": {
+          "opaquePixels": 9216,
+          "speckComponents": 0,
+          "speckPixels": 0,
+          "components": 57
+        }
+      },
+      "metricsByMethod": {
+        "g7": {
+          "opaque": 9216,
+          "comps4": 84,
+          "speckComps4": 11,
+          "speckPix4": 11,
+          "comps8": 57,
+          "speckComps8": 0,
+          "speckPix8": 0,
+          "rPix4": 0.001193576388888889,
+          "rComp4": 0.13095238095238096,
+          "rPix8": 0,
+          "rComp8": 0,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.14325749201233073
+        },
+        "im_fs": {
+          "opaque": 9216,
+          "comps4": 334,
+          "speckComps4": 193,
+          "speckPix4": 249,
+          "comps8": 205,
+          "speckComps8": 105,
+          "speckPix8": 134,
+          "rPix4": 0.027018229166666668,
+          "rComp4": 0.5778443113772455,
+          "rPix8": 0.014539930555555556,
+          "rComp8": 0.5121951219512195,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.1560264071805932
+        },
+        "im_nodither": {
+          "opaque": 9216,
+          "comps4": 154,
+          "speckComps4": 119,
+          "speckPix4": 152,
+          "comps8": 92,
+          "speckComps8": 63,
+          "speckPix8": 78,
+          "rPix4": 0.016493055555555556,
+          "rComp4": 0.7727272727272727,
+          "rPix8": 0.008463541666666666,
+          "rComp8": 0.6847826086956522,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.15967722036794935
+        },
+        "lospec_box": {
+          "opaque": 9216,
+          "comps4": 172,
+          "speckComps4": 127,
+          "speckPix4": 154,
+          "comps8": 108,
+          "speckComps8": 74,
+          "speckPix8": 94,
+          "rPix4": 0.016710069444444444,
+          "rComp4": 0.7383720930232558,
+          "rPix8": 0.010199652777777778,
+          "rComp8": 0.6851851851851852,
+          "subsetOk": true,
+          "meanOklabDEvsLanczos": 0.15977002251337527
+        }
+      },
+      "dropRatesVsBaselines": {
+        "im_fs": {
+          "speckComps4CountDropPct": 94.3,
+          "rComp4DropPct": 77.34,
+          "rPix4DropPct": 95.58,
+          "rPix8DropPct": 100
+        },
+        "im_nodither": {
+          "speckComps4CountDropPct": 90.76,
+          "rComp4DropPct": 83.05,
+          "rPix4DropPct": 92.76,
+          "rPix8DropPct": 100
+        },
+        "lospec_box": {
+          "speckComps4CountDropPct": 91.34,
+          "rComp4DropPct": 82.26,
+          "rPix4DropPct": 92.86,
+          "rPix8DropPct": 100
+        }
+      }
+    }
+  ]
+}

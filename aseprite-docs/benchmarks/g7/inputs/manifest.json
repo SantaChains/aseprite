@@ -1,0 +1,72 @@
+[
+  {
+    "id": "portrait",
+    "cn": "人像",
+    "title": "Lorem Picsum photo #1027 by Roksolana Zasiadko",
+    "author": "Roksolana Zasiadko",
+    "license": "Unsplash License (via Lorem Picsum)",
+    "pageUrl": "https://unsplash.com/photos/LyeduBb2Auk",
+    "sourceDownloadUrl": "https://picsum.photos/id/1027/960/720",
+    "localFile": "inputs/portrait.png",
+    "sha256": "b4f2a927aa8f95daee68e4751b991fa04f005e092f9ad28b51897de1ed9e642f",
+    "localResolution": "960x720"
+  },
+  {
+    "id": "landscape",
+    "cn": "风景建筑",
+    "title": "Lorem Picsum photo #188 by Wojtek Witkowski",
+    "author": "Wojtek Witkowski",
+    "license": "Unsplash License (via Lorem Picsum)",
+    "pageUrl": "https://unsplash.com/photos/1fpyA_z2woY",
+    "sourceDownloadUrl": "https://picsum.photos/id/188/960/720",
+    "localFile": "inputs/landscape.png",
+    "sha256": "40826225196032d53f2c8b035aa61ad131423ef75b7ee6d4e5d9cb0665b42f0c",
+    "localResolution": "960x720"
+  },
+  {
+    "id": "still_life",
+    "cn": "静物",
+    "title": "Lorem Picsum photo #292 by Webvilla",
+    "author": "Webvilla",
+    "license": "Unsplash License (via Lorem Picsum)",
+    "pageUrl": "https://unsplash.com/photos/hv1MrBzGGNY",
+    "sourceDownloadUrl": "https://picsum.photos/id/292/960/720",
+    "localFile": "inputs/still_life.png",
+    "sha256": "52121165716bdc48f9a6d46ce8769759ba12c33027a52e605744e4d48f7edb08",
+    "localResolution": "960x720"
+  },
+  {
+    "id": "anime",
+    "cn": "高反差动漫",
+    "title": "原创赛璐璐动漫少女（ImageGen 生成测试图，非版权角色）",
+    "author": "ImageGen (AI-generated)",
+    "license": "本基准自建测试图",
+    "pageUrl": "",
+    "localFile": "inputs/anime.png",
+    "sha256": "aa83da13b3e13090492b60c18e3e3c16b7a47e5d3af860a61a01f3d605ef8dbd",
+    "localResolution": "960x720"
+  },
+  {
+    "id": "interior",
+    "cn": "低饱和室内",
+    "title": "Lorem Picsum photo #445 by Aleksi Tappura",
+    "author": "Aleksi Tappura",
+    "license": "Unsplash License (via Lorem Picsum)",
+    "pageUrl": "https://unsplash.com/photos/mCg0ZgD7BgU",
+    "sourceDownloadUrl": "https://picsum.photos/id/445/960/720",
+    "localFile": "inputs/interior.png",
+    "sha256": "f39e9bf82c91adcabf54fb595daf6699d89fca020a6beaf2872ab098e5bb00e1",
+    "localResolution": "960x720"
+  },
+  {
+    "id": "blender_render",
+    "cn": "Blender 3D 渲染帧",
+    "title": "Crystal cluster Blender Cycles GI render (256x256, repo try/blender-aseprite-mcp/render_raw.png)",
+    "author": "本仓库 Blender Cycles 实测自渲（程序化晶体簇场景）",
+    "license": "本项目自渲产物",
+    "pageUrl": "",
+    "localFile": "inputs/blender_render.png",
+    "sha256": "e3275f484ff9b1ef834c9ea8c25460da84781dcbe5f28111fa296720dd52802c",
+    "localResolution": "256x256"
+  }
+]

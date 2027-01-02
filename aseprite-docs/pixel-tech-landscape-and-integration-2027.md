@@ -1119,6 +1119,23 @@ AI 路线解决的是「内容重绘与语义风格化」（例如把一张复�
 
 ---
 
+#### §16.3 G7 落地记录（2027-01-02，照片/渲染图转像素管线，已独立提交未 push）
+
+| 提交 | 哈希 | 覆盖内容 | 实测关键指标 |
+|---|---|---|---|
+| M1 | `4081e04ae` | C++ 内核链与独立原语：`fxd.kuwahara`（SAT 加速 classic/generalized）、`fxd.clahe`（CIELAB L*，链内 `clipLimit≤2`）、DoG 梯度掩码、OkLCh `gamutMapOklch`、Selout（含精确色连通块防孤点守卫）、`fxd.pixelize_photo` 线性链 + 内核单测 | `test-fx-op.bat` 全绿；合成图 4 连通碎点像素比 0.1396→0.0000 |
+| M2 | `c6cd4ae98` | MCP `pixelize_image` 工具（`file`/`layer`/`palette`/`palette_preset`/`max_colors`、全套 snake_case 阶段参数、1× PNG + 精确 4× NEAREST 预览、防覆盖输入、跨调用幂等断言）+ Lua API 快照/文档/Luacheck | 默认工具数 **90**（+`run_lua` **91**）；`npm run check` 42 文件 / 312 用例全绿；core 27 工具预算不变 |
+| 修复 | `3ecce04b0` | ⑦多趟不动点 despeckle（`despecklePasses`）与 Selout 后防切桥孤岛抛光（`despecklePolish`），修复 Selout 长链切断未改动像素造成的「新孤岛」 | 首轮 12 组全部 ≥77.2% 碎块指标下降，但**盲评仅 2.875 vs 基线 4.000**（暴露 Goodhart 失真，见下） |
+| 调优 | `a378262bc` | 基于盲评与阶段消融重定 `pixelize_photo` **管线专属默认值**（独立算子默认全部不动）：`contrast=0.05, clipLimit=0`（关局部 CLAHE 防肤色斑驳）、`kuwaharaRadius=4`、`pixelMode="kcentroid"`、`lweight=1.2`、`despecklePasses=2`、收敛版 Selout（`dogThreshold=0.5, stepL=0.06, minContrast=0.08`）；Lua 默认值统一从 `PixelizePhotoParams` 读取防漂移 | **12/12 组 × 对全部三家基线 × 三种口径（碎块数量 / `rComp4` 占比 / `rPix4` 像素比）全部 ≥70%**（最小分别为 **83.8% / 72.0% / 84.9%**）；`subsetOk` 与跨进程幂等 100% 通过；盲评均分 **2.875 → 3.583** |
+
+诚实校准记录（不藏缺陷）：
+- **碎点指标的 Goodhart 陷阱**：96×96 下真实小五官（2px 红瞳、眼神光）本身就是面积 ≤2 的精确色连通块；纯 CCL 指标还重罚无抖动基线在平滑色带边界的自然 1–2px 色块。旧默认靠抹掉这些细节把指标刷到 90%+，盲评却 5/6 类输给基线。因此本管线**改默认值并明确按用途开放 `min_area` / `despeckle` / `selout` / `kuwahara` 开关**，不用单一碎点数定义「画质好」。
+- **盲评终值与残余短板**：评分主体为多模态视觉模型单人盲评（非真人评审团，拆盲前分数先落盘再读 key），均分 G7 **3.583** vs IM-FS **3.917** / IM 无抖动 **3.958** / Lospec **3.875**；人像（4.00）与风景（4.00）追平最佳，但**动漫（2.50）与室内（3.00）仍低于基线**。单因子矩阵证实动漫红瞳丢失是 `kuwahara(r=4)` 预平滑与后段清理叠加的交互结果，报告 §6.2 给出了亲测能保红瞳的显式配方（关 `kuwahara` 与 `selout`、`box` 降采样、`min_area=2`），代价是不再满足碎块 ≥70% 降幅。
+- 完整报告与可复现素材：`aseprite-docs/g7-pixelize-photo-benchmark-2027.md`、`aseprite-docs/benchmarks/g7/`（6 类输入含作者/许可证/SHA-256、12 组带标签大图、盲排图、两轮拆盲前后评分 JSON、可重跑脚本）。
+- 当前门禁终值：默认内建工具 **90**（含 opt-in `run_lua` 为 **91**），`fxd.listOps()` 新增 `kuwahara`/`clahe`/`pixelize_photo`；参数总数 **524**（含 opt-in，`.describe()` 覆盖 100%）；core **27** 工具 / **34,435 B** 预算不变；Luacheck **206 片段 / 210 文件** 0 告警；上游 C++ 文件零修改（改动仅在 `src/fork/`、Lua API 与 MCP/文档）。
+
+---
+
 ## 附录 A：论文、规范与开源资源分类索引（核实清单）
 
 > 说明：以下仓库名称与域名均经本次多源检索与补充核实。凡在社区流传但核实后**不存在或名不副实**的名字，专门列在 A.4「辟谣与误传清单」，防止后续开发者或 AI 再去搜不存在的仓库而浪费时间。

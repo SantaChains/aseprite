@@ -1,0 +1,500 @@
+{
+  "meta": {
+    "round": "final (pipeline defaults after tuning, commit a378262bc)",
+    "scorer": "WorkBuddy multimodal vision model (Kimi-K3.2-Flash session model), single-rater blind review, NOT a human panel",
+    "date": "2027-01-02",
+    "condition": "final auto32 blind_sheet.png (Reference crop far left + anonymized Sample A/B/C/D with new shuffle seed, 96x96 at exact 4x NEAREST = 384x384)",
+    "blindKeyReadBeforeScoring": false,
+    "scale": "1-5 integers (5=best); dimensions: cleanliness, structure, color, pixelArt"
+  },
+  "meanScoresByMethod": {
+    "g7": {
+      "cleanliness": 3.5,
+      "structure": 3.5,
+      "color": 3.6666666666666665,
+      "pixelArt": 3.6666666666666665,
+      "overall": 3.583333333333333
+    },
+    "im_fs": {
+      "cleanliness": 4,
+      "structure": 4,
+      "color": 3.8333333333333335,
+      "pixelArt": 3.8333333333333335,
+      "overall": 3.916666666666667
+    },
+    "im_nodither": {
+      "cleanliness": 4,
+      "structure": 4,
+      "color": 4,
+      "pixelArt": 3.8333333333333335,
+      "overall": 3.9583333333333335
+    },
+    "lospec_box": {
+      "cleanliness": 3.8333333333333335,
+      "structure": 3.8333333333333335,
+      "color": 4,
+      "pixelArt": 3.8333333333333335,
+      "overall": 3.8750000000000004
+    }
+  },
+  "unblindedPerCategory": [
+    {
+      "cat": "portrait",
+      "letter": "A",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "五官清晰、卷发层次自然、皮肤过渡细腻"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "portrait",
+      "letter": "B",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 同级，肤色均匀"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "portrait",
+      "letter": "C",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 3,
+        "structure": 4,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "鼻影被压成一整块偏深且形状略硬的深棕块，颧骨与下颌明暗跳跃比 A/B 大，块感强但略生硬"
+      },
+      "overall": 3.25
+    },
+    {
+      "cat": "portrait",
+      "letter": "D",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A/B 接近"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "landscape",
+      "letter": "A",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 3,
+        "color": 4,
+        "pixelArt": 3,
+        "comment": "屋顶碎块被合并成大片块状拼图，小建筑细节有丢失，色块干净但涂抹感重"
+      },
+      "overall": 3.5
+    },
+    {
+      "cat": "landscape",
+      "letter": "B",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "屋顶排布与天际线清楚，色调贴合"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "landscape",
+      "letter": "C",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "landscape",
+      "letter": "D",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级，远处细节略柔"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "still_life",
+      "letter": "A",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱立体、香草背景柔和自然"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "still_life",
+      "letter": "B",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 5,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱切面高光与香草碎叶边缘锐利清晰，细节保留最好"
+      },
+      "overall": 4.25
+    },
+    {
+      "cat": "still_life",
+      "letter": "C",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 同级"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "still_life",
+      "letter": "D",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 3,
+        "structure": 3,
+        "color": 4,
+        "pixelArt": 3,
+        "comment": "洋葱下方出现一团不自然的黑褐斑块，周围胡椒粒被擦掉导致局部显得空一块"
+      },
+      "overall": 3.25
+    },
+    {
+      "cat": "anime",
+      "letter": "A",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳清晰、发色还原好"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "anime",
+      "letter": "B",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 2,
+        "structure": 2,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "双眼变成两条生硬的黑色粗横块，红色虹膜几乎消失，五官崩坏"
+      },
+      "overall": 2.5
+    },
+    {
+      "cat": "anime",
+      "letter": "C",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳可读，与 A 同级"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "anime",
+      "letter": "D",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 同级，略柔"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "interior",
+      "letter": "A",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "画面干净、桌垫与笔记本边缘清楚"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "interior",
+      "letter": "B",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "interior",
+      "letter": "C",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "interior",
+      "letter": "D",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 3,
+        "structure": 3,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "桌垫出现几块孤立的纯白色斑块、笔筒边缘过硬，色阶断层明显"
+      },
+      "overall": 3
+    },
+    {
+      "cat": "blender_render",
+      "letter": "A",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "晶体表面有细微纹理颗粒但棱面与底座清楚"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "blender_render",
+      "letter": "B",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "青色主晶体内有轻微斑块，整体干净"
+      },
+      "overall": 4
+    },
+    {
+      "cat": "blender_render",
+      "letter": "C",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 5,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "晶体内部最干净通透、棱面平整无杂点，底座几何边利落"
+      },
+      "overall": 4.25
+    },
+    {
+      "cat": "blender_render",
+      "letter": "D",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "干净通透，与 C 接近但晶体内有一点细斑"
+      },
+      "overall": 4
+    }
+  ],
+  "blindLetterMapping": [
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "A",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "B",
+      "method": "im_nodither"
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "C",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "D",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "A",
+      "method": "im_nodither"
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "B",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "C",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "D",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "A",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "B",
+      "method": "im_nodither"
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "C",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "D",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "A",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "B",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "C",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "D",
+      "method": "im_nodither"
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "A",
+      "method": "im_nodither"
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "B",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "C",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "D",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "A",
+      "method": "lospec_box"
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "B",
+      "method": "g7"
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "C",
+      "method": "im_fs"
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "D",
+      "method": "im_nodither"
+    }
+  ]
+}

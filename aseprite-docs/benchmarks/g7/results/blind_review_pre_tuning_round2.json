@@ -1,0 +1,540 @@
+{
+  "meta": {
+    "scorer": "WorkBuddy multimodal vision model (Claude-family / Kimi-K3.2-Flash session model), single-rater blind review, NOT a human panel",
+    "date": "2027-01-02",
+    "condition": "auto32 blind_sheet.png (Reference crop on far left + anonymized Sample A/B/C/D in shuffled order, each 96x96 shown at exact 4x NEAREST = 384x384)",
+    "blindKeyReadBeforeScoring": false,
+    "scale": "1-5 integers (5=best), four dimensions: cleanliness (no specks/blotches), structure (key features legible vs reference), color (palette fidelity to reference hue/lightness), pixelArt (clean pixel-art block feel, not noisy/dirty)",
+    "round": "pre-tuning (commit 3ecce04b0 defaults: contrast 0.10, clipLimit 1.6, pixelMode mode, lweight 0.35, despecklePasses 3, dogThreshold 0.30, stepL 0.09, minContrast 0.06)"
+  },
+  "meanScoresByMethod": {
+    "g7": {
+      "n": 6,
+      "cleanliness": 2.6666666666666665,
+      "structure": 3,
+      "color": 3,
+      "pixelArt": 2.8333333333333335,
+      "overall": 2.875
+    },
+    "im_fs": {
+      "n": 6,
+      "cleanliness": 4,
+      "structure": 4,
+      "color": 4,
+      "pixelArt": 4,
+      "overall": 4
+    },
+    "im_nodither": {
+      "n": 6,
+      "cleanliness": 4,
+      "structure": 4,
+      "color": 4,
+      "pixelArt": 4,
+      "overall": 4
+    },
+    "lospec_box": {
+      "n": 6,
+      "cleanliness": 4,
+      "structure": 4,
+      "color": 4,
+      "pixelArt": 4,
+      "overall": 4
+    }
+  },
+  "unblindedPerCategory": [
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "A",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "面部五官与卷发轮廓清晰，暗部略有细碎噪点但过渡自然"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "B",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，鼻梁与唇形可读，皮肤色块略平"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "C",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "整体与 B 几乎同级，色温略暖"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "portrait",
+      "letter": "D",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 2,
+        "structure": 3,
+        "color": 2,
+        "pixelArt": 2,
+        "comment": "面部与背景出现大面积深浅斑驳块，眼窝/鼻影被脏色块吞没"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "A",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "屋顶群与远处天际线层次分明，冷灰蓝色调贴合参考图"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "B",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，屋顶细节略柔，整体干净"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "C",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 3,
+        "structure": 2,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "大块补丁状色块取代屋顶细节，建筑轮廓被涂抹变形，像素画感粗糙"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "landscape",
+      "letter": "D",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A/B 接近，屋顶排布可读，远景略糊"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "A",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 5,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱切面纹理与香草边缘最锐利，胡椒粒清晰但散落感强"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "B",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱立体感到位，背景香草略糊成绿色团块"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "C",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级，色彩还原自然，局部细节稍柔"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "still_life",
+      "letter": "D",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱边缘干净，背景叶片细碎块比 A 稍明显"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "A",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳与发丝层次保留较好，领结与刀柄轮廓清楚，发丝内部略有细碎色块"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "B",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳清晰可读，脸部肤色均匀，整体略柔但稳定"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "C",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 2,
+        "structure": 2,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "红瞳被吞成两个黑斑（严重五官崩坏），头发被切成大块几何平面，刀身扭曲"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "anime",
+      "letter": "D",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "眼睛与发色还原较好，与 B 接近，轮廓略柔"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "A",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "笔记本屏幕、笔筒与鼠标形状清楚，木桌与百叶窗色调自然"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "B",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，桌垫边缘平直，画面干净"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "C",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级，屏幕内部色块略糊"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "interior",
+      "letter": "D",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 2,
+        "structure": 2,
+        "color": 2,
+        "pixelArt": 2,
+        "comment": "百叶窗与墙面大面积死白、笔筒与桌垫出现生硬黑色块和锯齿轮廓，严重色阶崩坏"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "A",
+      "method": "g7",
+      "scores": {
+        "cleanliness": 3,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 3,
+        "comment": "晶体与底座轮廓分明，底座有一圈描边，但青色主晶体内部有碎色斑点"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "B",
+      "method": "lospec_box",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "晶体棱面干净、青-黄-粉配色还原好，边缘清晰无杂点"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "C",
+      "method": "im_nodither",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 接近，晶体表面均匀干净，底座略柔"
+      }
+    },
+    {
+      "cond": "auto32",
+      "cat": "blender_render",
+      "letter": "D",
+      "method": "im_fs",
+      "scores": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "整体干净色块均匀，晶体右棱与 B/C 相近"
+      }
+    }
+  ],
+  "commentsPreUnblind": {
+    "portrait": {
+      "A": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "面部五官与卷发轮廓清晰，暗部略有细碎噪点但过渡自然"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，鼻梁与唇形可读，皮肤色块略平"
+      },
+      "C": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "整体与 B 几乎同级，色温略暖"
+      },
+      "D": {
+        "cleanliness": 2,
+        "structure": 3,
+        "color": 2,
+        "pixelArt": 2,
+        "comment": "面部与背景出现大面积深浅斑驳块，眼窝/鼻影被脏色块吞没"
+      }
+    },
+    "landscape": {
+      "A": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "屋顶群与远处天际线层次分明，冷灰蓝色调贴合参考图"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，屋顶细节略柔，整体干净"
+      },
+      "C": {
+        "cleanliness": 3,
+        "structure": 2,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "大块补丁状色块取代屋顶细节，建筑轮廓被涂抹变形，像素画感粗糙"
+      },
+      "D": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A/B 接近，屋顶排布可读，远景略糊"
+      }
+    },
+    "still_life": {
+      "A": {
+        "cleanliness": 4,
+        "structure": 5,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱切面纹理与香草边缘最锐利，胡椒粒清晰但散落感强"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱立体感到位，背景香草略糊成绿色团块"
+      },
+      "C": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级，色彩还原自然，局部细节稍柔"
+      },
+      "D": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "洋葱边缘干净，背景叶片细碎块比 A 稍明显"
+      }
+    },
+    "anime": {
+      "A": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳与发丝层次保留较好，领结与刀柄轮廓清楚，发丝内部略有细碎色块"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "红瞳清晰可读，脸部肤色均匀，整体略柔但稳定"
+      },
+      "C": {
+        "cleanliness": 2,
+        "structure": 2,
+        "color": 3,
+        "pixelArt": 3,
+        "comment": "红瞳被吞成两个黑斑（严重五官崩坏），头发被切成大块几何平面，刀身扭曲"
+      },
+      "D": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "眼睛与发色还原较好，与 B 接近，轮廓略柔"
+      }
+    },
+    "interior": {
+      "A": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "笔记本屏幕、笔筒与鼠标形状清楚，木桌与百叶窗色调自然"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 A 接近，桌垫边缘平直，画面干净"
+      },
+      "C": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 同级，屏幕内部色块略糊"
+      },
+      "D": {
+        "cleanliness": 2,
+        "structure": 2,
+        "color": 2,
+        "pixelArt": 2,
+        "comment": "百叶窗与墙面大面积死白、笔筒与桌垫出现生硬黑色块和锯齿轮廓，严重色阶崩坏"
+      }
+    },
+    "blender_render": {
+      "A": {
+        "cleanliness": 3,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 3,
+        "comment": "晶体与底座轮廓分明，底座有一圈描边，但青色主晶体内部有碎色斑点"
+      },
+      "B": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "晶体棱面干净、青-黄-粉配色还原好，边缘清晰无杂点"
+      },
+      "C": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "与 B 接近，晶体表面均匀干净，底座略柔"
+      },
+      "D": {
+        "cleanliness": 4,
+        "structure": 4,
+        "color": 4,
+        "pixelArt": 4,
+        "comment": "整体干净色块均匀，晶体右棱与 B/C 相近"
+      }
+    }
+  }
+}
