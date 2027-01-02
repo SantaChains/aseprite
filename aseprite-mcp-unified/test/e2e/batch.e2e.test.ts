@@ -339,6 +339,108 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(Object.values(at55.palette)).not.toContain("#00ff00ff");
       });
 
+      it("pixelize_image converts photo-like sprite deterministically into palette subset and NEAREST preview", async () => {
+        const src = join(dir, `${mode}-pixelize-photo-src.aseprite`);
+        expect((await call(mode, "create_sprite", { file: src, width: 128, height: 64, colorMode: "rgb" })).isError).toBeFalsy();
+        const seedScript = [
+          "local cel = spr.layers[1]:cel(spr.frames[1])",
+          "local img = Image(128, 64, ColorMode.RGB)",
+          "for y = 0, 63 do for x = 0, 127 do",
+          "  local blob = ((math.floor(x / 16) + math.floor(y / 12)) % 5)",
+          "  local n = ((x * 37 + y * 73 + (x * y) % 19) % 41) - 20",
+          "  local r = math.max(0, math.min(255, 40 + blob * 38 + n))",
+          "  local g = math.max(0, math.min(255, 55 + ((math.floor(x / 20)) % 4) * 35 + n))",
+          "  local b = math.max(0, math.min(255, 75 + ((math.floor(y / 16)) % 4) * 30 - n))",
+          "  if x % 17 == 0 or y % 23 == 0 then r = 18; g = 18; b = 24 end",
+          "  img:putPixel(x, y, app.pixelColor.rgba(r, g, b, 255))",
+          "end end",
+          "cel.image = img",
+          "spr:saveAs(spr.filename)",
+          "ok_result({ ok = true })",
+        ].join("\n");
+        const seeded = await runLuaTool.handler({ file: src, save: true, script: seedScript }, { backend: backends[mode] });
+        expect(seeded.isError, JSON.stringify(seeded)).toBeFalsy();
+        const srcBytesBefore = readFileSync(src);
+
+        const tool = tools.get("pixelize_image")!;
+        const callPix = (extra: Record<string, unknown>) =>
+          tool.handler({ file: src, ...extra }, { backend: backends[mode] });
+
+        const out1 = join(dir, `${mode}-pixelize-out1.png`);
+        const out2 = join(dir, `${mode}-pixelize-out2.png`);
+        const prev1 = join(dir, `${mode}-pixelize-prev1.png`);
+        const r1Raw = await callPix({ width: 32, height: 32, palette_preset: "dawnbringer16", output: out1, preview: prev1, preview_scale: 4 });
+        expect(r1Raw.isError, JSON.stringify(r1Raw)).toBeFalsy();
+        const r1 = parseText(r1Raw);
+        expect(r1.width).toBe(32);
+        expect(r1.height).toBe(32);
+        expect(r1.paletteSize).toBe(16);
+        expect(r1.paletteSubsetOk).toBe(true);
+        expect(r1.usedCount).toBeLessThanOrEqual(16);
+        expect(r1.palette).toEqual(expect.arrayContaining(r1.usedColors));
+        expect(r1.finalSpeck4.speckPixels).toBeLessThanOrEqual(r1.speckBefore.speckPixels);
+        expect(existsSync(out1) && existsSync(prev1)).toBe(true);
+
+        // Input file on disk must be completely untouched.
+        expect(readFileSync(src).equals(srcBytesBefore)).toBe(true);
+
+        // Second identical run -> pixel-identical 1x PNG; preview is exact 4x NEAREST blocks of 1x.
+        const r2 = parseText(await callPix({ width: 32, height: 32, palette_preset: "dawnbringer16", output: out2 }));
+        expect(r2.isError).toBeFalsy();
+        const checkScript = [
+          `local s1 = assert(app.open("${out1.replace(/\\/g, "/")}"))`,
+          `local s2 = assert(app.open("${out2.replace(/\\/g, "/")}"))`,
+          `local sp = assert(app.open("${prev1.replace(/\\/g, "/")}"))`,
+          "local function flat(s)",
+          "  local im = Image(s.width, s.height, ColorMode.RGB)",
+          "  im:drawSprite(s, 1)",
+          "  return im",
+          "end",
+          "local i1, i2, ip = flat(s1), flat(s2), flat(sp)",
+          "local same = (s1.width == s2.width and s1.height == s2.height)",
+          "if same then",
+          "  for y = 0, s1.height - 1 do for x = 0, s1.width - 1 do",
+          "    if i1:getPixel(x, y) ~= i2:getPixel(x, y) then same = false break end",
+          "  end end",
+          "end",
+          "local nearest = (sp.width == s1.width * 4 and sp.height == s1.height * 4)",
+          "if nearest then",
+          "  for y = 0, s1.height - 1 do for x = 0, s1.width - 1 do",
+          "    local v = i1:getPixel(x, y)",
+          "    for dy = 0, 3 do for dx = 0, 3 do",
+          "      if ip:getPixel(x * 4 + dx, y * 4 + dy) ~= v then nearest = false break end",
+          "    end end",
+          "  end end",
+          "end",
+          "local dims = { w1 = s1.width, h1 = s1.height, pw = sp.width, ph = sp.height }",
+          "s1:close(); s2:close(); sp:close()",
+          "ok_result({ same = same, nearest = nearest, dims = dims })",
+        ].join("\n");
+        const chk = parseText(await runLuaTool.handler({ file: src, script: checkScript }, { backend: backends[mode] }));
+        expect(chk.dims).toEqual({ w1: 32, h1: 32, pw: 128, ph: 128 });
+        expect(chk.same).toBe(true);
+        expect(chk.nearest).toBe(true);
+
+        // Custom hex palette + stage toggles (only pixelate and quantize run).
+        const four = ["#140c1c", "#854c30", "#d27d2c", "#deeed6"];
+        const outCustom = join(dir, `${mode}-pixelize-custom.png`);
+        const rCustom = parseText(await callPix({
+          width: 40, height: 24, fit: "stretch", palette: four, output: outCustom, preview_scale: 2,
+          adjust: false, kuwahara: false, saturation: false, edge: false,
+          quantize: true, despeckle: false, selout: false,
+        }));
+        expect(rCustom.isError).toBeFalsy();
+        expect(rCustom.stages).toEqual(["pixelate", "quantize"]);
+        expect(rCustom.paletteSubsetOk).toBe(true);
+        expect(rCustom.usedColors.every((c: string) => four.includes(c))).toBe(true);
+
+        // Palette guard rails: refuse to overwrite input, reject unknown preset.
+        const overIn = await callPix({ output: src });
+        expect(overIn.isError).toBe(true);
+        const badPreset = await callPix({ palette_preset: "does_not_exist" });
+        expect(badPreset.isError).toBe(true);
+      });
+
       it("manages slices", async () => {
         const f = join(dir, `${mode}-slices.aseprite`);
         await call(mode, "create_sprite", { file: f, width: 16, height: 16 });

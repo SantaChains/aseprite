@@ -35,7 +35,7 @@ export function sampleJsonValue(s: JsonSchema | undefined, depth = 0, keyName = 
   const kn = keyName.toLowerCase();
   if (s.type === "string" || s.type === undefined) {
     if (kn === "matrix") return "blur-3x3";
-    if (kn === "preset") return "gameboy";
+    if (kn === "preset" || kn === "palette_preset") return "gameboy";
     // Color-ish keys incl. tuples' color element and remap from/to pairs.
     if ((kn.includes("color") && !kn.includes("mode")) || kn === "fill" || kn === "base"
         || kn === "background" || kn === "from" || kn === "to") return "#ff8800";

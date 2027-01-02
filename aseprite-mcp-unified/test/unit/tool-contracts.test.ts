@@ -8,7 +8,7 @@ import { CAP } from "../../src/backend/types.js";
 import type { ToolDef } from "../../src/tools/registry.js";
 
 // Contract gate for tool metadata exposed to MCP clients:
-// 1. 100% non-empty parameter descriptions on all 89 default tools (+ run_lua).
+// 1. 100% non-empty parameter descriptions on all 90 default tools (+ run_lua).
 // 2. Explicit 4-boolean MCP annotations on every tool, mutually consistent.
 // 3. Correct semantic classification of read-only / destructive / open-world tools.
 // 4. Annotations and parameter descriptions survive buildServer -> tools/list.
@@ -36,15 +36,15 @@ describe("tool contracts (descriptions + MCP annotations)", () => {
   const allDefault = allTools();
   const definitions = [...allDefault, ...(allDefault.some((t) => t.name === runLuaTool.name) ? [] : [runLuaTool])];
 
-  it("registers 89 default tools (90 when ASEPRITE_MCP_ALLOW_LUA=1) with unique names", () => {
+  it("registers 90 default tools (91 when ASEPRITE_MCP_ALLOW_LUA=1) with unique names", () => {
     expect(new Set(allDefault.map((t) => t.name)).size).toBe(allDefault.length);
     if (!ALLOW_LUA) {
-      expect(allDefault).toHaveLength(89);
+      expect(allDefault).toHaveLength(90);
       expect(allDefault.some((t) => t.name === "run_lua")).toBe(false);
     } else {
-      expect(allDefault).toHaveLength(90);
+      expect(allDefault).toHaveLength(91);
     }
-    expect(definitions).toHaveLength(90);
+    expect(definitions).toHaveLength(91);
   });
 
   it("has a non-empty .describe() on 100% of parameter schemas (hard 0-missing gate)", () => {

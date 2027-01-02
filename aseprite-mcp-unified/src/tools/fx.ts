@@ -1,7 +1,18 @@
 import { z } from "zod";
-import { luaColor, luaEscape } from "../core/security.js";
+import { luaColor, luaEscape, luaPath, resolveUserPath } from "../core/security.js";
+import { PALETTE_PRESETS } from "../core/palettes.js";
 import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
+
+function hexColorToPackedInt(hex: string): number | null {
+  const m = /^#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(hex.trim());
+  if (!m) return null;
+  const r = parseInt(m[1]!.slice(0, 2), 16);
+  const g = parseInt(m[1]!.slice(2, 4), 16);
+  const b = parseInt(m[1]!.slice(4, 6), 16);
+  const a = m[2] ? parseInt(m[2], 16) : 255;
+  return (r | (g << 8) | (b << 16) | (a << 24)) >>> 0;
+}
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
 const frameArg = z.number().int().min(1).default(1);
@@ -314,6 +325,248 @@ save(spr)
 ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${luaEscape(method)}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
+    name: "pixelize_image",
+    description:
+      "Deterministic photo / render-to-pixel pipeline (game-fx G7 C++ fxd.pixelize_photo kernel, pure linear chain, never mutates the input file). " +
+      "Golden stage order: (1) CIELAB L* contrast + CLAHE (clipLimit clamped <= 2) -> (2) edge-preserving Kuwahara pre-smoothing before downscaling -> " +
+      "(3) OKLCh saturation boost with gamutMapOklch (fixed L, hue) -> (4) source-resolution DoG structural edge mask (max-pooled to target grid) -> " +
+      "(5) pixelate (mode/kcentroid/median/box/nearest) -> (6) palette quantize in OkLab with pipeline-local lweight=0.35 -> (7) despeckle -> " +
+      "(8) Selout dark-side selective outline (darkens only edge pixels that touch a brighter neighbor, snapping to a deeper same-hue palette ramp entry " +
+      "instead of pure black, with an anti-speckle guard so Selout never spawns area<=2 specks). " +
+      "Center-crops to target aspect ratio by default (fit='crop', never stretches pixel cells non-uniformly). Output non-transparent colors are strictly a " +
+      "subset of the effective palette P and 100% reproducible for fixed inputs. Writes a 1x PNG plus an integer NEAREST-enlarged preview PNG (zero interpolation). " +
+      "Palette can be locked via palette (hex array), palette_preset (e.g. 'dawnbringer16', 'pico8', 'endesga32'), or auto-extracted with max_colors via varbox.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    schema: {
+      file: z.string().describe("Input image path: PNG, .aseprite, or any format Aseprite can open (first frame composite, or specified layer/frame)"),
+      layer: z.string().optional().describe("Optional non-group layer name to sample instead of the composite frame"),
+      frame: frameArg.describe("1-based frame index to sample (default 1)"),
+      width: z.number().int().min(1).max(2048).default(64).describe("Target pixel-art grid width gw in pixels (1-2048, default 64; portraits 32-48, characters 64-96, scenes 128-240)"),
+      height: z.number().int().min(1).max(2048).default(64).describe("Target pixel-art grid height gh in pixels (1-2048, default 64)"),
+      fit: z.enum(["crop", "stretch"]).default("crop").describe("Aspect-ratio handling when input aspect != width/height: 'crop' (default, center-crop to target aspect, square pixel cells) or 'stretch'"),
+      output: z.string().optional().describe("Output 1x PNG path (default: '<input_stem>_pixel.png' in the input directory; must end in .png and must not equal input)"),
+      preview: z.string().optional().describe("Output NEAREST-enlarged preview PNG path (default: '<input_stem>_pixel_preview_x<scale>.png')"),
+      preview_scale: z.number().int().min(1).max(16).default(4).describe("Integer NEAREST scale factor for the preview PNG (1-16, default 4; 1 writes an identical 1x copy)"),
+      palette: z.array(z.string()).min(1).max(1024).optional().describe("Explicit palette P as hex strings '#rrggbb' or '#rrggbbaa' (overrides palette_preset and max_colors)"),
+      palette_preset: z.string().optional().describe("Built-in palette preset key (case-insensitive): gameboy, monochrome, grayscale_4, cga, pico8, c64, dawnbringer16, dawnbringer32, endesga32, sweetie16 (overrides max_colors)"),
+      max_colors: z.number().int().min(1).max(256).default(16).describe("Palette size to auto-extract with varbox when neither palette nor palette_preset is given (1-256, default 16)"),
+      extract_method: z.enum(["varbox", "median"]).default("varbox").describe("Auto palette extraction method (default 'varbox' variance-reduction box; 'median' classic median-cut baseline)"),
+      adjust: z.boolean().default(true).describe("Enable stage 1 global contrast + CIELAB L* CLAHE pre-adjustment (default true)"),
+      contrast: z.number().min(-0.9).max(2).default(0.1).describe("Stage 1 global L* contrast gain offset (default 0.1)"),
+      clip_limit: z.number().min(0).max(2).default(1.6).describe("Stage 1 CLAHE clipLimit on L* histograms (0-2, default 1.6; 0 disables local CDF; sweet spot 1.5-2.0)"),
+      adjust_tiles: z.number().int().min(1).max(64).default(8).describe("Stage 1 CLAHE tile count per axis (1-64, default 8)"),
+      kuwahara: z.boolean().default(true).describe("Enable stage 2 Kuwahara edge-preserving pre-smoothing (default true)"),
+      kuwahara_radius: z.number().int().min(0).max(32).default(0).describe("Stage 2 Kuwahara quadrant radius (0 = auto clamp(round(minDim/(min(gw,gh)*3)), 2, 8); default 0 auto)"),
+      kuwahara_mode: z.enum(["classic", "generalized"]).default("classic").describe("Stage 2 Kuwahara variant: 'classic' (min-variance quadrant mean) or 'generalized' (weighted)"),
+      kuwahara_sharpness: z.number().min(0.05).max(4).default(1.0).describe("Stage 2 generalized Kuwahara exponent q in 0.05-4 (default 1.0; ignored in classic mode)"),
+      saturation: z.boolean().default(true).describe("Enable stage 3 OKLCh saturation boost + gamut mapping (default true)"),
+      sat_boost: z.number().min(-0.5).max(2).default(0.15).describe("Stage 3 OKLCh chroma boost ratio (default 0.15 = +15%, mapped into sRGB at fixed L and hue)"),
+      edge: z.boolean().default(true).describe("Enable stage 4 DoG edge mask computation (also used by Selout; default true)"),
+      dog_sigma: z.number().min(0.1).max(20).default(1.2).describe("Stage 4 Difference-of-Gaussians base sigma in source pixels (default 1.2)"),
+      dog_ratio: z.number().min(1.05).max(10).default(1.6).describe("Stage 4 DoG sigma2/sigma1 ratio (1.05-10, default 1.6)"),
+      dog_threshold: z.number().min(0).max(1).default(0.3).describe("Stage 8 Selout minimum DoG mask strength in 0-1 (default 0.30)"),
+      pixel_mode: z.enum(["mode", "kcentroid", "median", "box", "nearest"]).default("mode")
+        .describe("Stage 5 downsample representative color: 'mode' (default, OkLab 2-means cluster vote snapped to real pixel color, avoids grey mud), 'kcentroid', 'median', 'box', 'nearest'"),
+      quantize: z.boolean().default(true).describe("Enable stage 6 palette snapping (default true; palette P is still returned and Selout uses it)"),
+      space: z.enum(["oklab", "rgb", "ciede2000"]).default("oklab").describe("Stage 6 palette matching color space (default 'oklab'; 'ciede2000' uses 16-color OkLab shortlist)"),
+      dither: z.enum(["nearest", "bayer", "diffuse", "riemersma"]).default("nearest").describe("Stage 6 dither mode: 'nearest' (default, cleanest for art look) or bayer/diffuse/riemersma"),
+      amount: z.number().min(0).max(255).default(64).describe("Stage 6 Bayer perturbation strength in 0-255 (default 64; 25%-60% = 64-150 for illustration)"),
+      bayer_size: z.number().int().min(2).max(8).default(4).describe("Stage 6 Bayer matrix size: 2, 4, or 8 (default 4)"),
+      lweight: z.number().min(0).max(8).default(0.35).describe("Stage 6 OkLab lightness weight for space='oklab' (default 0.35 pipeline-local to preserve saturated hues; does not change map_palette default)"),
+      despeckle: z.boolean().default(true).describe("Enable stage 7 isolated cluster cleanup (default true; replacement colors only from neighbors, palette preserved)"),
+      min_area: z.number().int().min(1).max(1024).default(3).describe("Stage 7 connected components with area strictly below min_area are cleaned (default 3 removes area 1 and 2 speckles)"),
+      connectivity_8: z.boolean().default(false).describe("Stage 7 component connectivity: false (default 4-connectivity) or true (8-connectivity)"),
+      keep_sharp_corners: z.boolean().default(true).describe("Stage 7 protect 45-degree 1px diagonal strokes and sharp tips (default true)"),
+      selout: z.boolean().default(true).describe("Enable stage 8 Selout selective outline (default true; requires edge=true)"),
+      selout_step_l: z.number().min(0.01).max(0.5).default(0.09).describe("Stage 8 Selout target OkLab lightness drop stepL (default 0.09)"),
+      selout_min_contrast: z.number().min(0).max(0.5).default(0.06).describe("Stage 8 minimum OkLab L difference of a brighter 4-neighbor to qualify as dark side (default 0.06)"),
+      selout_max_delta_e: z.number().min(0.01).max(2).default(0.24).describe("Stage 8 maximum OkLab delta-E from source pixel to candidate darker palette color (default 0.24, prevents hue jumps to black)"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const frame = args.frame ?? 1;
+      const gw = args.width ?? 64;
+      const gh = args.height ?? 64;
+      const previewScale = args.preview_scale ?? 4;
+      const normIn = file.replace(/\\/g, "/");
+      const slash = normIn.lastIndexOf("/");
+      const dirPart = slash >= 0 ? normIn.slice(0, slash + 1) : "";
+      const fileName = slash >= 0 ? normIn.slice(slash + 1) : normIn;
+      const dot = fileName.lastIndexOf(".");
+      const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+
+      const outAbs = resolveUserPath(args.output ?? `${dirPart}${stem}_pixel.png`);
+      const prevAbs = resolveUserPath(args.preview ?? `${dirPart}${stem}_pixel_preview_x${previewScale}.png`);
+      if (!outAbs.toLowerCase().endsWith(".png") || !prevAbs.toLowerCase().endsWith(".png")) {
+        return fail("pixelize_image writes PNG files only; output and preview paths must end in .png");
+      }
+      const keyIn = normIn.toLowerCase();
+      if (outAbs.replace(/\\/g, "/").toLowerCase() === keyIn || prevAbs.replace(/\\/g, "/").toLowerCase() === keyIn) {
+        return fail("pixelize_image never overwrites its input file; choose a different output path");
+      }
+      if (outAbs === prevAbs) {
+        return fail("pixelize_image output and preview paths must be different");
+      }
+
+      let hexPalette: string[] | undefined = args.palette;
+      if (hexPalette !== undefined && (!Array.isArray(hexPalette) || hexPalette.some((h) => typeof h !== "string"))) {
+        return fail("pixelize_image: palette must be an array of hex strings");
+      }
+      if (args.palette_preset !== undefined) {
+        if (hexPalette !== undefined) return fail("pixelize_image: pass either palette or palette_preset, not both");
+        const presetKey = args.palette_preset.toLowerCase();
+        const presetColors = PALETTE_PRESETS[presetKey];
+        if (!presetColors) {
+          return fail(`Unknown palette preset '${args.palette_preset}'`, [`Available: ${Object.keys(PALETTE_PRESETS).join(", ")}`]);
+        }
+        hexPalette = presetColors;
+      }
+
+      let paletteLua = "{}";
+      if (hexPalette !== undefined) {
+        const packed: string[] = [];
+        for (const hx of hexPalette) {
+          const p = hexColorToPackedInt(hx);
+          if (p === null) return fail(`Invalid palette hex color '${hx}' (expected #rrggbb or #rrggbbaa)`);
+          packed.push(String(p));
+        }
+        paletteLua = `{ ${packed.join(", ")} }`;
+      }
+
+      const layerName = args.layer ?? "";
+      const optsLua = [
+        `gw = ${gw}`, `gh = ${gh}`, `fit = "${luaEscape(args.fit ?? "crop")}"`,
+        `adjust = ${args.adjust !== false ? "true" : "false"}`, `contrast = ${args.contrast ?? 0.1}`,
+        `clipLimit = ${args.clip_limit ?? 1.6}`, `adjustTiles = ${args.adjust_tiles ?? 8}`,
+        `kuwahara = ${args.kuwahara !== false ? "true" : "false"}`, `kuwaharaRadius = ${args.kuwahara_radius ?? 0}`,
+        `kuwaharaMode = "${luaEscape(args.kuwahara_mode ?? "classic")}"`, `kuwaharaSharpness = ${args.kuwahara_sharpness ?? 1}`,
+        `saturation = ${args.saturation !== false ? "true" : "false"}`, `satBoost = ${args.sat_boost ?? 0.15}`,
+        `edge = ${args.edge !== false ? "true" : "false"}`, `dogSigma = ${args.dog_sigma ?? 1.2}`,
+        `dogRatio = ${args.dog_ratio ?? 1.6}`, `dogThreshold = ${args.dog_threshold ?? 0.3}`,
+        `pixelMode = "${luaEscape(args.pixel_mode ?? "mode")}"`,
+        `palette = ${paletteLua}`, `maxColors = ${args.max_colors ?? 16}`,
+        `extractMethod = "${luaEscape(args.extract_method ?? "varbox")}"`,
+        `quantize = ${args.quantize !== false ? "true" : "false"}`, `space = "${luaEscape(args.space ?? "oklab")}"`,
+        `dither = "${luaEscape(args.dither ?? "nearest")}"`, `amount = ${args.amount ?? 64}`,
+        `bayerSize = ${args.bayer_size ?? 4}`, `lweight = ${args.lweight ?? 0.35}`,
+        `despeckle = ${args.despeckle !== false ? "true" : "false"}`, `minArea = ${args.min_area ?? 3}`,
+        `connectivity8 = ${args.connectivity_8 === true ? "true" : "false"}`, `keepSharpCorners = ${args.keep_sharp_corners !== false ? "true" : "false"}`,
+        `selout = ${args.selout !== false ? "true" : "false"}`, `seloutStepL = ${args.selout_step_l ?? 0.09}`,
+        `seloutMinContrast = ${args.selout_min_contrast ?? 0.06}`, `seloutMaxDeltaE = ${args.selout_max_delta_e ?? 0.24}`,
+      ].join(", ");
+
+      const body = `
+${luaOpen(file)}
+if type(fxd) ~= "table" or type(fxd.pixelize_photo) ~= "function" then
+  error("pixelize_image requires the game-fx kernel (fxd.pixelize_photo not found)")
+end
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame}") end
+app.activeFrame = spr.frames[${frame}]
+local rgbIn
+if ${layerName ? `true` : `false`} then
+  local layer = find_layer(spr, "${luaEscape(layerName)}")
+  if not layer then error("Layer not found: ${luaEscape(layerName)}") end
+  if layer.isGroup then error("Cannot sample a group layer; omit layer to composite") end
+  local cel = layer:cel(spr.frames[${frame}])
+  if not cel or not cel.image then error("Layer has no cel image on frame ${frame}") end
+  local sw, sh = cel.image.width, cel.image.height
+  local layImg = Image(sw, sh, ColorMode.RGB)
+  for y = 0, sh - 1 do
+    for x = 0, sw - 1 do
+      local r, g, b, a = pixel_rgba(spr, cel.image:getPixel(x, y))
+      if r then layImg:putPixel(x, y, app.pixelColor.rgba(r, g, b, a or 255)) end
+    end
+  end
+  rgbIn = layImg
+else
+  local baseImg = Image(spr.width, spr.height, ColorMode.RGB)
+  baseImg:drawSprite(spr, ${frame})
+  local convImg = Image(spr.width, spr.height, ColorMode.RGB)
+  for y = 0, spr.height - 1 do
+    for x = 0, spr.width - 1 do
+      local r, g, b, a = pixel_rgba(spr, baseImg:getPixel(x, y))
+      if r then convImg:putPixel(x, y, app.pixelColor.rgba(r, g, b, a or 255)) end
+    end
+  end
+  rgbIn = convImg
+end
+
+local res = fxd.pixelize_photo(rgbIn, { ${optsLua} })
+local outImg = res.image
+local outPath = "${luaPath(outAbs)}"
+local prevPath = "${luaPath(prevAbs)}"
+local okSave = outImg:saveAs(outPath)
+if not okSave or not app.fs.isFile(outPath) then error("Failed to write 1x PNG: " .. outPath) end
+
+local scale = ${previewScale}
+local prevImg = Image(res.width * scale, res.height * scale, ColorMode.RGB)
+for y = 0, res.height - 1 do
+  for x = 0, res.width - 1 do
+    local v = outImg:getPixel(x, y)
+    for dy = 0, scale - 1 do
+      for dx = 0, scale - 1 do
+        prevImg:putPixel(x * scale + dx, y * scale + dy, v)
+      end
+    end
+  end
+end
+local okPrev = prevImg:saveAs(prevPath)
+if not okPrev or not app.fs.isFile(prevPath) then error("Failed to write preview PNG: " .. prevPath) end
+
+local palHex = {}
+for i = 1, #res.palette do
+  local c = res.palette[i]
+  palHex[#palHex + 1] = string.format("#%02x%02x%02x", c.r, c.g, c.b)
+end
+
+-- Count exact output color usage; verify subset of P and collect sorted used colors.
+local freq, subsetOk = {}, true
+for y = 0, res.height - 1 do
+  for x = 0, res.width - 1 do
+    local v = outImg:getPixel(x, y)
+    local a = app.pixelColor.rgbaA(v)
+    if a >= 128 then
+      local rgbKey = app.pixelColor.rgba(app.pixelColor.rgbaR(v), app.pixelColor.rgbaG(v), app.pixelColor.rgbaB(v), 255)
+      freq[rgbKey] = (freq[rgbKey] or 0) + 1
+      local inP = false
+      for j = 1, #res.palette do
+        local palItem = res.palette[j]
+        if palItem.r == app.pixelColor.rgbaR(v) and palItem.g == app.pixelColor.rgbaG(v) and palItem.b == app.pixelColor.rgbaB(v) then
+          inP = true
+          break
+        end
+      end
+      if not inP then subsetOk = false end
+    end
+  end
+end
+local keys = {}
+for k in pairs(freq) do keys[#keys + 1] = k end
+table.sort(keys, function(x, y)
+  if freq[x] ~= freq[y] then return freq[x] > freq[y] end
+  return x < y
+end)
+local usedColors = {}
+for i = 1, #keys do
+  local k = keys[i]
+  usedColors[#usedColors + 1] = string.format("#%02x%02x%02x", app.pixelColor.rgbaR(k), app.pixelColor.rgbaG(k), app.pixelColor.rgbaB(k))
+end
+
+ok_result({
+  width = res.width, height = res.height,
+  output = "${luaPath(outAbs)}", preview = "${luaPath(prevAbs)}", previewScale = scale,
+  palette = palHex, paletteSize = #palHex, usedColors = usedColors, usedCount = #usedColors,
+  paletteSubsetOk = subsetOk,
+  crop = { x = res.cropX, y = res.cropY, w = res.cropW, h = res.cropH },
+  radiusUsed = res.radiusUsed, stages = res.stages,
+  speckBefore = res.speckBefore, speckAfter = res.speckAfter,
+  finalSpeck4 = res.finalSpeck4, finalSpeck8 = res.finalSpeck8,
+})
+`;
+      return bodyResult(ctx, body, { mutating: false, preserveActive: true });
     },
   },
 ];
