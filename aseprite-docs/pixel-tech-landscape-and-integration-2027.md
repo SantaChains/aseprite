@@ -1096,6 +1096,27 @@ AI 路线解决的是「内容重绘与语义风格化」（例如把一张复�
 > - 路径 2（在 `fx_lua.cpp` 层转换 `PixelBuf` ↔ `doc::Image` 再调 `doc::algorithm::rotsprite_image`）虽然少写代码，但破坏了 `fxd` 内核纯函数可独立测试的架构纯度。
 > **本文建议采用路径 1**：纯 `PixelBuf` 自写 RotSprite，上游 RotSprite 源码仅作算法对照阅读。这正是「上游 C++ 文件零修改 + fork 内核完全自测」纪律的自然延伸。
 
+#### §16.2 落地记录（2027-01-02，P0 G1–G6 全部完成，均独立提交未 push）
+
+实际拆分为 **5 个功能提交 + 1 个独立 bugfix 提交**（比原计划多出的 Commit E 用于把 G5b 独立成清晰的逻辑提交）：
+
+| 提交 | 哈希 | 覆盖项 | 实测关键指标 |
+|---|---|---|---|
+| bugfix（前置独立提交） | `0b0963870` | `set_color_mode` 转 INDEXED 默认先提色再换格式（修复静默丢色） | `batch.e2e.test.ts` 像素级断言覆盖红蓝坐标 |
+| Commit A | `719a306c0` | G1 `despeckle` + G5a `pixelate` `mode`/`median` + MCP `despeckle_pixels` | 输出色集严格 ⊆ 输入；护角/斜线保留；42 文件 / 304 用例绿 |
+| Commit B | `f68dc3622` | G2 `map_palette` Riemersma + `clampError` + G3 `blue_noise_map` | Riemersma 50% 灰均值偏差 **0.0136/255**、白点占比 **50.201%**；蓝噪声低频环带能量比 **0.0099**（验收阈值 <1/3） |
+| Commit C | `b91ed7040` | G4 纯 `PixelBuf` RotSprite（3 趟 Scale2x）/ 三剪切 / 最近邻旋转 + MCP `rotate_pixels`（原地或 2..64 向、`mirror4` 烘焙） | 0° 逐像素恒等；90°/180°/270° 整数置换与 `rotate_layer` 一致；纯红旋转零中间色 |
+| Commit D | `2221d4a62` | G6 `ciede2000` 两段式匹配 + `gamutMapOklch` + `ramp` `gamutMap` | Sharma 官方 34 对最大误差 **0.0000495**（含第 14 对 4.804525）；`m=16` 两段式与暴力一致率 **99.80%**；gamut map 后 8-bit 色相漂移最大 **1.98°** |
+| Commit E | `8dbad456e` | G5b `fxd.extract_palette`（`varbox`/`median`）+ MCP `extract_palette` 可选 `method`（默认 `native` 不变） | 64×64 暗色纹理 + 1% 亮红、`maxColors=4`：`varbox` 无论 `kmeans=0` 或 6 均分出精确亮红，纯 `median` 初切丢失亮红 |
+
+合理取舍与原计划偏差说明（诚实记录）：
+- **G1 未加 `maxColors`**：输出色集已严格 ⊆ 输入色集，限色属于上游量化/提取职责，避免冗余参数。
+- **G4 RotSprite 采用路径 1 纯 `PixelBuf` 自写**（3 趟 Scale2x 后最近子像素直选，保证零新色且 `test-fx-op.bat` 无 `doc-lib` 依赖即可单测），角度正方向统一为屏幕顺时针（与 `rotate_layer` 一致）。
+- **G3 使用提示**：`map_palette` Bayer 默认 `space="oklab"` 是感知亮度中点；若要用蓝噪声做精确线性二值阈值抖动（50% 灰精确 ~50% 白点），应传 `mode="bayer", space="rgb", amount=255`（实测均值 127.998）。
+- **G6 候选短名单默认 `m=16` 而非原计划 `m=8`**：先用 `uv run` + `colour-science` 与随机模拟实测，256 色均匀随机色板上 `m=8` 与暴力 ΔE00 的一致率只有 **~98.0–98.65%**（不达标 ≥99.5%），而 OkLab 距离短名单（实测优于 CIELAB 距离短名单）取 `m=16` 后达 **99.80%**（256 色 × 4096 随机查询），≤16 色小色板恒为 100% 精确暴力。`ciedeShortlist` 参数已开放给 Lua 调优。
+- **G5b 朴素基线诚实说明**：测试背景用数千种暗色纹理噪声而非少量平涂色阶；K-means 精修有时能从 median 初切结果里救回小簇，因此对比纯初切能力时以 `kmeans=0` 为准（默认 `kmeans=6` 兼顾常规提取质量）。
+- **最终门禁终值**：上游 C++ 文件零修改（改动全部在 `src/fork/`、Lua API 与 MCP/文档）；内建工具 **89**（+opt-in `run_lua` = 90），core **27** 工具 / **34,435 B** 预算不变；参数 **480**（100% `.describe()`）；`test-fx-op.bat` 全过、`check-luals` 0 问题、`npm run check` **42 文件 / 310 用例全绿**，Luacheck **205 个片段文件（覆盖 75/90 工具）/ 共 209 个 Lua 文件 0 告警**，CLI 与 UI 均已重编，`dist/` 已用 `npm run build` 更新（运行中的旧 `aseprite-mcp.exe` 需释放后执行 `npm run compile` 才会更新 exe 模式）。
+
 ---
 
 ## 附录 A：论文、规范与开源资源分类索引（核实清单）
