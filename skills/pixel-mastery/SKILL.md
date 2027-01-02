@@ -23,7 +23,7 @@ agent_created: true
 1. **先契约后动笔**：开工前必须有画布尺寸、子风格/风格契约、色板（`.hex` 或内置 preset 名）、`maxColors`、光源方向、描边策略（`full-dark`/`selout`/`none`）、AA 策略、抖动策略。禁止只凭“复古一点、干净一点”这类形容词开画。
 2. **PNG 是编译产物，不是源文件**：源文件是 `.aseprite` 或可重跑的参数化脚本（Python/Lua/pixel_map JSON）。迭代改脚本重跑，不在导出 PNG 上手改。禁用 JPG；缩放只用**整数倍最近邻**。
 3. **Python 一律 `uv run`**：所有 Python 脚本自带 PEP 723 依赖头（`pillow>=10, numpy>=1.26`），直接 `uv run scripts/xxx.py ...`。**严禁裸 `python`/`pip`，严禁用 stdin heredoc 或 bash 内联复杂引号喂 Python**（写 `.py` 文件再执行）。管道加 `set -o pipefail`。
-4. **AI 概念图绝不直接 LANCZOS/双线性缩小当成品**：概念图只借比例、姿势、明暗块分布。能过整数 run test 的预缩放图用**块内众数**还原 1×；过不去的必须在 1× 画布临摹重画。
+4. **AI 概念图绝不直接 LANCZOS/双线性缩小当成品**：概念图只借比例、姿势、明暗块分布。三档分流：能过整数 run test 的用**块内众数**还原 1×；非整数倍变形网格只在高置信切点众数恢复（`fxd.grid_snap` 落地前谨慎用 Python 原型且 `gridConfidence≥0.85`）时采用；run test 失败/无网格先验必须在 1× 画布临摹重画。**禁用 latent/img2img 局部修像素**。
 5. **审计审 1× 逻辑图**：审计器不会按 `scale` 自动降采样。拿放大预览图去审必然误报；先拿到 1× 图再跑 `pixel_audit.py`。
 6. **交付硬门槛**：① `pixel_audit.py` `summary.fails == 0`；② 读 `audit_sheet.png` 与放大预览图人工复核关键特征（眼/手/武器/轮廓）没糊；③ **冷读一句话**（陌生人会认为它是什么？前三个视觉重点是什么？答错重画）；④ **至少 2 轮修复循环**，禁止一轮出图直接交。
 7. **清彩纸屑绝不挖透明洞**：把噪点改为其周围主导邻色（众数回填），绝不删成透明破洞；绝不用“删所有小连通块”杀掉眼睛或高光。刻意高光/眼睛被误报时用 `--keep-points` 豁免。
@@ -35,13 +35,13 @@ agent_created: true
 
 | 用户意图 / 当前任务 | 必读参考（按需读，不要全读） | 主力工具与命令 |
 |---|---|---|
-| 定配色、起色带、画脏/灰/刺眼、调明度 Notan、选色板 | `references/aesthetics-and-color.md` | `pixel_palette.py ramp` / `ramp-check` / `extract` / `presets` / `lospec`；`pixel_audit.py` 的 `value`/`palette` |
+| 定配色、起色带、画脏/灰/刺眼、调明度 Notan、选色板、限色/Zorn/冷暖面积/夜景调色、抖动混色 | `references/aesthetics-and-color.md`（含 §3.1 Itten 面积、§3.2 同时对比 vs Bezold 同化、§3.3 Zorn、§3.4 Purkinje 夜景） | `pixel_palette.py ramp` / `ramp-check` / `extract` / `presets` / `lospec`；`pixel_audit.py` 的 `value`（含 `lowContrastBoundaryRatio`）/`palette` |
 | 线条锯齿、圆/曲线台阶、肘部、banding、hugging、AA、描边、簇与大师笔法 | `references/craft-and-masters.md` | `pixel_audit.py`（`clusters`/`banding`/`edges`/`outline`）+ `audit_sheet.png` 定点修 |
 | 材质质感（钢/金/石/木/玻璃/皮肤/头发等）、打光、枕形光、火/水/烟/魔法/命中特效 | `references/materials-and-lighting.md` | `pixel_palette.py ramp --profile <色系>`；`pixel_pipeline.py anim-check`；`pixel_audit.py`（`lighting`） |
 | 做动画 idle/walk/run/attack/jump、时序、缓动、打击感、防帧间闪烁、Tag/时长 | `references/animation-and-motion.md` | MCP `pixel_map`(frames) / `add_frames` / `set_frame_duration` / `set_tag`；`pixel_pipeline.py anim-check`；`pixel_audit.py --sheet --durations` |
 | 风格不统一、建 Art Bible、选子风格、创造独特风格、临摹/学习某参考图风格 | `references/styles-and-unified-art.md` | 20 个 `references/styles/presets/*.json`（`--substyle`）；`pixel_study.py`（参考图逆向） |
 | 建 `.aseprite` 图层组/Tag/Slice/色板、转原生 Indexed、按 Tag 导出、打包/切图、无缝砖/Autotile/9-slice、换装、组件拆分、引擎导入 | `references/pipeline-and-components.md` | `scripts/lua/*.lua`（Aseprite `-b`）；`pixel_pipeline.py slice/pack/autotile/seam-check/slice-9`；`pixel_palette.py snap --indexed / swap` |
-| 图有“AI 味”、色彩爆炸、mixels、糊边、清洗外部/AI 图、看审计结果、联调报错 | `references/anti-ai-and-debug.md` | `pixel_audit.py`（12 项 + `--strict`）→ 按 §2 反向修复顺序逐层修；`pixel_palette.py snap --clean-orphans` |
+| 图有“AI 味”、色彩爆炸、mixels、等明度色汤、糊边、清洗外部/AI 图、原生像素模型（RD Flow 64 / LLM 直出）验收、看审计结果、联调报错 | `references/anti-ai-and-debug.md`（§1 含 AI 味四层生成根因，§5 含三档转译与原生生成许可红线） | `pixel_audit.py`（12 项 + `--strict`）+ MCP `view_sprite({critique:true})` → 按 §2 反向修复顺序逐层修；`pixel_palette.py snap --clean-orphans` |
 
 ## 2. 主工作流（像素资产渐进式 8 阶段）
 
@@ -87,7 +87,9 @@ uv run scripts/pixel_audit.py <img.png|gif> [--spec file.json | --substyle <风�
   [--sheet --cols N --cell-w W --cell-h H] [--durations 100,83,50] \
   [--keep-points x1,y1,x2,y2] [--strict] [--json-out report.json] [--report-dir outdir]
 ```
-12 个检查项：`palette`, `alpha`, `clusters`, `value`, `lighting`, `banding`, `edges`, `dither`, `detail`, `outline`, `grid`, 跨帧 `animation`（外加汇总 `aiRiskScore` 与 `grade`）。
+12 个检查项：`palette`, `alpha`, `clusters`, `value`, `lighting`, `banding`, `edges`, `dither`, `detail`, `outline`, `grid`, 跨帧 `animation`（外加汇总 `aiRiskScore` 与 `grade`，仅排序参考不定罪）。
+- `value` 除 `dynamicRangeL`（`p95(L)-p5(L)` ≥ `minDynamicRange` 0.28）与中间调泥潭外，还查相邻异色像素对 `|ΔL|<0.08` 占比 `lowContrastBoundaryRatio`（默认上限 `lowContrastBoundaryMax` 0.35），抓「高饱异色明度挤一起的等明度色汤」并给 `sampleCoords`；`palette.details` 含信息字段 `rareColorCount` / `top8ColorCoverage`（不单独触发告警）。
+- 有 MCP 时配合 `view_sprite({critique:true})` 拿原色/灰度/剪影/绿色盲/1× 5 联审查图（无需新造灰度预览脚本）；外轮廓与 AA 另做深/浅/灰三背景合成检查。深度理论与工具蓝图（AI 味四层根因、Itten/Albers/Bezold/Zorn、MCP `audit_sprite_craft` 与 C++ `fxd.grid_snap` 规格）见仓库 `aseprite-docs/pixel-aesthetics-ai-slop-and-craft-tools-2027.md`。
 - 传 `--palette` 而不传 spec/substyle 时默认开启 `paletteLock`（离板像素 >0 即 FAIL）；加 `--no-palette-lock` 可只报比例不 FAIL。
 - 20 个子风格 id 与别名表见 `references/styles-and-unified-art.md` §4 或查看 `references/styles/presets/` 下的 JSON 文件。
 
