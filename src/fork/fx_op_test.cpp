@@ -1712,6 +1712,95 @@ int main()
     }
   }
 
+  // Commit C G4: pure PixelBuf rotsprite / rotate_shear / rotate_nearest.
+  {
+    const int W = 7, H = 4;
+    PixelBuf sq(size_t(W * H));
+    for (size_t i = 0; i < sq.size(); ++i)
+      sq[i] = Color{ uint8_t(10 + i * 17), uint8_t(20 + i * 11), uint8_t(30 + i * 7), 255 };
+
+    // 0 deg and 360 deg exact identity for all 3 kernels.
+    for (double a0 : { 0.0, 360.0 }) {
+      expect(rotateRotspriteRgba(sq, W, H, a0, false) == sq && rotateRotspriteRgba(sq, W, H, a0, true) == sq,
+             "rotsprite 0/360 deg exact identity");
+      expect(rotateShearRgba(sq, W, H, a0, false) == sq && rotateShearRgba(sq, W, H, a0, true) == sq,
+             "rotate_shear 0/360 deg exact identity");
+      expect(rotateNearestRgba(sq, W, H, a0, false) == sq, "rotate_nearest 0 deg exact identity");
+    }
+
+    // Quarter turns match rotate_layer clockwise mapping exactly (expand=true).
+    for (int q = 1; q <= 3; ++q) {
+      PixelBuf ref = rotateNearestRgba(sq, W, H, q * 90.0, true);
+      const PixelBuf rOut = rotateRotspriteRgba(sq, W, H, q * 90.0, true);
+      const PixelBuf sOut = rotateShearRgba(sq, W, H, q * 90.0, true);
+      expect(rOut == ref && sOut == ref, "quarter turn exact and consistent across rotsprite/shear/nearest");
+      // Cross-check 90 against rotate_layer formula dst(h-1-py, px) = src(px,py).
+      if (q == 1) {
+        bool match = rOut.size() == size_t(W * H);
+        for (int py = 0; py < H; ++py)
+          for (int px = 0; px < W; ++px)
+            if (rOut[size_t(px) * size_t(H) + size_t(H - 1 - py)] != sq[size_t(py) * W + px]) match = false;
+        expect(match, "90 deg clockwise mapping matches rotate_layer");
+      }
+    }
+
+    // Pure red pixels on transparent background: zero intermediate colors at any angle.
+    const Color red{255, 0, 0, 255}, clearC{0, 0, 0, 0};
+    PixelBuf redLine(32 * 32, clearC);
+    for (int i = 3; i < 29; ++i) {
+      redLine[size_t(i * 32 + i)] = red;
+      redLine[size_t(i * 32 + (31 - i))] = red;
+    }
+    for (double ang : { 30.0, 45.0, -27.0, 13.5 }) {
+      for (bool expFlag : { false, true }) {
+        const PixelBuf ro = rotateRotspriteRgba(redLine, 32, 32, ang, expFlag);
+        const PixelBuf so = rotateShearRgba(redLine, 32, 32, ang, expFlag);
+        const PixelBuf no = rotateNearestRgba(redLine, 32, 32, ang, expFlag);
+        int redCnt = 0;
+        bool clean = true;
+        for (size_t i = 0; i < ro.size(); ++i) {
+          const Color& c = ro[i];
+          if (c == red) ++redCnt;
+          else if (!(c == clearC)) clean = false;
+          const Color& cs = so[i];
+          if (!(cs == red || cs == clearC)) clean = false;
+          const Color& cn = no[i];
+          if (!(cn == red || cn == clearC)) clean = false;
+        }
+        expect(clean && redCnt > 8, "rotation selects only input red or pure transparent (zero AA/mixed colors)");
+        const PixelBuf ro2 = rotateRotspriteRgba(redLine, 32, 32, ang, expFlag);
+        expect(ro == ro2, "rotsprite deterministic");
+      }
+    }
+
+    // Pure red on opaque black: output contains only red or black (no grey AA).
+    {
+      PixelBuf rb(24 * 24, Color{0,0,0,255});
+      for (int i = 4; i < 20; ++i) rb[size_t(i * 24 + i)] = red;
+      const PixelBuf out = rotateRotspriteRgba(rb, 24, 24, 33.0, true);
+      bool onlyRB = !out.empty();
+      for (const Color& c : out) {
+        // Outside rotated source bounds is pure transparent; inside pixels
+        // must be exact opaque red or opaque black (never grey AA).
+        if (c.a == 0) { if (c != clearC) onlyRB = false; }
+        else if (c != red && c != Color{0,0,0,255}) onlyRB = false;
+      }
+      expect(onlyRB, "rotsprite red-on-black rotation has no grey intermediate pixels");
+    }
+
+    // Bounding box dimensions for expand=true / false.
+    PixelBuf box(20 * 20, red);
+    const PixelBuf exp45 = rotateRotspriteRgba(box, 20, 20, 45.0, true);
+    const PixelBuf keep45 = rotateRotspriteRgba(box, 20, 20, 45.0, false);
+    expect(exp45.size() == size_t(29 * 29), "rotsprite expand=true 45deg bbox ceil(20*sqrt2)=29");
+    expect(keep45.size() == size_t(20 * 20), "rotsprite expand=false keeps source dims");
+
+    // Tiny degenerate inputs do not crash.
+    PixelBuf one(1, red);
+    expect(rotateRotspriteRgba(one, 1, 1, 30.0, true).size() == 4 &&
+           rotateRotspriteRgba(one, 1, 1, 30.0, false).size() == 1, "rotsprite 1x1 safe");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

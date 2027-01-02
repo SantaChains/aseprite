@@ -2937,4 +2937,223 @@ PixelBuf heightShadowRgba(const PixelBuf& src, int w, int h,
   return out;
 }
 
+namespace {
+
+const Color kRotTransparent{0, 0, 0, 0};
+
+void rotOutputGeometry(int w, int h, double angleDeg, bool expand,
+                       int& outW, int& outH, double& normDeg, int& quarter)
+{
+  double a = std::fmod(angleDeg, 360.0);
+  if (a < 0.0) a += 360.0;
+  const double q = std::floor(a / 90.0 + 0.5);
+  quarter = -1;
+  if (std::fabs(a - q * 90.0) < 1e-7) {
+    int qi = int(q) % 4;
+    if (qi < 0) qi += 4;
+    quarter = qi;
+    a = qi * 90.0;
+  }
+  normDeg = a;
+  if (!expand) { outW = w; outH = h; return; }
+  if (quarter == 0 || quarter == 2) { outW = w; outH = h; }
+  else if (quarter == 1 || quarter == 3) { outW = h; outH = w; }
+  else {
+    const double rad = a * kPi / 180.0;
+    const double c = std::fabs(std::cos(rad)), s = std::fabs(std::sin(rad));
+    outW = std::max(1, int(std::ceil(w * c + h * s - 1e-7)));
+    outH = std::max(1, int(std::ceil(w * s + h * c - 1e-7)));
+  }
+}
+
+// Exact integer quarter turns matching rotate_layer clockwise convention.
+// Returns true when handled without supersampling.
+bool exactQuarterTurn(const PixelBuf& src, int w, int h, int quarter,
+                      int outW, int outH, PixelBuf& out)
+{
+  if (w <= 0 || h <= 0 || src.size() < size_t(w) * size_t(h)) return false;
+  if (quarter == 0) {
+    if (outW == w && outH == h) { out = src; return true; }
+    out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+    for (int y = 0; y < std::min(h, outH); ++y)
+      for (int x = 0; x < std::min(w, outW); ++x)
+        out[size_t(y) * size_t(outW) + size_t(x)] = src[size_t(y) * size_t(w) + size_t(x)];
+    return true;
+  }
+  if (quarter == 1 && outW == h && outH == w) {
+    out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+    for (int dy = 0; dy < outH; ++dy)
+      for (int dx = 0; dx < outW; ++dx)
+        out[size_t(dy) * size_t(outW) + size_t(dx)] = src[size_t(h - 1 - dx) * size_t(w) + size_t(dy)];
+    return true;
+  }
+  if (quarter == 2 && outW == w && outH == h) {
+    out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+    for (int dy = 0; dy < outH; ++dy)
+      for (int dx = 0; dx < outW; ++dx)
+        out[size_t(dy) * size_t(outW) + size_t(dx)] = src[size_t(h - 1 - dy) * size_t(w) + size_t(w - 1 - dx)];
+    return true;
+  }
+  if (quarter == 3 && outW == h && outH == w) {
+    out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+    for (int dy = 0; dy < outH; ++dy)
+      for (int dx = 0; dx < outW; ++dx)
+        out[size_t(dy) * size_t(outW) + size_t(dx)] = src[size_t(w - 1 - dy) * size_t(w) + size_t(dx)];
+    return true;
+  }
+  return false;
+}
+
+void inverseRotPoint(int dx, int dy, int outW, int outH, int w, int h,
+                     double c, double s, double& sx, double& sy)
+{
+  const double rx = (double(dx) + 0.5) - double(outW) * 0.5;
+  const double ry = (double(dy) + 0.5) - double(outH) * 0.5;
+  // Forward screen-clockwise map is xd = c*xs - s*ys, yd = s*xs + c*ys.
+  sx = c * rx + s * ry + double(w) * 0.5;
+  sy = -s * rx + c * ry + double(h) * 0.5;
+}
+
+} // namespace
+
+void rotOutputSize(int w, int h, double angleDeg, bool expand, int& outW, int& outH)
+{
+  int quarter;
+  double normDeg;
+  rotOutputGeometry(w, h, angleDeg, expand, outW, outH, normDeg, quarter);
+}
+
+PixelBuf rotateNearestRgba(const PixelBuf& src, int w, int h,
+                           double angleDeg, bool expand)
+{
+  int outW, outH, quarter;
+  double normDeg;
+  rotOutputGeometry(w, h, angleDeg, expand, outW, outH, normDeg, quarter);
+  PixelBuf out;
+  if (exactQuarterTurn(src, w, h, quarter, outW, outH, out)) return out;
+  out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+  if (w <= 0 || h <= 0 || src.empty()) return out;
+  const double rad = normDeg * kPi / 180.0;
+  const double c = std::cos(rad), s = std::sin(rad);
+  for (int dy = 0; dy < outH; ++dy) {
+    for (int dx = 0; dx < outW; ++dx) {
+      double sx, sy;
+      inverseRotPoint(dx, dy, outW, outH, w, h, c, s, sx, sy);
+      const int ix = int(std::floor(sx)), iy = int(std::floor(sy));
+      if (ix >= 0 && ix < w && iy >= 0 && iy < h)
+        out[size_t(dy) * size_t(outW) + size_t(dx)] = src[size_t(iy) * size_t(w) + size_t(ix)];
+    }
+  }
+  return out;
+}
+
+PixelBuf rotateRotspriteRgba(const PixelBuf& src, int w, int h,
+                             double angleDeg, bool expand)
+{
+  int outW, outH, quarter;
+  double normDeg;
+  rotOutputGeometry(w, h, angleDeg, expand, outW, outH, normDeg, quarter);
+  PixelBuf out;
+  if (exactQuarterTurn(src, w, h, quarter, outW, outH, out)) return out;
+  out.assign(size_t(outW) * size_t(outH), kRotTransparent);
+  if (w <= 0 || h <= 0 || src.size() < size_t(w) * size_t(h)) return out;
+
+  // 3 passes of Scale2x (2x three times = 8x pixel-art supersampling).
+  // Only ever copies existing source colors; alpha=0 normalized to (0,0,0,0).
+  int cw = w, ch = h;
+  PixelBuf cur(size_t(w) * size_t(h));
+  for (size_t i = 0; i < cur.size(); ++i)
+    cur[i] = src[i].a == 0 ? kRotTransparent : src[i];
+  for (int pass = 0; pass < 3; ++pass) {
+    const int nw = cw * 2, nh = ch * 2;
+    PixelBuf next(size_t(nw) * size_t(nh), kRotTransparent);
+    for (int y = 0; y < ch; ++y) {
+      for (int x = 0; x < cw; ++x) {
+        const Color P = cur[size_t(y) * size_t(cw) + size_t(x)];
+        const Color A = y > 0 ? cur[size_t(y - 1) * size_t(cw) + size_t(x)] : P;
+        const Color B = x < cw - 1 ? cur[size_t(y) * size_t(cw) + size_t(x + 1)] : P;
+        const Color C = x > 0 ? cur[size_t(y) * size_t(cw) + size_t(x - 1)] : P;
+        const Color D = y < ch - 1 ? cur[size_t(y + 1) * size_t(cw) + size_t(x)] : P;
+        next[size_t(2 * y) * size_t(nw) + size_t(2 * x)] = (C == A && C != D && A != B) ? A : P;
+        next[size_t(2 * y) * size_t(nw) + size_t(2 * x + 1)] = (A == B && A != C && B != D) ? B : P;
+        next[size_t(2 * y + 1) * size_t(nw) + size_t(2 * x)] = (D == C && D != B && C != A) ? C : P;
+        next[size_t(2 * y + 1) * size_t(nw) + size_t(2 * x + 1)] = (B == D && B != A && D != C) ? D : P;
+      }
+    }
+    cur.swap(next);
+    cw = nw; ch = nh;
+  }
+
+  const double rad = normDeg * kPi / 180.0;
+  const double c = std::cos(rad), s = std::sin(rad);
+  for (int dy = 0; dy < outH; ++dy) {
+    for (int dx = 0; dx < outW; ++dx) {
+      double sx, sy;
+      inverseRotPoint(dx, dy, outW, outH, w, h, c, s, sx, sy);
+      const int u8 = int(std::floor(sx * 8.0));
+      const int v8 = int(std::floor(sy * 8.0));
+      if (u8 >= 0 && u8 < cw && v8 >= 0 && v8 < ch)
+        out[size_t(dy) * size_t(outW) + size_t(dx)] = cur[size_t(v8) * size_t(cw) + size_t(u8)];
+    }
+  }
+  return out;
+}
+
+PixelBuf rotateShearRgba(const PixelBuf& src, int w, int h,
+                         double angleDeg, bool expand)
+{
+  int outW, outH, quarter;
+  double normDeg;
+  rotOutputGeometry(w, h, angleDeg, expand, outW, outH, normDeg, quarter);
+  // Quarter turns via exact integer permutation/nearest path (tan would diverge).
+  if (quarter >= 0) return rotateNearestRgba(src, w, h, angleDeg, expand);
+
+  PixelBuf cur(size_t(outW) * size_t(outH), kRotTransparent);
+  if (w <= 0 || h <= 0 || src.size() < size_t(w) * size_t(h)) return cur;
+  const int offX = (outW - w) / 2, offY = (outH - h) / 2;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const int dx = x + offX, dy = y + offY;
+      if (dx < 0 || dy < 0 || dx >= outW || dy >= outH) continue;
+      const Color& c = src[size_t(y) * size_t(w) + size_t(x)];
+      cur[size_t(dy) * size_t(outW) + size_t(dx)] = c.a == 0 ? kRotTransparent : c;
+    }
+  }
+
+  const double rad = normDeg * kPi / 180.0;
+  const double tanHalf = std::tan(rad * 0.5), sinA = std::sin(rad);
+  const double cx = double(outW) * 0.5, cy = double(outH) * 0.5;
+  PixelBuf next(cur.size(), kRotTransparent);
+
+  auto shearX = [&]() {
+    std::fill(next.begin(), next.end(), kRotTransparent);
+    for (int y = 0; y < outH; ++y) {
+      const int sh = int(std::lround(tanHalf * ((double(y) + 0.5) - cy)));
+      for (int x = 0; x < outW; ++x) {
+        const int nx = x + sh;
+        if (nx >= 0 && nx < outW)
+          next[size_t(y) * size_t(outW) + size_t(nx)] = cur[size_t(y) * size_t(outW) + size_t(x)];
+      }
+    }
+    cur.swap(next);
+  };
+  auto shearY = [&]() {
+    std::fill(next.begin(), next.end(), kRotTransparent);
+    for (int x = 0; x < outW; ++x) {
+      const int sh = int(std::lround(-sinA * ((double(x) + 0.5) - cx)));
+      for (int y = 0; y < outH; ++y) {
+        const int ny = y + sh;
+        if (ny >= 0 && ny < outH)
+          next[size_t(ny) * size_t(outW) + size_t(x)] = cur[size_t(y) * size_t(outW) + size_t(x)];
+      }
+    }
+    cur.swap(next);
+  };
+
+  shearX();
+  shearY();
+  shearX();
+  return cur;
+}
+
 } // namespace fxd

@@ -94,6 +94,12 @@
 ---@field quantize fun(src: Image, opts?: table): Image
 --- Hue-shifting 色板色带生成（K9）：在 OkLab 空间由 baseColor 生成从暗到亮共 steps 个颜色（steps 2..256）。亮度 L 从 `minL`（默认 0.14）严格单调递增到 `maxL`（默认 0.96，要求 0 ≤ minL < maxL ≤ 1，曲线指数 `gamma` 0.05..20 默认 1）；暗部色相沿最短弧向 `shadowHue`（默认 265° 蓝紫）牵引最多 `shadowShift` 度（默认 28°），亮部向 `highlightHue`（默认 50° 暖黄橙）牵引最多 `highlightShift` 度（默认 16°），暗部按 `shadowChromaLoss`（0..1 默认 0.3）降饱和，亮部轻微降饱和防荧光过曝。返回 1-based 颜色数组（默认每项 `{r,g,b,a}`；`opts.packed = true` 时返回打包 RGBA 整数）。可直接循环 `pal:setColor(i, Color(c.r, c.g, c.b, c.a))` 写入调色板。
 ---@field ramp fun(baseColor: table|Color, steps: integer, opts?: table): table
+--- 纯最近邻逆映射任意角像素旋转（G4，纯 `fx_op`）：输出像素中心逆旋转到源图后取 `floor` 源像素，**只挑选源像素不混色**，出界填 `{0,0,0,0}` 透明。无 Scale2x 平滑，锯齿感最原始锐利，适合需要严格最近邻采样的场景或对照测试。`angleDeg` 屏幕顺时针，`opts.expand` 默认 false，true 输出外接包围盒尺寸；0° 精确恒等，expand=true 下 90°/180°/270° 为精确整数置换。
+---@field rotate_nearest fun(src: Image, angleDeg: number, opts?: table): Image
+--- Paeth 三剪切任意角像素旋转 `Sx(tan(θ/2)) · Sy(-sinθ) · Sx(tan(θ/2))`（G4，纯 `fx_op`）：用**整数行列位移平移**实现三趟剪切（tan 用 θ/2 弧度；90° 整数倍自动走精确整数置换避免 tan 发散）。纯整数平移保证**输出非透明颜色集合 ⊆ 输入颜色集合**，不混色。小角度（±12° 内）角色倾身、微倾道具边缘极干净；大角度精度不如 `fxd.rotsprite`。`angleDeg` 屏幕顺时针（正负 1e7 内有限数），`opts.expand` 默认 false，true 为外接包围盒尺寸（90° 整数倍精确交换宽高）。
+---@field rotate_shear fun(src: Image, angleDeg: number, opts?: table): Image
+--- 任意角像素旋转 RotSprite（G4，纯 `fx_op` 自包含内核，不改 doc-lib）：3 趟 Scale2x 像素艺术放大至 8× 后按逆旋转映射做最近子像素单像素直选缩回，**全程只挑选输入像素、绝不混合颜色**（非透明输出像素 100% 是输入中完全相等的 RGBA 颜色，无抗锯齿灰边/中间色；旋转出源边界外填 `{0,0,0,0}` 透明）。`angleDeg` 为屏幕顺时针角度（与 MCP `rotate_layer` 方向约定一致，负值逆时针），有限且在 ±1e7 内。`opts.expand`（默认 false 保持 `w×h` 画布，true 输出旋转矩形外接包围盒尺寸；0°/360° 恒等逐像素等于输入，90°/180°/270° 在 expand=true 下为精确整数置换且 90° 与 `rotate_layer` 完全一致）。保留 1px 线条与像素簇远优于双线性/普通最近邻旋转。若要清理旋转后的孤立碎点可链式调用 `fxd.despeckle`。
+---@field rotsprite fun(src: Image, angleDeg: number, opts?: table): Image
 
 --- Aseprite 应用全局对象 `app`（本 fork 为 Lua table + metatable）。`app.fs`/`app.os`/`app.command`/`app.preferences`/`app.pixelColor`/`app.params` 为自有字段，其余为 getter/setter 属性。注意：没有 `app.color`！
 ---@class App

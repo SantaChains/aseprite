@@ -308,6 +308,35 @@ std::vector<int> blueNoiseRanks(int w, int h, uint32_t seed);
 ThresholdMap blueNoiseThresholdMap(int w, int h, uint32_t seed);
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-02): arbitrary-angle pixel rotation (G4). Pure PixelBuf
+// implementations, self-contained in fx_op (no doc-lib dependency).
+// Angle convention: positive degrees rotate clockwise on screen (same as MCP
+// rotate_layer). expand=false keeps w x h canvas; expand=true returns the
+// tight bounding box of the rotated rectangle (exact 90 deg swaps w/h).
+// All three functions ONLY select existing input pixels (zero blended colors):
+// output color set is a strict subset of input color set. Outside source
+// bounds is transparent {0,0,0,0}; alpha=0 input pixels are normalized to
+// {0,0,0,0} in the intermediate supersample buffer. 0 deg is exact identity.
+// ---------------------------------------------------------------------------
+
+// Compute output dimensions for given angleDeg and expand (shared geometry).
+void rotOutputSize(int w, int h, double angleDeg, bool expand, int& outW, int& outH);
+
+// RotSprite: 3 passes of Scale2x (8x pixel-art supersampling) followed by
+// inverse-mapped nearest subpixel selection. Preserves 1px lines and clusters.
+PixelBuf rotateRotspriteRgba(const PixelBuf& src, int w, int h,
+                             double angleDeg, bool expand = false);
+
+// Pure nearest-neighbor inverse rotation (crisp but more aliased than rotsprite).
+PixelBuf rotateNearestRgba(const PixelBuf& src, int w, int h,
+                           double angleDeg, bool expand = false);
+
+// Paeth 3-shear rotation (Sx(tan(th/2)) Sy(-sin th) Sx(tan(th/2))) using integer
+// row/column shifts; very clean for small angles [-12, 12] deg and tilt effects.
+PixelBuf rotateShearRgba(const PixelBuf& src, int w, int h,
+                         double angleDeg, bool expand = false);
+
+// ---------------------------------------------------------------------------
 // game-fx (2027-01-02): hue-shifting palette ramp generation (K9). Generates
 // `steps` colors from dark to bright in OkLab space. Lightness increases
 // strictly from minL to maxL (L = minL + (maxL-minL) * t^gamma, 0 <= t <= 1).

@@ -56,7 +56,8 @@ maybe("procedural fxd generators e2e (real Aseprite)", () => {
     const r = await backends.worker.exec('ok_result({ ops = fxd.listOps(), ver = tostring(app.version) })');
     expect(r.ok, r.error).toBe(true);
     expect(r.data!.ops).toEqual([
-      "noise", "displace", "quantize", "driver", "cable", "pixelate", "despeckle", "errdiffuse",
+      "noise", "displace", "quantize", "driver", "cable", "pixelate", "despeckle",
+      "rotsprite", "rotate_shear", "rotate_nearest", "errdiffuse",
       "map_palette", "blue_noise_map", "ramp", "height_to_normal", "height_shadow",
       "gradient_map", "autotile", "autotile_godot", "autotile_ldtk", "godot_sprites",
     ]);

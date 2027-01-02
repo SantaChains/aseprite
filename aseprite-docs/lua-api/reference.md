@@ -342,7 +342,7 @@ WebSocket 消息类型（TEXT=0, OPEN=1, CLOSE=2, ERROR=3, PING=4, PONG=5, FRAGM
 
 ## `fxd` 程序化生成器（本 fork 扩展）
 
-`fxd` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 `fxd`），22 个函数键 + 4 个命名空间。命名空间：
+`fxd` 是 game-fx fork 注入的纯 Lua/原生辅助函数表（官方原版 Aseprite 没有 `fxd`），25 个函数键 + 4 个命名空间。命名空间：
 
 - **`fxd.again`**（子表）：`fxd.again.last`、`fxd.again.lastN`、`fxd.again.info`、`fxd.again.clear`
 - **`fxd.color`**（子表）：`fxd.color.toOklab`、`fxd.color.fromOklab`、`fxd.color.toHsv`、`fxd.color.fromHsv`、`fxd.color.deltaE`、`fxd.color.luminance`、`fxd.color.nearest`
@@ -373,6 +373,9 @@ WebSocket 消息类型（TEXT=0, OPEN=1, CLOSE=2, ERROR=3, PING=4, PONG=5, FRAGM
 | `fxd.pixelate` | `src: Image, opts?: table` | `Image` | 空间像素化降采样（RGB Image → 新 gw×gh Image；输出尺寸就是 gw×gh，不会放大回原尺寸）。opts: `gw`/`gh`（1..8192 默认 32）、`algo`（`'box'` 默认，alpha 加权平均且透明像素不参与、`'nearest'`、`'kcentroid'`（4 象限支持度加权）、`'mode'`（块内 OkLab 2-means 投票 + 胜出簇 medoid 吸附，**输出色严格是块内真实像素色**，主导色压过混色灰泥）、`'median'`（块内非透明像素 Rec.709 亮度中位像素，**也是块内真实像素色**，抗单个极亮/极暗离群点））。 |
 | `fxd.quantize` | `src: Image, opts?: table` | `Image` | 颜色量化与有序 Bayer 抖动（RGB Image 返回同尺寸新图）。opts: `space`（`'rgb'` 默认、`'hsv'`、`'yiq'`、`'oklab'`）、`levels`（每通道色阶数 2..256 默认 16）、`levelsR`/`levelsG`/`levelsB`（0 用 levels，否则 2..256）、`alphaStep`（0 保留 alpha，否则 2..256；1 非法）、`bayerSize`（2、4 或 8，默认 4）、`contrast`（0..1 默认 0=全 Bayer，1=无抖动）、`invert`（默认 false）、`ditherMap`（可选自定义阈值矩阵：`{ w, h, values = {0..1 共 w*h 个} }` 或 RGB `Image`（取亮度作阈值），按 w×h 精确周期平铺，覆盖 `bayerSize`）。不传 `ditherMap` 时与旧版 Bayer 输出逐字节一致。 |
 | `fxd.ramp` | `baseColor: table\|Color, steps: integer, opts?: table` | `table` | Hue-shifting 色板色带生成（K9）：在 OkLab 空间由 baseColor 生成从暗到亮共 steps 个颜色（steps 2..256）。亮度 L 从 `minL`（默认 0.14）严格单调递增到 `maxL`（默认 0.96，要求 0 ≤ minL < maxL ≤ 1，曲线指数 `gamma` 0.05..20 默认 1）；暗部色相沿最短弧向 `shadowHue`（默认 265° 蓝紫）牵引最多 `shadowShift` 度（默认 28°），亮部向 `highlightHue`（默认 50° 暖黄橙）牵引最多 `highlightShift` 度（默认 16°），暗部按 `shadowChromaLoss`（0..1 默认 0.3）降饱和，亮部轻微降饱和防荧光过曝。返回 1-based 颜色数组（默认每项 `{r,g,b,a}`；`opts.packed = true` 时返回打包 RGBA 整数）。可直接循环 `pal:setColor(i, Color(c.r, c.g, c.b, c.a))` 写入调色板。 |
+| `fxd.rotate_nearest` | `src: Image, angleDeg: number, opts?: table` | `Image` | 纯最近邻逆映射任意角像素旋转（G4，纯 `fx_op`）：输出像素中心逆旋转到源图后取 `floor` 源像素，**只挑选源像素不混色**，出界填 `{0,0,0,0}` 透明。无 Scale2x 平滑，锯齿感最原始锐利，适合需要严格最近邻采样的场景或对照测试。`angleDeg` 屏幕顺时针，`opts.expand` 默认 false，true 输出外接包围盒尺寸；0° 精确恒等，expand=true 下 90°/180°/270° 为精确整数置换。 |
+| `fxd.rotate_shear` | `src: Image, angleDeg: number, opts?: table` | `Image` | Paeth 三剪切任意角像素旋转 `Sx(tan(θ/2)) · Sy(-sinθ) · Sx(tan(θ/2))`（G4，纯 `fx_op`）：用**整数行列位移平移**实现三趟剪切（tan 用 θ/2 弧度；90° 整数倍自动走精确整数置换避免 tan 发散）。纯整数平移保证**输出非透明颜色集合 ⊆ 输入颜色集合**，不混色。小角度（±12° 内）角色倾身、微倾道具边缘极干净；大角度精度不如 `fxd.rotsprite`。`angleDeg` 屏幕顺时针（正负 1e7 内有限数），`opts.expand` 默认 false，true 为外接包围盒尺寸（90° 整数倍精确交换宽高）。 |
+| `fxd.rotsprite` | `src: Image, angleDeg: number, opts?: table` | `Image` | 任意角像素旋转 RotSprite（G4，纯 `fx_op` 自包含内核，不改 doc-lib）：3 趟 Scale2x 像素艺术放大至 8× 后按逆旋转映射做最近子像素单像素直选缩回，**全程只挑选输入像素、绝不混合颜色**（非透明输出像素 100% 是输入中完全相等的 RGBA 颜色，无抗锯齿灰边/中间色；旋转出源边界外填 `{0,0,0,0}` 透明）。`angleDeg` 为屏幕顺时针角度（与 MCP `rotate_layer` 方向约定一致，负值逆时针），有限且在 ±1e7 内。`opts.expand`（默认 false 保持 `w×h` 画布，true 输出旋转矩形外接包围盒尺寸；0°/360° 恒等逐像素等于输入，90°/180°/270° 在 expand=true 下为精确整数置换且 90° 与 `rotate_layer` 完全一致）。保留 1px 线条与像素簇远优于双线性/普通最近邻旋转。若要清理旋转后的孤立碎点可链式调用 `fxd.despeckle`。 |
 
 ## 各类型成员详表
 

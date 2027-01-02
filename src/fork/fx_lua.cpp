@@ -546,6 +546,41 @@ int Fx_despeckle(lua_State* L)
   return 1;
 }
 
+// fxd.rotsprite(src, angleDeg, opts) / fxd.rotate_shear / fxd.rotate_nearest
+// -> new RGB Image. angleDeg positive = clockwise on screen; opts.expand
+// (default false) expands to the rotated bounding box. Zero blended colors.
+int runRotationOp(lua_State* L, int kind)
+{
+  const char* fn = kind == 0 ? "fxd.rotsprite" : (kind == 1 ? "fxd.rotate_shear" : "fxd.rotate_nearest");
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  const double angleDeg = luaL_checknumber(L, 2);
+  if (!std::isfinite(angleDeg) || std::fabs(angleDeg) > 1e7)
+    return luaL_error(L, "%s: angleDeg must be finite and within +/-1e7", fn);
+  bool expand = false;
+  if (lua_istable(L, 3)) {
+    expand = optBool(L, 3, "expand", false);
+  }
+  else if (!lua_isnoneornil(L, 3)) {
+    return luaL_error(L, "%s: opts must be a table or omitted", fn);
+  }
+  fxd::PixelBuf out;
+  if (kind == 0) out = fxd::rotateRotspriteRgba(src, w, h, angleDeg, expand);
+  else if (kind == 1) out = fxd::rotateShearRgba(src, w, h, angleDeg, expand);
+  else out = fxd::rotateNearestRgba(src, w, h, angleDeg, expand);
+  int outW = w, outH = h;
+  fxd::rotOutputSize(w, h, angleDeg, expand, outW, outH);
+  if (out.size() != size_t(outW) * size_t(outH))
+    return luaL_error(L, "%s: internal rotation buffer size mismatch", fn);
+  pushRgbaImage(L, out, outW, outH);
+  return 1;
+}
+
+int Fx_rotsprite(lua_State* L)     { return runRotationOp(L, 0); }
+int Fx_rotateShear(lua_State* L)    { return runRotationOp(L, 1); }
+int Fx_rotateNearest(lua_State* L) { return runRotationOp(L, 2); }
+
 // game-fx (2026-12-24): error-diffusion dithering to an exact palette.
 // fxd.errdiffuse(image, palette, opts) where palette is an array of
 // Aseprite packed RGBA integers as returned by app.pixelColor.rgba(r,g,b,a)
@@ -2065,6 +2100,9 @@ const luaL_Reg kFunctions[] = {
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
   { "despeckle", Fx_despeckle },
+  { "rotsprite", Fx_rotsprite },
+  { "rotate_shear", Fx_rotateShear },
+  { "rotate_nearest", Fx_rotateNearest },
   { "errdiffuse", Fx_errdiffuse },
   { "map_palette", Fx_mapPalette },
   { "blue_noise_map", Fx_blueNoiseMap },

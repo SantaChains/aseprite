@@ -469,6 +469,52 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(info.layers[0].name).toBe("top");
       });
 
+      it("rotates pixel art by arbitrary angles without blending and bakes direction sheets with rotate_pixels", async () => {
+        const f = join(dir, `${mode}-rotpix.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 32, height: 32 });
+        const rows = Array.from({ length: 32 }, (_, y) =>
+          Array.from({ length: 32 }, (_, x) => (y >= 4 && y <= 27 && (x === y || x === 31 - y)) ? "r" : ".").join(""));
+        await call(mode, "pixel_map", { file: f, palette: { r: "#ff0000", ".": "#00000000" }, rows, x: 0, y: 0 });
+
+        const rRot = await call(mode, "rotate_pixels", { file: f, angle: 45, algo: "rotsprite", expand: true });
+        expect(rRot.isError, JSON.stringify(rRot)).toBeFalsy();
+        const rInfo = parseText(rRot);
+        expect(rInfo.baked).toBe(false);
+        expect(rInfo.width).toBeGreaterThan(32);
+        const infoAfter = parseText(await call(mode, "get_sprite_info", { file: f }));
+        const wAfter = infoAfter.width;
+        const px = parseText(await call(mode, "read_pixels", { file: f, x: 0, y: 0, width: wAfter, height: infoAfter.height }));
+        const cols = Object.values(px.palette) as string[];
+        for (const c of cols) expect(["#ff0000ff", "#00000000"]).toContain(c);
+
+        // Cover shear and nearest branches + in-place non-expanded INDEXED path.
+        await call(mode, "set_color_mode", { file: f, mode: "indexed" });
+        const rShear = await call(mode, "rotate_pixels", { file: f, angle: 8, algo: "shear", expand: false });
+        expect(rShear.isError, JSON.stringify(rShear)).toBeFalsy();
+        expect(parseText(rShear).width).toBe(rInfo.width); // expand=false keeps cel image size
+        const rNear = await call(mode, "rotate_pixels", { file: f, angle: 20, algo: "nearest", expand: false });
+        expect(rNear.isError, JSON.stringify(rNear)).toBeFalsy();
+
+        // Bake 8 directions and mirror4 without touching source file.
+        const beforeW = parseText(await call(mode, "get_sprite_info", { file: f })).width;
+        const out8 = join(dir, `${mode}-rot8.png`);
+        const b8 = await call(mode, "rotate_pixels", { file: f, directions: 8, output: out8 });
+        expect(b8.isError, JSON.stringify(b8)).toBeFalsy();
+        const b8Info = parseText(b8);
+        expect(b8Info.baked).toBe(true);
+        expect(b8Info.count).toBe(8);
+        expect(b8Info.width).toBe(b8Info.cellWidth * 8);
+        expect(existsSync(out8)).toBe(true);
+
+        const outM4 = join(dir, `${mode}-m4.png`);
+        const bm = await call(mode, "rotate_pixels", { file: f, symmetry: "mirror4", output: outM4 });
+        expect(bm.isError, JSON.stringify(bm)).toBeFalsy();
+        const bmInfo = parseText(bm);
+        expect(bmInfo.count).toBe(4);
+        expect(existsSync(outM4)).toBe(true);
+        expect(parseText(await call(mode, "get_sprite_info", { file: f })).width).toBe(beforeW);
+      });
+
       it("draws a bayer dither gradient with symmetry", async () => {
         const f = join(dir, `${mode}-dither.aseprite`);
         await call(mode, "create_sprite", { file: f, width: 16, height: 8 });
