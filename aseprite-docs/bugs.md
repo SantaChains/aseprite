@@ -1811,3 +1811,16 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   1. `set_color_mode` 在目标为 `indexed` 且 `extract_palette=true`（**新默认**）时，在同一个 `app.transaction` 中先执行 `app.command.ColorQuantization{ ui=false, maxColors=..., withAlpha=true }`（从所有帧像素提取最优色板，含透明像素时自动把透明项放索引 0），再执行 `ChangePixelFormat{ ui=false, format="indexed", dithering="none" }`（已是目标模式则跳过转换）。
   2. 新增可选参数 `max_colors`（1..256 默认 256）与 `extract_palette`（默认 `true`）；显式传 `extract_palette=false` 时保留「映射到当前已有色板」行为，供先 `set_palette` 再转换的调用方使用。
 - **真机验证**：CLI 实测红/蓝/透明三色精灵经两步转换后为 `pal[0]=(0,0,0,0), pal[1]=red, pal[2]=blue`，像素索引 `px00=1, pxBlue=2, pxAlpha0=0` 且 `transparentColor` 正确设为 0；保存重开逐像素一致。e2e 加固 `converts color mode to indexed and back` 校验 RGB→INDEXED→RGB 往返后精确十六进制颜色仍在（截取宽度覆盖红蓝两色坐标），并覆盖 `extract_palette=false` 自定义色板映射；`despeckle_pixels` RGB 与 INDEXED 用例（INDEXED 孤点用色板内已有颜色绘制，避开 `pixel_map` 对色板外颜色自动吸附最近色的干扰）通过。另 Luacheck 在门禁中拦下了新模板里 `${luaEscape(mode)}` 漏加双引号被当成全局变量的问题，已修正为 `"${luaEscape(mode)}"`；最终 `npm run check` 42 文件 / 304 用例全绿、Luacheck 200 文件 0 warnings，`npm run build` 已重编 `dist/`。
+
+### 2027-01-02（pixel-mastery 审计器与工具链审计）：`value` 等明度色汤漏判（已修复）、`edges.double_pts` 死指标（记录未启告警）
+
+- **`pixel_audit.py` `edges.doubleCornerBlocks` 是死指标（记录，暂不改为告警）**
+  - 位置：`skills/pixel-mastery/scripts/pixel_audit.py` 第 537–558 行。循环算出 `double_pts`（外圈 2×2 同色块且左上角外侧两邻透明）后，仅把计数 `len(double_pts)` 写进 `details.doubleCornerBlocks`；`e_status`（第 548 行）只看 `aa_bad` 与 `jaggie_ratio`，`e_sample` 只取 `aa_bridge` 或 `jaggie_pts`，`hint` 也不提肘部。结果是肘部计数永远不影响状态、不给问题坐标，看 details 的人容易误以为已检查。
+  - **为什么不能直接把它或「L 形三像素角尖」接进 WARN（实测否决）**：探针统计干净参考图上的「2×2 缺一角」L 形静态角尖数——干净球体（平滑圆弧台阶）**161 个**、干净角色 **34 个**。平滑曲线的标准台阶单元本身就是 L 形角，静态局部几何无法区分「正常圆弧台阶角」与「描边粗细跳变肘部」。若直接开启告警会造成大面积误伤。
+  - 正确处理方向（未在本轮实现）：DawnBringer/Saint11 语义上的 double 指**描边线上的厚度/宽度突变**（线的一侧或两侧局部从 1px 变 2px），应沿外轮廓骨架测**法向局部描边厚度序列的阶跃**，而不是数静态 L 角。当前保持 `doubleCornerBlocks` 为参考计数、不改状态，详见研究文档 `pixel-aesthetics-ai-slop-and-craft-tools-2027.md`。
+- **`pixel_audit.py` `value` 等明度色汤漏判（已修复）**
+  - 原实现只算 `p95(L)-p5(L)` 动态范围与中间调占比：① 只要 1% 像素是白高光，`p95` 就能达标，哪怕 90% 主体色块彼此明度挤在一起；② 完全不测**相邻异色像素对之间的明度差**，导致「不同高饱和色相（如洋红/亮绿/青蓝）OKLab L 几乎相等」拼成一片时，`value` 判 PASS，而人眼在灰度 Notan 下看是一整块糊饼。
+  - 修复：`value` 新增 4 邻域异色不透明像素对 OKLab `|ΔL| < minBoundaryDeltaL`（默认 `0.08`）的占比 `lowContrastBoundaryRatio`，超过 `lowContrastBoundaryMax`（默认 `0.35`，且边界对数 ≥20 防小分母抖动）时报 `WARN`，在 `sampleCoords` 给出低对比边界坐标并输出针对性 hint；`palette.details` 纯增量新增 `rareColorCount`（像素数 ≤ `max(2, int(0.004*n_op))` 的颜色种数）与 `top8ColorCoverage`（前 8 高频色像素覆盖占比），信息展示不触发 FAIL/WARN。
+  - 双向实测校准（`DEFAULT_AUDIT_SPEC` 默认无锁色板参数）：干净球体 `lowContrastBoundaryRatio = 0.0`（0 FAIL / 0 WARN 不回归），干净角色 `0.1863`（0 FAIL / 0 WARN 不回归，证明阈值 0.35 留有充足裕度）；等明度异色三带（OKLCH `L=0.62, C=0.13` 色相 25/145/265）`ratio=1.0` 触发 WARN；隔离动态范围与中间调后低对比门控单独测试 `ratio=0.8209` 触发 WARN、放宽 `lowContrastBoundaryMax=0.99` 后 PASS；四宫格等明度紧贴色块 `ratio=1.0`；稀有字段精确命中。专项测试 `7/7` 通过，既有基线回归 `29/29` 通过。
+- **测试副作用污染仓库工作区（已在测试脚本侧修复）**
+  - `try/pixel-skill-test/test_python_suite.py` 原在调用 `pixel_study.py` 时传 `--save`，导致每次跑回归都会改写 `skills/pixel-mastery/references/styles/learned/index.json` 并生成 `test-sphere-style/` 目录污染 `git status`。已移除该测试调用的 `--save`（`files.profile` 本就输出到 `--out` 目录，不依赖 `--save`），验证复跑后工作区干净。

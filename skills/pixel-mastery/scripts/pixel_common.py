@@ -520,6 +520,8 @@ DEFAULT_AUDIT_SPEC = {
     "confettiFailRatio": 0.04,
     "minDynamicRange": 0.28,
     "midtoneMudRatio": 0.85,
+    "minBoundaryDeltaL": 0.08,
+    "lowContrastBoundaryMax": 0.35,
     "light": "top-left",
     "pillowR": 0.38,
     "pillowRing": 0.60,

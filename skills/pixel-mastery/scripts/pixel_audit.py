@@ -196,11 +196,15 @@ def run_spatial_checks(rgba: np.ndarray, spec: dict, palette_hex: list[str] | No
     pal_fail = palette_lock and off_ratio > 0.0
     pal_warn = (not pal_fail) and (off_ratio > 0.10 or budget_exceeded or len(near_dup_colors) > max(2, used_colors * 0.15))
     pal_status = "FAIL" if pal_fail else ("WARN" if pal_warn else "PASS")
+    rare_cutoff_px = max(2, int(0.004 * n_op))
+    top8_cov = float(np.sort(counts)[::-1][:8].sum() / max(1, n_op)) if used_colors else 0.0
     pal_details = {
         "usedColors": used_colors, "maxColors": max_colors, "budgetExceeded": budget_exceeded,
         "hardColorBudget": hard_budget, "offPalettePixels": off_count,
         "offPaletteRatio": round(off_ratio, 4), "offPaletteUniqueColors": int(len(off_unique_rgb)),
         "paletteLock": palette_lock, "nearDupPairs": near_dup_pairs, "dupDeltaE": dup_de,
+        "rareColorThresholdPixels": rare_cutoff_px, "rareColorCount": int(np.sum(counts <= rare_cutoff_px)),
+        "top8ColorCoverage": round(top8_cov, 4),
         "topColors": [{"hex": rgb_to_hex(uniq[i]), "pixels": int(counts[i])} for i in np.argsort(-counts)[:16]],
     }
     if hard_budget and budget_exceeded:
@@ -327,6 +331,9 @@ def run_spatial_checks(rgba: np.ndarray, spec: dict, palette_hex: list[str] | No
     aux["confettiCoords"] = confetti_list
 
     # ---------------- 5. value ----------------
+    min_b_dl = float(spec.get("minBoundaryDeltaL", 0.08))
+    low_b_max = float(spec.get("lowContrastBoundaryMax", 0.35))
+    low_b_coords: list = []
     if n_op:
         L_vals = rgb_to_oklab(op_rgb)[:, 0]
         p5, p95 = float(np.percentile(L_vals, 5)), float(np.percentile(L_vals, 95))
@@ -336,19 +343,56 @@ def run_spatial_checks(rgba: np.ndarray, spec: dict, palette_hex: list[str] | No
         hi_r = float(np.mean(L_vals > 0.70))
         mid_mud = mid_r > float(spec.get("midtoneMudRatio", 0.85)) and dark_r < 0.05
         min_dyn = float(spec.get("minDynamicRange", 0.28))
-        val_warn = dyn < min_dyn or mid_mud
+
+        # Isoluminant hue soup: adjacent opaque pixels with different RGB but near-identical OKLab L.
+        # p95-p5 alone can be fooled by 1% highlight sparkle while large color fields share L.
+        L_img = np.zeros((h, w), dtype=np.float64)
+        L_img[op] = L_vals
+        boundary_pairs = 0
+        low_b_pairs = 0
+        low_b_mask = np.zeros((h, w), dtype=bool)
+        for dy, dx in ((0, 1), (1, 0)):
+            ys0, xs0 = (slice(0, h), slice(0, w - 1)) if dx else (slice(0, h - 1), slice(0, w))
+            ys1, xs1 = (slice(0, h), slice(1, w)) if dx else (slice(1, h), slice(0, w))
+            both = op[ys0, xs0] & op[ys1, xs1]
+            diff_c = np.any(rgba[ys0, xs0, :3] != rgba[ys1, xs1, :3], axis=-1)
+            pair = both & diff_c
+            low_pair = pair & (np.abs(L_img[ys0, xs0] - L_img[ys1, xs1]) < min_b_dl)
+            boundary_pairs += int(pair.sum())
+            low_b_pairs += int(low_pair.sum())
+            low_b_mask[ys0, xs0] |= low_pair
+        low_b_ratio = low_b_pairs / max(1, boundary_pairs)
+        low_b_bad = low_b_ratio > low_b_max and boundary_pairs >= 20
+        if low_b_bad:
+            ys_l, xs_l = np.nonzero(low_b_mask)
+            low_b_coords = [[int(x), int(y)] for y, x in zip(ys_l[:50].tolist(), xs_l[:50].tolist())]
+        val_warn = dyn < min_dyn or mid_mud or low_b_bad
         val_details = {
             "p5L": round(p5, 4), "p95L": round(p95, 4), "dynamicRangeL": round(dyn, 4),
             "darkRatio": round(dark_r, 3), "midtoneRatio": round(mid_r, 3), "highlightRatio": round(hi_r, 3),
             "midtoneMud": mid_mud, "meanL": round(float(np.mean(L_vals)), 4),
+            "boundaryPairs": boundary_pairs, "lowContrastBoundaryPairs": low_b_pairs,
+            "lowContrastBoundaryRatio": round(low_b_ratio, 4), "minBoundaryDeltaL": min_b_dl,
         }
     else:
         dyn = 0.0
         val_warn = False
         val_details = {"empty": True}
+    if val_warn:
+        reasons = []
+        if val_details.get("dynamicRangeL", 1.0) < min_dyn:
+            reasons.append("明度动态范围过窄")
+        if val_details.get("midtoneMud"):
+            reasons.append("中间调泥潭")
+        if low_b_coords:
+            reasons.append(f"等明度异色边界占比 {val_details['lowContrastBoundaryRatio']} 超 {low_b_max}（色相堆叠但明度未分层）")
+        val_hint = "；".join(reasons) + "。拉大光/影族差距、拉开相邻色块 OKLab ΔL（≥0.08）并用灰度/Notan 图复检。"
+    else:
+        val_hint = ""
     checks["value"] = check_obj(
-        "WARN" if val_warn else "PASS", round(dyn, 4), {"minDynamicRange": spec.get("minDynamicRange", 0.28)},
-        val_details, [], "明度动态范围过窄或中间调泥潭。拉大光/影族差距并检查影族最亮值暗于光族最暗值。" if val_warn else "",
+        "WARN" if val_warn else "PASS", round(dyn, 4),
+        {"minDynamicRange": spec.get("minDynamicRange", 0.28), "lowContrastBoundaryMax": low_b_max},
+        val_details, low_b_coords, val_hint,
     )
 
     # ---------------- 6. lighting ----------------
