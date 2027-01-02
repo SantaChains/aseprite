@@ -835,11 +835,11 @@ struct PixelizePhotoParams {
   int gw = 64, gh = 64;
   std::string fit = "crop";          // "crop" (center-crop to gw:gh aspect) or "stretch"
   bool adjustEnabled = true;
-  double contrast = 0.10;            // global L* contrast gain offset (-0.8..1.5)
-  double clipLimit = 1.6;            // 0 disables local CLAHE; chain clamps to 0..2.0
+  double contrast = 0.05;            // global L* contrast gain offset (-0.8..1.5); tuned on 6-class benchmark
+  double clipLimit = 0.0;            // 0 disables local CLAHE (default: local CDF blotches faces); chain clamps to 0..2.0
   int adjustTiles = 8;
   bool kuwaharaEnabled = true;
-  int kuwaharaRadius = 0;            // 0 = auto clamp(round(minDim/(min(gw,gh)*3)), 2, 8) (min 1)
+  int kuwaharaRadius = 4;            // default 4 tuned on benchmark; 0 = auto clamp(round(minDim/(min(gw,gh)*3)), 2, 8) (min 1)
   std::string kuwaharaMode = "classic";
   double kuwaharaSharpness = 1.0;
   bool saturationEnabled = true;
@@ -847,8 +847,8 @@ struct PixelizePhotoParams {
   bool edgeEnabled = true;           // compute DoG mask (also used by Selout)
   double dogSigma = 1.2;
   double dogRatio = 1.6;
-  double dogThreshold = 0.30;
-  std::string pixelAlgo = "mode";    // "mode" | "kcentroid" | "median" | "box" | "nearest"
+  double dogThreshold = 0.50;        // Selout DoG threshold: 0.50 avoids outlining skin/eye interiors
+  std::string pixelAlgo = "kcentroid"; // "mode" | "kcentroid" | "median" | "box" | "nearest" (kcentroid preserves ramps better than mode on faces)
   std::vector<Color> palette;        // non-empty = lock P; empty = auto extract from pixelated grid
   int maxColors = 16;                // 1..256, used when palette is empty
   std::string extractMethod = "varbox"; // "varbox" or "median"
@@ -857,16 +857,16 @@ struct PixelizePhotoParams {
   std::string dither = "nearest";    // "nearest" | "bayer" | "diffuse" | "riemersma"
   double amount = 64.0;              // Bayer perturbation in 0..255
   int bayerSize = 4;                 // 2, 4 or 8
-  double lweight = 0.35;             // pipeline-local OkLab L^2 weight (map_palette stays 1.0)
+  double lweight = 1.2;              // pipeline-local OkLab L^2 weight (map_palette stays 1.0); >=1 avoids cross-ramp hue swaps
   bool despeckleEnabled = true;
   int despeckleMinArea = 3;          // components strictly smaller than minArea (removes area 1..2)
   bool despeckleConn8 = false;
   bool keepSharpCorners = true;
-  int despecklePasses = 3;           // stage-7 fixed-point passes (1..8); single non-cascading pass leaves residuals
-  bool despecklePolish = true;       // after Selout, one polish despeckle pass removes Selout bridge-cut islands
+  int despecklePasses = 2;           // stage-7 fixed-point passes (1..8); 2 balances speck removal vs posterization
+  bool despecklePolish = true;       // after Selout, polish despeckle passes remove Selout bridge-cut islands
   bool seloutEnabled = true;
-  double seloutStepL = 0.09;
-  double seloutMinContrast = 0.06;
+  double seloutStepL = 0.06;
+  double seloutMinContrast = 0.08;
   double seloutMaxDeltaE = 0.24;
 };
 
