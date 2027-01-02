@@ -1801,3 +1801,13 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - 原实现对 ARGB 四通道独立做线性插值，透明像素 RGB 被当成 0：透明 → 纯红 `(255,0,0,255)` 的中点算成 `(128,0,0,128)` 暗红，运动补间边缘出现黑/暗色光晕；INDEXED 分支 `pal:getColor(a)` 未检查 `a < #pal`，调色板缩小后像素残留旧索引会直接抛错中断补间。
   - 修复：改**预乘 alpha 插值**（`p_rgb = rgb * a / 255` 先插值，再除以未取整的精确 alpha `alExact` 还原直色——避免分母先四舍五入到 128 引起 255→254 的 1 LSB 漂移），`a==0` 时 RGB 归零；INDEXED 解码增加 `0 <= a < #pal` 与 `c.alpha > 0` 守卫。对两端全不透明像素数学上与旧式逐通道插值完全一致（既有 e2e 兼容）。
   - 验证：新增真机 e2e 3 项（RGB 纯黑量化到 `#000000`、缩小色板后 `interpolate_frames` 不抛错、透明→纯红中点 `r=255, a≈128`）。`npm run check` **42 文件 / 302 用例全绿**，`npm run build` 已重编 `dist/`。
+
+### 2027-01-02（Commit A 测试夹具抓出）：MCP `set_color_mode` 转 INDEXED 静默清空像素颜色（已修复）
+
+- **复现**：对 RGB 精灵画入红/蓝像素（如 `create_sprite` 后 `pixel_map`），调用 `set_color_mode(mode="indexed")`。
+- **实测现象**：精灵虽然变成了 INDEXED（`colorMode == 2`），但像素颜色全部丢失或被映射到错误索引（隔离配置下红像素与蓝像素全被映射成同一个调色板索引 1；另一配置下整张图塌缩为单一全透明色，`#palettes[1] == 1`）。旧 e2e `converts color mode to indexed and back` 只断言了 `colorModeId` 没有断言像素颜色，所以长期假绿未暴露。
+- **根因**：`set_color_mode` 只调用了一行原生 `app.command.ChangePixelFormat{ format = "indexed" }`。核对上游 C++（`src/app/cmd/set_pixel_format.cpp` 的 `convertImage`）可知 `ChangePixelFormat` **不会从精灵像素提取颜色生成色板**，它只把像素用 RGBMap 映射到精灵当前已有的 `sprite->palette(frame)`（新建的 RGB 精灵默认色板与图像实际颜色无关），于是图像颜色被强行吸附到默认色板里少数几个颜色甚至透明色上。另外旧代码未包进单一 `app.transaction`，且未跳过已是目标模式的重复转换。
+- **修复**：
+  1. `set_color_mode` 在目标为 `indexed` 且 `extract_palette=true`（**新默认**）时，在同一个 `app.transaction` 中先执行 `app.command.ColorQuantization{ ui=false, maxColors=..., withAlpha=true }`（从所有帧像素提取最优色板，含透明像素时自动把透明项放索引 0），再执行 `ChangePixelFormat{ ui=false, format="indexed", dithering="none" }`（已是目标模式则跳过转换）。
+  2. 新增可选参数 `max_colors`（1..256 默认 256）与 `extract_palette`（默认 `true`）；显式传 `extract_palette=false` 时保留「映射到当前已有色板」行为，供先 `set_palette` 再转换的调用方使用。
+- **真机验证**：CLI 实测红/蓝/透明三色精灵经两步转换后为 `pal[0]=(0,0,0,0), pal[1]=red, pal[2]=blue`，像素索引 `px00=1, pxBlue=2, pxAlpha0=0` 且 `transparentColor` 正确设为 0；保存重开逐像素一致。e2e 加固 `converts color mode to indexed and back` 校验 RGB→INDEXED→RGB 往返后精确十六进制颜色仍在（截取宽度覆盖红蓝两色坐标），并覆盖 `extract_palette=false` 自定义色板映射；`despeckle_pixels` RGB 与 INDEXED 用例（INDEXED 孤点用色板内已有颜色绘制，避开 `pixel_map` 对色板外颜色自动吸附最近色的干扰）通过。另 Luacheck 在门禁中拦下了新模板里 `${luaEscape(mode)}` 漏加双引号被当成全局变量的问题，已修正为 `"${luaEscape(mode)}"`；最终 `npm run check` 42 文件 / 304 用例全绿、Luacheck 200 文件 0 warnings，`npm run build` 已重编 `dist/`。

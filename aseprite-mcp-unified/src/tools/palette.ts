@@ -408,16 +408,37 @@ ok_result({ changed = count, mappings = ${args.mappings.length} })
   {
     name: "set_color_mode",
     domain: "palette_ext",
-    description: "Convert the sprite's color mode: 'rgb', 'grayscale', or 'indexed'.",
+    description:
+      "Convert the sprite's color mode: 'rgb', 'grayscale', or 'indexed'. For 'indexed', by default extracts an optimal " +
+      "palette from the sprite's own pixels (ColorQuantization, transparent index preserved) before mapping pixels to " +
+      "indices -- this prevents mapping pixels onto an unrelated/default palette and losing colors. Pass " +
+      "extract_palette=false ONLY when you intentionally want to map pixels onto an existing palette set beforehand via set_palette.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    schema: { file: fileArg, mode: z.enum(["rgb", "grayscale", "indexed"]).describe("Target sprite color mode: 'rgb' (16M colors), 'grayscale', or 'indexed' (uses sprite palette)") },
+    schema: {
+      file: fileArg,
+      mode: z.enum(["rgb", "grayscale", "indexed"]).describe("Target sprite color mode: 'rgb' (16M colors), 'grayscale', or 'indexed' (uses sprite palette)"),
+      extract_palette: z.boolean().default(true).describe("For mode='indexed': true (default) derives optimal palette from sprite pixels via ColorQuantization first so colors survive conversion; false maps pixels onto the current palette unchanged (only use after set_palette)"),
+      max_colors: z.number().int().min(1).max(256).default(256).describe("For mode='indexed' with extract_palette=true: maximum palette size (1-256, default 256) passed to ColorQuantization (transparent entry occupies one slot when sprite has transparent pixels)"),
+    },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      const mode = args.mode ?? "rgb";
+      const extractPal = mode === "indexed" && args.extract_palette !== false;
       const body = `
 ${luaOpen(file)}
-app.command.ChangePixelFormat { format = "${args.mode}" }
+app.activeSprite = spr
+${extractPal ? "app.activeFrame = spr.frames[1]" : ""}
+app.transaction(function()
+  if ${extractPal} and spr.colorMode ~= ColorMode.INDEXED then
+    app.command.ColorQuantization{ ui = false, maxColors = ${Number(args.max_colors ?? 256)}, withAlpha = true }
+  end
+  local targetMode = "${luaEscape(mode)}" == "indexed" and ColorMode.INDEXED or ("${luaEscape(mode)}" == "grayscale" and ColorMode.GRAY or ColorMode.RGB)
+  if spr.colorMode ~= targetMode then
+    app.command.ChangePixelFormat{ ui = false, format = "${mode}"${mode === "indexed" ? ', dithering = "none"' : ""} }
+  end
+end)
 save(spr)
-ok_result({ mode = "${args.mode}" })
+ok_result({ mode = "${mode}", colorModeId = spr.colorMode })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

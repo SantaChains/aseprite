@@ -320,18 +320,37 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(existsSync(sheet)).toBe(true);
       });
 
-      it("converts color mode to indexed and back", async () => {
+      it("converts color mode to indexed and back without losing pixel colors", async () => {
         // get_sprite_info reports readable colorMode plus numeric colorModeId (RGB=0, INDEXED=2).
+        await call(mode, "pixel_map", {
+          file: file(), palette: { r: "#ff0000", b: "#0000ff" },
+          rows: ["rrbb", "bbrr"], x: 0, y: 0,
+        });
         const r = await call(mode, "set_color_mode", { file: file(), mode: "indexed" });
         expect(r.isError, JSON.stringify(r)).toBeFalsy();
         const idxInfo = parseText(await call(mode, "get_sprite_info", { file: file() }));
         expect(idxInfo.colorMode).toBe("indexed");
         expect(idxInfo.colorModeId).toBe(2);
+        // Regression: plain ChangePixelFormat used to map pixels onto the default
+        // palette instead of deriving a palette from pixels, wiping colors.
+        const idxPx = parseText(await call(mode, "read_pixels", { file: file(), x: 0, y: 0, width: 4, height: 1 }));
+        expect(Object.values(idxPx.palette)).toContain("#ff0000ff");
+        expect(Object.values(idxPx.palette)).toContain("#0000ffff");
         const back = await call(mode, "set_color_mode", { file: file(), mode: "rgb" });
         expect(back.isError, JSON.stringify(back)).toBeFalsy();
         const rgbInfo = parseText(await call(mode, "get_sprite_info", { file: file() }));
         expect(rgbInfo.colorMode).toBe("rgb");
         expect(rgbInfo.colorModeId).toBe(0);
+        const rgbPx = parseText(await call(mode, "read_pixels", { file: file(), x: 0, y: 0, width: 4, height: 1 }));
+        expect(Object.values(rgbPx.palette)).toEqual(expect.arrayContaining(["#ff0000ff", "#0000ffff"]));
+
+        // extract_palette=false maps onto an explicitly set palette instead.
+        await call(mode, "set_palette", { file: file(), colors: ["#000000", "#00ff00", "#0000ff"] });
+        await call(mode, "pixel_map", { file: file(), palette: { r: "#10ff10" }, rows: ["r"], x: 3, y: 0 });
+        const fixedMap = await call(mode, "set_color_mode", { file: file(), mode: "indexed", extract_palette: false });
+        expect(fixedMap.isError, JSON.stringify(fixedMap)).toBeFalsy();
+        const fixedPx = parseText(await call(mode, "read_pixels", { file: file(), x: 3, y: 0, width: 1, height: 1 }));
+        expect(Object.values(fixedPx.palette)).toContain("#00ff00ff");
       });
 
       it("adds frames and sets duration", async () => {
