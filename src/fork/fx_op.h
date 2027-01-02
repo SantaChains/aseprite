@@ -752,6 +752,136 @@ struct CableParams {
 // seamless over totalFrames. Renders onto a fresh transparent canvas.
 PixelBuf cableFrameRgba(const CableParams& p, int frame, int totalFrames);
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02, G7): photo/render -> pixel art deterministic pipeline
+// kernels. Pure PixelBuf functions; keep this section pure ASCII (MSVC C4819).
+// Every stage is a standalone operator and can also be run inside the linear
+// pixelizePhoto chain. None of the existing defaults are changed.
+// ---------------------------------------------------------------------------
+
+// CIELAB (D65, L in 0..100) -> sRGB Color; out-of-gamut channels are clamped.
+Color labToRgb(double L, double a, double b, uint8_t alpha = 255);
+
+struct KuwaharaParams {
+  int radius = 4;                // quadrant is (r+1)x(r+1); clamped to 0..32
+  std::string mode = "classic";  // "classic" (min variance quadrant) or "generalized"
+  double sharpness = 1.0;        // generalized exponent q on var255: w = 1 / (1 + var255^q)
+};
+
+// Edge-preserving quadrant pre-smoothing on sRGB 0..255 channels. Variance of a
+// quadrant = mean of R,G,B variances (0..255^2 units). Uses summed-area tables
+// so runtime is O(w*h) independent of radius. Border pixels replicate (clamped
+// coords). Output alpha always equals the source pixel alpha.
+PixelBuf kuwaharaRgba(const PixelBuf& src, int w, int h, const KuwaharaParams& p);
+
+struct ClaheParams {
+  double clipLimit = 1.8;  // histogram clip factor (contract sweet spot 1.5..2.0); 0 disables local CLAHE
+  int tiles = 8;           // tiles per axis (clamped 1..64)
+  double contrast = 0.10;  // global L* contrast gain offset: L' = (L-mean)*(1+contrast)+mean (clamped -0.9..2)
+};
+
+// Global contrast + local CLAHE applied on CIELAB L* (0..100) only; a* and b*
+// are preserved. Monotonic per-tile CDF with narrow/flat-tile identity fallback
+// (pixels in a narrow-range tile keep their contrast-adjusted L* instead of
+// being stretched to mid-grey).
+PixelBuf claheRgba(const PixelBuf& src, int w, int h, const ClaheParams& p);
+
+// Difference-of-Gaussians edge strength on Rec.709 luma (0..1), computed via
+// separable Gaussian blurs with sigma2 = sigma * ratio. Raw magnitude is
+// normalized by its 98th percentile so `threshold` in 0..1 is stable across
+// images with different contrast. Returns w*h strengths in [0,1].
+std::vector<double> dogStrengthRgba(const PixelBuf& src, int w, int h,
+                                    double sigma, double ratio);
+
+// Selective outline (selout): on pixels with alpha>=128 and
+// edgeStrength[i] >= threshold, act ONLY when at least one 4-neighbor opaque
+// pixel has OkLab L greater than the current pixel by >= minContrast (i.e. the
+// current pixel sits on the dark side of an edge, never on the bright highlight
+// side). Picks the palette entry p (alpha > 0) minimizing
+//   (L_p - targetL)^2 / (stepL^2) + ((a_p-a_c)^2 + (b_p-b_c)^2) / (0.06^2)
+// subject to L_p <= L_c - 0.35*stepL, L_p >= 0.05 and OkLab deltaE(c, p) <=
+// maxDeltaE. Only exact palette entries are written; input alpha is kept.
+struct SeloutParams {
+  double threshold = 0.30;
+  double stepL = 0.09;
+  double minContrast = 0.06;
+  double maxDeltaE = 0.24;
+  // Minimum exact-color component size allowed for Selout-modified pixels;
+  // modified pixels in smaller components are reverted to the pre-Selout color
+  // so Selout (placed after despeckle) never introduces new area<=2 speckles.
+  int minStroke = 3;
+};
+
+PixelBuf seloutRgba(const PixelBuf& src, int w, int h,
+                    const std::vector<double>& edgeStrength,
+                    const std::vector<Color>& palette,
+                    const SeloutParams& p);
+
+// Connected-component speckle statistics on exact-RGBA components of opaque
+// (alpha >= 128) pixels. speckComponents / speckPixels count components with
+// area <= maxArea (default 2). Two ratios: speckPixels / opaquePixels and
+// speckComponents / components.
+struct SpeckleStats {
+  int components = 0;
+  int speckComponents = 0;
+  int speckPixels = 0;
+  int opaquePixels = 0;
+};
+
+SpeckleStats computeSpeckleStats(const PixelBuf& src, int w, int h,
+                                 int maxArea = 2, bool connectivity8 = false);
+
+struct PixelizePhotoParams {
+  int gw = 64, gh = 64;
+  std::string fit = "crop";          // "crop" (center-crop to gw:gh aspect) or "stretch"
+  bool adjustEnabled = true;
+  double contrast = 0.10;            // global L* contrast gain offset (-0.8..1.5)
+  double clipLimit = 1.6;            // 0 disables local CLAHE; chain clamps to 0..2.0
+  int adjustTiles = 8;
+  bool kuwaharaEnabled = true;
+  int kuwaharaRadius = 0;            // 0 = auto clamp(round(minDim/(min(gw,gh)*3)), 2, 8) (min 1)
+  std::string kuwaharaMode = "classic";
+  double kuwaharaSharpness = 1.0;
+  bool saturationEnabled = true;
+  double satBoost = 0.15;            // C' = C * (1 + satBoost), gamut-mapped at fixed L,h
+  bool edgeEnabled = true;           // compute DoG mask (also used by Selout)
+  double dogSigma = 1.2;
+  double dogRatio = 1.6;
+  double dogThreshold = 0.30;
+  std::string pixelAlgo = "mode";    // "mode" | "kcentroid" | "median" | "box" | "nearest"
+  std::vector<Color> palette;        // non-empty = lock P; empty = auto extract from pixelated grid
+  int maxColors = 16;                // 1..256, used when palette is empty
+  std::string extractMethod = "varbox"; // "varbox" or "median"
+  bool mapEnabled = true;            // false = skip stage 6 quantize (P stays reference list)
+  std::string mapSpace = "oklab";    // "oklab" | "rgb" | "ciede2000"
+  std::string dither = "nearest";    // "nearest" | "bayer" | "diffuse" | "riemersma"
+  double amount = 64.0;              // Bayer perturbation in 0..255
+  int bayerSize = 4;                 // 2, 4 or 8
+  double lweight = 0.35;             // pipeline-local OkLab L^2 weight (map_palette stays 1.0)
+  bool despeckleEnabled = true;
+  int despeckleMinArea = 3;          // components strictly smaller than minArea (removes area 1..2)
+  bool despeckleConn8 = false;
+  bool keepSharpCorners = true;
+  bool seloutEnabled = true;
+  double seloutStepL = 0.09;
+  double seloutMinContrast = 0.06;
+  double seloutMaxDeltaE = 0.24;
+};
+
+struct PixelizePhotoResult {
+  PixelBuf image;                    // gw x gh 1x RGBA
+  std::vector<Color> palette;        // effective opaque palette P used for mapping/selout
+  std::vector<double> edgeStrength;  // gw x gh pooled DoG mask in [0,1] (zeros if edge disabled)
+  int cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+  int radiusUsed = 0;                // actual Kuwahara radius used (0 if disabled)
+  SpeckleStats speckBeforeDespeckle; // on pixelated (pre-despeckle) grid
+  SpeckleStats speckAfterDespeckle;  // on post-despeckle grid (before Selout)
+  std::vector<std::string> stages;   // stage names executed, in order
+};
+
+PixelizePhotoResult pixelizePhoto(const PixelBuf& src, int srcW, int srcH,
+                                  const PixelizePhotoParams& p);
+
 } // namespace fxd
 
 #endif

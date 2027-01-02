@@ -2034,6 +2034,273 @@ int main()
     expect(oneRes.colors.size() == 1 && oneRes.counts[0] == 16, "maxColors=1 returns single color covering all 16 pixels");
   }
 
+  // -------------------------------------------------------------------------
+  // game-fx (2027-01-02, G7): CLAHE / Kuwahara / DoG / Selout / pixelizePhoto.
+  // -------------------------------------------------------------------------
+  {
+    // 1. Lab <-> sRGB round-trip accuracy (<= 1 LSB).
+    const Color labSamples[6] = {
+      Color{0, 0, 0, 255}, Color{255, 255, 255, 255}, Color{120, 80, 40, 255},
+      Color{240, 200, 30, 255}, Color{30, 90, 200, 255}, Color{128, 128, 128, 128}
+    };
+    bool labOk = true;
+    for (const Color& c : labSamples) {
+      const Lab lab = rgbToLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+      const Color back = labToRgb(lab.L, lab.a, lab.b, c.a);
+      if (std::abs(int(back.r) - int(c.r)) > 1 ||
+          std::abs(int(back.g) - int(c.g)) > 1 ||
+          std::abs(int(back.b) - int(c.b)) > 1 || back.a != c.a) labOk = false;
+    }
+    expect(labOk, "G7 labToRgb(rgbToLab) round-trip within 1 LSB");
+
+    // 2. Kuwahara: SAT implementation matches brute force (<=1 LSB), alpha kept.
+    {
+      const int w = 23, h = 19;
+      PixelBuf rnd(size_t(w * h));
+      for (int i = 0; i < w * h; ++i) {
+        rnd[size_t(i)] = Color{ uint8_t(hashU32(77, i, 1) & 255),
+                                uint8_t(hashU32(77, i, 2) & 255),
+                                uint8_t(hashU32(77, i, 3) & 255),
+                                uint8_t(128 + (hashU32(77, i, 4) % 128)) };
+      }
+      for (int mode = 0; mode < 2; ++mode) {
+        for (int r = 1; r <= 3; r += 2) {
+          KuwaharaParams kp;
+          kp.radius = r;
+          kp.mode = mode == 0 ? "classic" : "generalized";
+          kp.sharpness = 1.0;
+          const PixelBuf fast = kuwaharaRgba(rnd, w, h, kp);
+          bool match = true;
+          for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+              double mr[4], mg[4], mb[4], vv[4];
+              int xs[4] = { std::max(0, x - r), x, std::max(0, x - r), x };
+              int xe[4] = { x, std::min(w - 1, x + r), x, std::min(w - 1, x + r) };
+              int ys[4] = { std::max(0, y - r), std::max(0, y - r), y, y };
+              int ye[4] = { y, y, std::min(h - 1, y + r), std::min(h - 1, y + r) };
+              for (int k = 0; k < 4; ++k) {
+                double sr = 0, sg = 0, sb = 0, srr = 0, sgg = 0, sbb = 0;
+                int area = 0;
+                for (int yy = ys[k]; yy <= ye[k]; ++yy)
+                  for (int xx = xs[k]; xx <= xe[k]; ++xx) {
+                    const Color& c = rnd[size_t(yy * w + xx)];
+                    sr += c.r; sg += c.g; sb += c.b;
+                    srr += double(c.r) * c.r; sgg += double(c.g) * c.g; sbb += double(c.b) * c.b;
+                    ++area;
+                  }
+                mr[k] = sr / area; mg[k] = sg / area; mb[k] = sb / area;
+                vv[k] = std::max(0.0, (srr / area - mr[k] * mr[k]) +
+                                    (sgg / area - mg[k] * mg[k]) + (sbb / area - mb[k] * mb[k])) / 3.0;
+              }
+              double or_ = 0, og = 0, ob = 0;
+              if (mode == 0) {
+                int best = 0;
+                for (int k = 1; k < 4; ++k) if (vv[k] < vv[best]) best = k;
+                or_ = mr[best]; og = mg[best]; ob = mb[best];
+              } else {
+                double ws = 0, rs = 0, gs = 0, bs = 0;
+                for (int k = 0; k < 4; ++k) {
+                  const double wk = 1.0 / (1.0 + vv[k]);
+                  ws += wk; rs += wk * mr[k]; gs += wk * mg[k]; bs += wk * mb[k];
+                }
+                or_ = rs / ws; og = gs / ws; ob = bs / ws;
+              }
+              const Color& got = fast[size_t(y * w + x)];
+              if (std::abs(int(got.r) - int(std::lround(or_))) > 1 ||
+                  std::abs(int(got.g) - int(std::lround(og))) > 1 ||
+                  std::abs(int(got.b) - int(std::lround(ob))) > 1 ||
+                  got.a != rnd[size_t(y * w + x)].a) match = false;
+            }
+          }
+          expect(match, mode == 0 ? "G7 Kuwahara classic SAT matches brute force" : "G7 Kuwahara generalized SAT matches brute force");
+        }
+      }
+      expect(kuwaharaRgba(rnd, w, h, KuwaharaParams{ 0, "classic", 1.0 }) == rnd,
+             "G7 Kuwahara radius=0 is exact identity");
+
+      // Edge preservation: hard black/white vertical boundary must NOT produce grey pixels.
+      PixelBuf bw(64 * 64, Color{ 255, 255, 255, 255 });
+      for (int y = 0; y < 64; ++y) for (int x = 0; x < 32; ++x) bw[size_t(y * 64 + x)] = Color{ 0, 0, 0, 255 };
+      const PixelBuf kw = kuwaharaRgba(bw, 64, 64, KuwaharaParams{ 4, "classic", 1.0 });
+      int greyCount = 0;
+      for (const Color& c : kw) if (c.r != 0 && c.r != 255) ++greyCount;
+      expect(greyCount == 0, "G7 Kuwahara preserves hard black/white edge with zero grey blend pixels");
+    }
+
+    // 3. CLAHE: identity when disabled; flat color block does not lift to grey.
+    {
+      PixelBuf flat(32 * 32, Color{ 60, 90, 120, 255 });
+      const PixelBuf idOut = claheRgba(flat, 32, 32, ClaheParams{ 0.0, 8, 0.0 });
+      const PixelBuf locOut = claheRgba(flat, 32, 32, ClaheParams{ 1.8, 8, 0.0 });
+      int maxIdDiff = 0, maxLocDiff = 0;
+      for (int i = 0; i < 32 * 32; ++i) {
+        maxIdDiff = std::max({ maxIdDiff, std::abs(int(idOut[i].r) - 60), std::abs(int(idOut[i].g) - 90), std::abs(int(idOut[i].b) - 120) });
+        maxLocDiff = std::max({ maxLocDiff, std::abs(int(locOut[i].r) - 60), std::abs(int(locOut[i].g) - 90), std::abs(int(locOut[i].b) - 120) });
+      }
+      expect(maxIdDiff <= 1 && maxLocDiff <= 2,
+             "G7 CLAHE disabled identity & flat block stays flat (no grey lift)");
+    }
+
+    // 4. DoG strength: peak at structural edge, near zero on flat interior.
+    {
+      PixelBuf bw(48 * 48, Color{ 255, 255, 255, 255 });
+      for (int y = 0; y < 48; ++y) for (int x = 0; x < 24; ++x) bw[size_t(y * 48 + x)] = Color{ 10, 10, 10, 255 };
+      const std::vector<double> ds = dogStrengthRgba(bw, 48, 48, 1.2, 1.6);
+      double edgeMax = 0, interiorMax = 0;
+      for (int y = 8; y < 40; ++y) {
+        for (int x = 0; x < 48; ++x) {
+          if (x >= 20 && x <= 28) edgeMax = std::max(edgeMax, ds[size_t(y * 48 + x)]);
+          if (x < 12) interiorMax = std::max(interiorMax, ds[size_t(y * 48 + x)]);
+        }
+      }
+      expect(edgeMax > 0.8 && interiorMax < 0.05, "G7 DoG mask peaks on edge and is quiet on flat interior");
+    }
+
+    // 5. Selout: dark-side only, exact palette colors, skips flat blocks & bright side.
+    {
+      std::vector<Color> P = {
+        Color{ 20, 16, 32, 255 }, Color{ 50, 32, 60, 255 }, Color{ 110, 50, 60, 255 },
+        Color{ 200, 100, 60, 255 }, Color{ 245, 200, 120, 255 }, Color{ 255, 245, 220, 255 }
+      };
+      PixelBuf img(12 * 12, P[4]);
+      for (int y = 0; y < 12; ++y) {
+        for (int x = 0; x < 6; ++x) img[size_t(y * 12 + x)] = P[3]; // mid orange (left)
+        for (int x = 6; x < 12; ++x) img[size_t(y * 12 + x)] = P[5]; // bright cream (right)
+      }
+      // Flat block on the far left (cols 0..2) has no brighter neighbor -> must stay untouched.
+      std::vector<double> mask(12 * 12, 1.0); // mask everywhere to prove L/neighbor gating
+      SeloutParams sp;
+      const PixelBuf so = seloutRgba(img, 12, 12, mask, P, sp);
+      bool subset = true, brightKept = true, flatKept = true, anyDarker = false;
+      int darkerCnt = 0;
+      for (int y = 0; y < 12; ++y) {
+        for (int x = 0; x < 12; ++x) {
+          const Color& c = so[size_t(y * 12 + x)];
+          bool inP = false;
+          for (const Color& pc : P) if (pc == c) inP = true;
+          if (!inP) subset = false;
+          if (x >= 6 && !(c == img[size_t(y * 12 + x)])) brightKept = false;
+          // Only col 5 directly touches the brighter right half; cols 0..4 are flat.
+          if (x < 5 && !(c == img[size_t(y * 12 + x)])) flatKept = false;
+          if (c.r < img[size_t(y * 12 + x)].r) { anyDarker = true; ++darkerCnt; }
+        }
+      }
+      expect(subset && brightKept && flatKept && anyDarker && darkerCnt <= 12,
+             "G7 Selout only darkens dark-side edge pixels into exact palette colors");
+
+      // Anti-dot guard: a 1x1 grid (or single isolated dark-side pixel) where Selout
+      // would darken only 1 pixel must revert to source so no new speckle is born.
+      {
+        PixelBuf one(1, P[4]);
+        one[0] = P[3];
+        const PixelBuf so1 = seloutRgba(one, 1, 1, std::vector<double>(1, 1.0), P, sp);
+        // 1x1 has no brighter neighbor -> unchanged anyway; use 1x2 with bright right:
+        PixelBuf two(2, P[4]); two[0] = P[3];
+        std::vector<double> m2(2, 1.0);
+        const PixelBuf so2 = seloutRgba(two, 2, 1, m2, P, sp);
+        expect(so1[0] == one[0] && so2[0] == two[0],
+               "G7 Selout anti-dot guard reverts isolated single-pixel darkening");
+      }
+    }
+
+    // 6. Full pixelizePhoto contract: palette subset, determinism, stage toggles, crop geometry.
+    {
+      const char* db16Hex[16] = {
+        "140c1c", "442434", "30346d", "4e4a4e", "854c30", "346524", "d04648", "757161",
+        "597dce", "d27d2c", "8595a1", "6daa2c", "d2aa99", "6dc2ca", "dad45e", "deeed6"
+      };
+      auto hexByteT = [](char c) -> int { return c <= '9' ? c - '0' : c - 'a' + 10; };
+      std::vector<Color> P;
+      for (int i = 0; i < 16; ++i) {
+        const char* s = db16Hex[i];
+        P.push_back(Color{ uint8_t(hexByteT(s[0]) * 16 + hexByteT(s[1])),
+                           uint8_t(hexByteT(s[2]) * 16 + hexByteT(s[3])),
+                           uint8_t(hexByteT(s[4]) * 16 + hexByteT(s[5])), 255 });
+      }
+      const int w = 128, h = 64;
+      PixelBuf photo(size_t(w * h));
+      for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+          // Textured multi-hue blobs + dark thin structural strokes + fine noise.
+          const int blob = ((x / 18) + (y / 14)) % 5;
+          const int noise = int(hashU32(999, x, y) % 41) - 20;
+          int r = 40 + blob * 38, g = 60 + ((x / 22) % 4) * 35, b = 80 + ((y / 16) % 4) * 30;
+          if ((x % 19 == 0) || (y % 23 == 0)) { r = 20; g = 20; b = 25; }
+          photo[size_t(y * w + x)] = Color{
+            uint8_t(std::max(0, std::min(255, r + noise))),
+            uint8_t(std::max(0, std::min(255, g + noise))),
+            uint8_t(std::max(0, std::min(255, b + noise))), 255 };
+        }
+      }
+      PixelizePhotoParams pp;
+      pp.gw = 32; pp.gh = 32;
+      pp.palette = P;
+      const PixelizePhotoResult r1 = pixelizePhoto(photo, w, h, pp);
+      const PixelizePhotoResult r2 = pixelizePhoto(photo, w, h, pp);
+      bool inPalette = r1.image.size() == 32 * 32;
+      for (const Color& c : r1.image) {
+        bool found = false;
+        for (const Color& pc : P) if (pc.r == c.r && pc.g == c.g && pc.b == c.b && c.a == 255) found = true;
+        if (!found) inPalette = false;
+      }
+      expect(inPalette, "G7 pixelize_photo output colors are 100% subset of P and size gw x gh");
+      expect(r1.image == r2.image, "G7 pixelize_photo is 100% deterministic/reproducible");
+
+      // Aspect-ratio center crop: 128x64 -> 32x32 must crop 64x64 centered (x offset 32), not stretch.
+      expect(r1.cropW == 64 && r1.cropH == 64 && r1.cropX == 32 && r1.cropY == 0,
+             "G7 fit=crop center-crops to square without stretching cells");
+
+      // Auto-extract palette when palette is empty, maxColors respected.
+      PixelizePhotoParams ap = pp;
+      ap.palette.clear(); ap.maxColors = 12; ap.seloutEnabled = false; // keep explicit palette check simple below
+      const PixelizePhotoResult ar = pixelizePhoto(photo, w, h, ap);
+      bool inAuto = ar.palette.size() >= 1 && ar.palette.size() <= 12;
+      for (const Color& c : ar.image) {
+        bool found = false;
+        for (const Color& pc : ar.palette) if (pc == c) found = true;
+        if (!found) inAuto = false;
+      }
+      expect(inAuto, "G7 pixelize_photo auto-extracts <= maxColors palette and output subset of it");
+
+      // All optional stages disabled -> only pixelate stage runs.
+      PixelizePhotoParams off = pp;
+      off.adjustEnabled = false; off.kuwaharaEnabled = false; off.saturationEnabled = false;
+      off.edgeEnabled = false; off.mapEnabled = false; off.despeckleEnabled = false; off.seloutEnabled = false;
+      const PixelizePhotoResult orr = pixelizePhoto(photo, w, h, off);
+      expect(orr.stages.size() == 1 && orr.stages[0] == "pixelate" && orr.image.size() == 32 * 32,
+             "G7 every stage can be independently disabled (only pixelate remains)");
+
+      // Speckle reduction inside the chain: post-despeckle speckles do not exceed pre-despeckle.
+      expect(r1.speckAfterDespeckle.speckPixels <= r1.speckBeforeDespeckle.speckPixels,
+             "G7 despeckle stage reduces (never increases) area<=2 speck pixels");
+
+      // Full-chain speckle ratio vs plain box+nearest baseline on noisy textured photo.
+      PixelizePhotoParams full = pp;
+      const PixelizePhotoResult fRes = pixelizePhoto(photo, w, h, full);
+      PixelateParams bp; bp.gw = 32; bp.gh = 32; bp.algorithm = PixelateAlgorithm::Box; bp.alphaWeighted = true;
+      PixelBuf baseBox = pixelateRgba(photo, w, h, bp); // note baseline uses full image vs crop below
+      (void)baseBox;
+      // Fair baseline: identical center crop window -> box pixelate -> nearest palette map (no smoothing/vote/selout/despeckle).
+      PixelBuf cropOnly(size_t(r1.cropW * r1.cropH));
+      for (int y = 0; y < r1.cropH; ++y)
+        for (int x = 0; x < r1.cropW; ++x)
+          cropOnly[size_t(y * r1.cropW + x)] = photo[size_t((r1.cropY + y) * w) + (r1.cropX + x)];
+      PixelBuf twoStep = pixelateRgba(cropOnly, r1.cropW, r1.cropH, bp);
+      MapPaletteParams mp; mp.space = MatchSpace::OkLab; mp.lightnessWeight = 0.35; mp.dither = MapPaletteDither::Nearest;
+      twoStep = mapPaletteRgba(twoStep, 32, 32, P, mp);
+      const SpeckleStats stBase = computeSpeckleStats(twoStep, 32, 32, 2, false);
+      const SpeckleStats stFull = computeSpeckleStats(fRes.image, 32, 32, 2, false);
+      const SpeckleStats stBase8 = computeSpeckleStats(twoStep, 32, 32, 2, true);
+      const SpeckleStats stFull8 = computeSpeckleStats(fRes.image, 32, 32, 2, true);
+      const double rBase = double(stBase.speckPixels) / std::max(1, stBase.opaquePixels);
+      const double rFull = double(stFull.speckPixels) / std::max(1, stFull.opaquePixels);
+      std::printf("  G7 synthetic speckle pixel ratio: 4conn %.4f->%.4f (drop %.1f%%), 8conn %.4f->%.4f\n",
+                  rBase, rFull, rBase > 0 ? 100.0 * (rBase - rFull) / rBase : 0.0,
+                  double(stBase8.speckPixels) / 1024.0, double(stFull8.speckPixels) / 1024.0);
+      expect(rFull < rBase, "G7 full chain has fewer speckle pixels than plain two-step baseline");
+    }
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

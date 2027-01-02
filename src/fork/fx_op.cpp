@@ -3646,4 +3646,677 @@ ExtractPaletteResult extractPaletteRgba(const PixelBuf& src, int w, int h,
   return res;
 }
 
+// ===========================================================================
+// game-fx (2027-01-02, G7): photo/render -> pixel art pipeline operators.
+// Pure ASCII comments only (MSVC C4819 under codepage 936).
+// ===========================================================================
+namespace {
+
+struct Sat6 {
+  double r = 0, g = 0, b = 0, rr = 0, gg = 0, bb = 0;
+};
+
+Sat6 satOperator(const Sat6& a, const Sat6& b, double sign)
+{
+  return Sat6{ a.r + sign * b.r, a.g + sign * b.g, a.b + sign * b.b,
+               a.rr + sign * b.rr, a.gg + sign * b.gg, a.bb + sign * b.bb };
+}
+
+Sat6 satAdd(const Sat6& a, const Sat6& b)
+{
+  return Sat6{ a.r + b.r, a.g + b.g, a.b + b.b,
+               a.rr + b.rr, a.gg + b.gg, a.bb + b.bb };
+}
+
+Sat6 satRectSum(const std::vector<Sat6>& sat, int stride,
+                int x0, int y0, int x1, int y1)
+{
+  const Sat6& A = sat[size_t(y1 + 1) * stride + (x1 + 1)];
+  const Sat6& B = sat[size_t(y1 + 1) * stride + x0];
+  const Sat6& C = sat[size_t(y0) * stride + (x1 + 1)];
+  const Sat6& D = sat[size_t(y0) * stride + x0];
+  return Sat6{ A.r - B.r - C.r + D.r, A.g - B.g - C.g + D.g, A.b - B.b - C.b + D.b,
+               A.rr - B.rr - C.rr + D.rr, A.gg - B.gg - C.gg + D.gg, A.bb - B.bb - C.bb + D.bb };
+}
+
+// Inverse CIELAB f(t) piecewise inverse (D65 reference white 0.95047/1/1.08883).
+double labFInv(double t)
+{
+  return (t > (6.0 / 29.0)) ? (t * t * t) : ((108.0 / 841.0) * (t - (4.0 / 29.0)));
+}
+
+Color labToRgbImpl(double L, double a, double b, uint8_t alpha)
+{
+  const double fy = (L + 16.0) / 116.0;
+  const double fx = fy + a / 500.0;
+  const double fz = fy - b / 200.0;
+  const double X = 0.95047 * labFInv(fx);
+  const double Y = 1.0 * labFInv(fy);
+  const double Z = 1.08883 * labFInv(fz);
+  const double rl = +3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
+  const double gl = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
+  const double bl = +0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
+  return Color{ toByte(linearToSrgbImpl(rl)), toByte(linearToSrgbImpl(gl)),
+                toByte(linearToSrgbImpl(bl)), alpha };
+}
+
+std::vector<double> gaussianBlur1Channel(const std::vector<double>& src,
+                                         int w, int h, double sigma)
+{
+  sigma = std::max(0.1, sigma);
+  const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
+  std::vector<double> k(static_cast<size_t>(2 * rad + 1), 0.0);
+  double sum = 0.0;
+  for (int d = -rad; d <= rad; ++d) {
+    const double v = std::exp(-(double(d * d)) / (2.0 * sigma * sigma));
+    k[size_t(d + rad)] = v;
+    sum += v;
+  }
+  for (double& v : k) v /= sum;
+
+  std::vector<double> tmp(size_t(w) * size_t(h), 0.0);
+  std::vector<double> out(size_t(w) * size_t(h), 0.0);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      double acc = 0.0;
+      for (int d = -rad; d <= rad; ++d) {
+        const int xx = clampInt(x + d, 0, w - 1);
+        acc += src[size_t(y) * w + xx] * k[size_t(d + rad)];
+      }
+      tmp[size_t(y) * w + x] = acc;
+    }
+  }
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      double acc = 0.0;
+      for (int d = -rad; d <= rad; ++d) {
+        const int yy = clampInt(y + d, 0, h - 1);
+        acc += tmp[size_t(yy) * w + x] * k[size_t(d + rad)];
+      }
+      out[size_t(y) * w + x] = acc;
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+Color labToRgb(double L, double a, double b, uint8_t alpha)
+{
+  return labToRgbImpl(L, a, b, alpha);
+}
+
+PixelBuf kuwaharaRgba(const PixelBuf& src, int w, int h, const KuwaharaParams& p)
+{
+  PixelBuf out(size_t(w) * size_t(h));
+  if (w <= 0 || h <= 0 || src.size() < out.size()) return PixelBuf();
+  const int r = clampInt(p.radius, 0, 32);
+  if (r == 0) return src;
+
+  // Summed-area tables over sRGB 0..255 values (and their squares). Cost is
+  // O(w*h) and independent of quadrant radius r.
+  const int stride = w + 1;
+  std::vector<Sat6> sat(size_t(w + 1) * size_t(h + 1));
+  for (int y = 0; y < h; ++y) {
+    Sat6 rowAcc;
+    for (int x = 0; x < w; ++x) {
+      const Color& c = src[size_t(y) * w + x];
+      const double dr = c.r, dg = c.g, db = c.b;
+      const Sat6 v{ dr, dg, db, dr * dr, dg * dg, db * db };
+      rowAcc = satAdd(rowAcc, v);
+      sat[size_t(y + 1) * stride + (x + 1)] = satAdd(sat[size_t(y) * stride + (x + 1)], rowAcc);
+    }
+  }
+
+  const bool generalized = (p.mode == "generalized");
+  const double q = std::max(0.05, std::min(4.0, p.sharpness));
+
+  struct QuadStat { double mr, mg, mb, var255; };
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      // Four overlapping (r+1)x(r+1) quadrants sharing (x, y), replicate border.
+      const int xs[4] = { clampInt(x - r, 0, w - 1), x, clampInt(x - r, 0, w - 1), x };
+      const int xe[4] = { x, clampInt(x + r, 0, w - 1), x, clampInt(x + r, 0, w - 1) };
+      const int ys[4] = { clampInt(y - r, 0, h - 1), clampInt(y - r, 0, h - 1), y, y };
+      const int ye[4] = { y, y, clampInt(y + r, 0, h - 1), clampInt(y + r, 0, h - 1) };
+      QuadStat qs[4];
+      for (int k = 0; k < 4; ++k) {
+        const double area = double((xe[k] - xs[k] + 1)) * double((ye[k] - ys[k] + 1));
+        const Sat6 s = satRectSum(sat, stride, xs[k], ys[k], xe[k], ye[k]);
+        const double mr = s.r / area, mg = s.g / area, mb = s.b / area;
+        const double vr = std::max(0.0, s.rr / area - mr * mr);
+        const double vg = std::max(0.0, s.gg / area - mg * mg);
+        const double vb = std::max(0.0, s.bb / area - mb * mb);
+        qs[k] = QuadStat{ mr, mg, mb, (vr + vg + vb) / 3.0 };
+      }
+      double or_, og, ob;
+      if (!generalized) {
+        int best = 0;
+        for (int k = 1; k < 4; ++k) if (qs[k].var255 < qs[best].var255) best = k;
+        or_ = qs[best].mr; og = qs[best].mg; ob = qs[best].mb;
+      }
+      else {
+        double wsum = 0.0, rsum = 0.0, gsum = 0.0, bsum = 0.0;
+        for (int k = 0; k < 4; ++k) {
+          const double wk = 1.0 / (1.0 + std::pow(qs[k].var255, q));
+          wsum += wk;
+          rsum += wk * qs[k].mr;
+          gsum += wk * qs[k].mg;
+          bsum += wk * qs[k].mb;
+        }
+        or_ = rsum / wsum; og = gsum / wsum; ob = bsum / wsum;
+      }
+      out[size_t(y) * w + x] = Color{
+        static_cast<uint8_t>(std::lround(std::max(0.0, std::min(255.0, or_)))),
+        static_cast<uint8_t>(std::lround(std::max(0.0, std::min(255.0, og)))),
+        static_cast<uint8_t>(std::lround(std::max(0.0, std::min(255.0, ob)))),
+        src[size_t(y) * w + x].a };
+    }
+  }
+  return out;
+}
+
+PixelBuf claheRgba(const PixelBuf& src, int w, int h, const ClaheParams& p)
+{
+  if (w <= 0 || h <= 0 || src.size() < size_t(w) * size_t(h)) return PixelBuf();
+  const size_t n = size_t(w) * size_t(h);
+  const bool doLocal = (p.clipLimit > 0.0);
+  const double contrast = std::max(-0.9, std::min(2.0, p.contrast));
+
+  std::vector<Lab> labs(n);
+  std::vector<double> Lbase(n);
+  double meanL = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const Color& c = src[i];
+    labs[i] = rgbToLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+    Lbase[i] = labs[i].L;
+    meanL += Lbase[i];
+  }
+  meanL /= double(n);
+  std::vector<double> Lad(n);
+  for (size_t i = 0; i < n; ++i) {
+    Lad[i] = clamp01(((Lbase[i] - meanL) * (1.0 + contrast) + meanL) / 100.0) * 100.0;
+  }
+  if (!doLocal && contrast == 0.0) {
+    // Pure identity path (still converts L*a*b* back, within 1 LSB round-trip).
+    PixelBuf id(n);
+    for (size_t i = 0; i < n; ++i) id[i] = labToRgbImpl(Lbase[i], labs[i].a, labs[i].b, src[i].a);
+    return id;
+  }
+
+  const int nt = std::max(1, std::min({ clampInt(p.tiles, 1, 64), w, h }));
+  std::vector<int> xe(size_t(nt) + 1), ye(size_t(nt) + 1);
+  std::vector<double> tileCx(static_cast<size_t>(nt)), tileCy(static_cast<size_t>(nt));
+  for (int i = 0; i <= nt; ++i) {
+    xe[size_t(i)] = int((long long(i) * w) / nt);
+    ye[size_t(i)] = int((long long(i) * h) / nt);
+  }
+  for (int i = 0; i < nt; ++i) {
+    tileCx[size_t(i)] = 0.5 * double(xe[size_t(i)] + xe[size_t(i + 1)]) - 0.5;
+    tileCy[size_t(i)] = 0.5 * double(ye[size_t(i)] + ye[size_t(i + 1)]) - 0.5;
+  }
+
+  const int BINS = 256;
+  const double binW = 100.0 / 256.0;
+  auto binOf = [](double L) -> int {
+    return clampInt(static_cast<int>(std::floor(L * 2.56)), 0, 255);
+  };
+
+  // Per-tile lookup table mapping L* bin -> mapped L*.
+  std::vector<std::vector<double>> T(size_t(nt * nt), std::vector<double>(256, 0.0));
+  std::vector<std::vector<bool>> TisId(size_t(nt * nt), std::vector<bool>(256, false));
+
+  for (int ty = 0; ty < nt; ++ty) {
+    for (int tx = 0; tx < nt; ++tx) {
+      std::vector<double> hist(BINS, 0.0);
+      double N = 0.0;
+      int bMin = BINS, bMax = -1;
+      for (int y = ye[size_t(ty)]; y < ye[size_t(ty + 1)]; ++y) {
+        for (int x = xe[size_t(tx)]; x < xe[size_t(tx + 1)]; ++x) {
+          const int b = binOf(Lad[size_t(y) * w + x]);
+          hist[size_t(b)] += 1.0;
+          N += 1.0;
+          bMin = std::min(bMin, b);
+          bMax = std::max(bMax, b);
+        }
+      }
+      const size_t ti = size_t(ty * nt + tx);
+      auto idAt = [&](int k) { return (k + 0.5) * binW; };
+      // Narrow/flat tiles: identity mapping so flat pixel clusters stay flat
+      // (never stretched or lifted to mid-grey by histogram equalization).
+      if (!doLocal || N <= 0.0 || bMax < 0 || (bMax - bMin) <= 1) {
+        for (int k = 0; k < BINS; ++k) {
+          // Map through global-contrast-adjusted Lad reference center, so
+          // global contrast still applies while local CDF is identity.
+          T[ti][size_t(k)] = idAt(k);
+          TisId[ti][size_t(k)] = true;
+        }
+        continue;
+      }
+      const double clipCount = std::max(1.0, (p.clipLimit * N) / double(BINS));
+      double excess = 0.0;
+      for (double& v : hist) {
+        if (v > clipCount) { excess += (v - clipCount); v = clipCount; }
+      }
+      const double addEach = excess / double(BINS);
+      for (double& v : hist) v += addEach;
+
+      double cdfMin = 0.0;
+      bool foundFirst = false;
+      double cum = 0.0;
+      std::vector<double> cdf(BINS, 0.0);
+      for (int k = 0; k < BINS; ++k) {
+        if (!foundFirst && hist[size_t(k)] > 0.0) {
+          foundFirst = true;
+          cdfMin = cum; // cumulative mass strictly before first non-empty bin
+        }
+        cum += hist[size_t(k)];
+        cdf[size_t(k)] = cum;
+      }
+      const double denom = cum - cdfMin;
+      for (int k = 0; k < BINS; ++k) {
+        if (denom < 1e-6) T[ti][size_t(k)] = idAt(k);
+        else T[ti][size_t(k)] = clamp01((cdf[size_t(k)] - cdfMin) / denom) * 100.0;
+        TisId[ti][size_t(k)] = false;
+      }
+    }
+  }
+
+  auto pickL = [&](int tx, int ty, int bin, double actualL) -> double {
+    const size_t ti = size_t(ty * nt + tx);
+    return TisId[ti][size_t(bin)] ? actualL : T[ti][size_t(bin)];
+  };
+
+  PixelBuf out(n);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const double Lq = Lad[size_t(y) * w + x];
+      if (!doLocal) {
+        // Global contrast only, no local CDF lookup.
+        out[size_t(y) * w + x] = labToRgbImpl(Lq, labs[size_t(y) * w + x].a,
+                                              labs[size_t(y) * w + x].b, src[size_t(y) * w + x].a);
+        continue;
+      }
+      const int bin = binOf(Lq);
+      const double fx = std::max(tileCx.front(), std::min(tileCx.back(), double(x)));
+      const double fy = std::max(tileCy.front(), std::min(tileCy.back(), double(y)));
+      int tx1 = 1, ty1 = 1;
+      while (tx1 < nt - 1 && tileCx[size_t(tx1)] < fx) ++tx1;
+      while (ty1 < nt - 1 && tileCy[size_t(ty1)] < fy) ++ty1;
+      const int tx0 = tx1 - 1, ty0 = ty1 - 1;
+      const double dx = (tileCx[size_t(tx1)] > tileCx[size_t(tx0)]) ? (fx - tileCx[size_t(tx0)]) / (tileCx[size_t(tx1)] - tileCx[size_t(tx0)]) : 0.0;
+      const double dy = (tileCy[size_t(ty1)] > tileCy[size_t(ty0)]) ? (fy - tileCy[size_t(ty0)]) / (tileCy[size_t(ty1)] - tileCy[size_t(ty0)]) : 0.0;
+      const double wx = std::max(0.0, std::min(1.0, dx));
+      const double wy = std::max(0.0, std::min(1.0, dy));
+      const double L00 = pickL(tx0, ty0, bin, Lq);
+      const double L10 = pickL(tx1, ty0, bin, Lq);
+      const double L01 = pickL(tx0, ty1, bin, Lq);
+      const double L11 = pickL(tx1, ty1, bin, Lq);
+      const double Lnew = (L00 * (1 - wx) + L10 * wx) * (1 - wy) +
+                          (L01 * (1 - wx) + L11 * wx) * wy;
+      out[size_t(y) * w + x] = labToRgbImpl(Lnew, labs[size_t(y) * w + x].a,
+                                            labs[size_t(y) * w + x].b, src[size_t(y) * w + x].a);
+    }
+  }
+  return out;
+}
+
+std::vector<double> dogStrengthRgba(const PixelBuf& src, int w, int h,
+                                    double sigma, double ratio)
+{
+  std::vector<double> y(size_t(std::max(0, w)) * size_t(std::max(0, h)), 0.0);
+  for (size_t i = 0; i < y.size(); ++i) y[i] = luminance(src[i]);
+  if (w <= 0 || h <= 0) return y;
+  const double s1 = std::max(0.1, sigma);
+  const double s2 = std::max(s1 * 1.01, s1 * std::max(1.05, ratio));
+  const std::vector<double> b1 = gaussianBlur1Channel(y, w, h, s1);
+  const std::vector<double> b2 = gaussianBlur1Channel(y, w, h, s2);
+  std::vector<double> raw(y.size(), 0.0);
+  for (size_t i = 0; i < y.size(); ++i) raw[i] = std::fabs(b1[i] - b2[i]);
+  std::vector<double> sorted = raw;
+  std::sort(sorted.begin(), sorted.end());
+  const double p98 = sorted[std::min(sorted.size() - 1, size_t(double(sorted.size() - 1) * 0.98))];
+  const double denom = std::max(1e-5, p98);
+  std::vector<double> out(raw.size(), 0.0);
+  for (size_t i = 0; i < raw.size(); ++i) out[i] = clamp01(raw[i] / denom);
+  return out;
+}
+
+PixelBuf seloutRgba(const PixelBuf& src, int w, int h,
+                    const std::vector<double>& edgeStrength,
+                    const std::vector<Color>& palette,
+                    const SeloutParams& p)
+{
+  PixelBuf out = src;
+  if (w <= 0 || h <= 0 || palette.empty() || edgeStrength.size() < size_t(w) * size_t(h)) return out;
+  struct PalLab { Color c; OkLab lab; };
+  std::vector<PalLab> pal;
+  for (const Color& c : palette) {
+    if (c.a > 0) pal.push_back(PalLab{ c, rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0) });
+  }
+  if (pal.empty()) return out;
+
+  const double stepL = std::max(0.01, p.stepL);
+  const double thresh = p.threshold;
+  const double minCon = std::max(0.0, p.minContrast);
+  const double maxDE = std::max(0.01, p.maxDeltaE);
+
+  auto opaqueL = [&](int x, int y) -> double {
+    if (x < 0 || y < 0 || x >= w || y >= h) return -1.0;
+    const Color& c = src[size_t(y) * w + x];
+    if (c.a < 128) return -1.0;
+    return rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0).L;
+  };
+
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t i = size_t(y) * w + x;
+      const Color& cur = src[i];
+      if (cur.a < 128 || edgeStrength[i] < thresh) continue;
+      const OkLab lc = rgbToOkLab(cur.r / 255.0, cur.g / 255.0, cur.b / 255.0);
+      double maxNb = -1.0;
+      maxNb = std::max(maxNb, opaqueL(x - 1, y));
+      maxNb = std::max(maxNb, opaqueL(x + 1, y));
+      maxNb = std::max(maxNb, opaqueL(x, y - 1));
+      maxNb = std::max(maxNb, opaqueL(x, y + 1));
+      if (maxNb - lc.L < minCon) continue; // dark-side-only rule: skip bright side / flat areas
+
+      const double targetL = std::max(0.05, lc.L - stepL);
+      double bestCost = 1e30;
+      int bestIdx = -1;
+      for (size_t k = 0; k < pal.size(); ++k) {
+        const OkLab& lp = pal[k].lab;
+        if (lp.L > lc.L - 0.35 * stepL || lp.L < 0.05) continue;
+        const double dl = lp.L - targetL, da = lp.a - lc.a, db = lp.b - lc.b;
+        const double de2 = (lc.L - lp.L) * (lc.L - lp.L) + da * da + db * db;
+        if (de2 > maxDE * maxDE) continue;
+        const double cost = (dl * dl) / (stepL * stepL) + (da * da + db * db) / (0.06 * 0.06);
+        if (cost < bestCost) { bestCost = cost; bestIdx = static_cast<int>(k); }
+      }
+      if (bestIdx >= 0) {
+        out[i] = Color{ pal[size_t(bestIdx)].c.r, pal[size_t(bestIdx)].c.g,
+                        pal[size_t(bestIdx)].c.b, cur.a };
+      }
+    }
+  }
+
+  // Anti-speckle guard: Selout runs AFTER despeckle in the golden chain, so
+  // leaving a darkened pixel in an area<=2 exact-color component would create
+  // a brand-new speckle. Revert Selout edits inside small exact-color
+  // components (checked under both 4- and 8-connectivity) back to the already
+  // despeckled source color. Long straight and diagonal outlines stay intact.
+  const int minStroke = std::max(1, p.minStroke);
+  const size_t n = size_t(w) * size_t(h);
+  if (minStroke > 1) {
+    std::vector<uint8_t> changed(n, 0), done(n, 0);
+    for (size_t i = 0; i < n; ++i) changed[i] = (out[i] != src[i]) ? 1 : 0;
+    const int dx8[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+    const int dy8[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+    std::vector<int> stack, group;
+    for (int pass = 0; pass < 4; ++pass) {
+      bool revertedAny = false;
+      for (int conn = 0; conn < 2; ++conn) {
+        const int nk = conn == 0 ? 4 : 8;
+        std::fill(done.begin(), done.end(), 0);
+        for (size_t s = 0; s < n; ++s) {
+          if (done[s]) continue;
+          stack.clear(); group.clear();
+          stack.push_back(static_cast<int>(s)); done[s] = 1;
+          bool hasChanged = false;
+          while (!stack.empty()) {
+            const int cur = stack.back(); stack.pop_back();
+            group.push_back(cur);
+            if (changed[size_t(cur)]) hasChanged = true;
+            const int x = cur % w, y = cur / w;
+            for (int k = 0; k < nk; ++k) {
+              const int nx = x + dx8[k], ny = y + dy8[k];
+              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+              const size_t ni = size_t(ny) * size_t(w) + size_t(nx);
+              if (done[ni] || !(out[ni] == out[s])) continue;
+              done[ni] = 1; stack.push_back(static_cast<int>(ni));
+            }
+          }
+          if (hasChanged && static_cast<int>(group.size()) < minStroke) {
+            for (int idx : group) {
+              const size_t ii = size_t(idx);
+              if (changed[ii]) { out[ii] = src[ii]; changed[ii] = 0; revertedAny = true; }
+            }
+          }
+        }
+      }
+      if (!revertedAny) break;
+    }
+  }
+  return out;
+}
+
+SpeckleStats computeSpeckleStats(const PixelBuf& src, int w, int h,
+                                 int maxArea, bool connectivity8)
+{
+  SpeckleStats st;
+  if (w <= 0 || h <= 0) return st;
+  const size_t n = size_t(w) * size_t(h);
+  std::vector<int8_t> seen(n, 0);
+  std::vector<int> stack;
+  stack.reserve(256);
+  const int dxs[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+  const int dys[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+  const int dirs = connectivity8 ? 8 : 4;
+  for (size_t i = 0; i < n; ++i) {
+    if (src[i].a < 128) continue;
+    ++st.opaquePixels;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (src[i].a < 128 || seen[i]) continue;
+    const Color target = src[i];
+    int area = 0;
+    stack.clear();
+    stack.push_back(static_cast<int>(i));
+    seen[i] = 1;
+    while (!stack.empty()) {
+      const int cur = stack.back();
+      stack.pop_back();
+      ++area;
+      const int cx = cur % w, cy = cur / w;
+      for (int d = 0; d < dirs; ++d) {
+        const int nx = cx + dxs[d], ny = cy + dys[d];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const size_t ni = size_t(ny) * w + nx;
+        if (seen[ni] || src[ni].a < 128 || src[ni] != target) continue;
+        seen[ni] = 1;
+        stack.push_back(static_cast<int>(ni));
+      }
+    }
+    ++st.components;
+    if (area <= maxArea) {
+      ++st.speckComponents;
+      st.speckPixels += area;
+    }
+  }
+  return st;
+}
+
+PixelizePhotoResult pixelizePhoto(const PixelBuf& src, int srcW, int srcH,
+                                  const PixelizePhotoParams& p)
+{
+  PixelizePhotoResult res;
+  if (srcW <= 0 || srcH <= 0 || src.size() < size_t(srcW) * size_t(srcH) || p.gw <= 0 || p.gh <= 0) {
+    return res;
+  }
+  const int gw = p.gw, gh = p.gh;
+
+  // Geometry window (determined up front; pure geometry crop never stretches
+  // pixel cells unless fit == "stretch" is explicitly requested).
+  int cx = 0, cy = 0, cw = srcW, ch = srcH;
+  if (p.fit != "stretch") {
+    const double targetAspect = double(gw) / double(gh);
+    const double srcAspect = double(srcW) / double(srcH);
+    if (srcAspect > targetAspect) {
+      cw = std::max(1, std::min(srcW, static_cast<int>(std::lround(srcH * targetAspect))));
+      ch = srcH;
+    }
+    else {
+      cw = srcW;
+      ch = std::max(1, std::min(srcH, static_cast<int>(std::lround(srcW / targetAspect))));
+    }
+    cx = (srcW - cw) / 2;
+    cy = (srcH - ch) / 2;
+  }
+  res.cropX = cx; res.cropY = cy; res.cropW = cw; res.cropH = ch;
+
+  PixelBuf cur = src;
+  // Stage 1: global contrast + CIELAB L* CLAHE (clipLimit <= 2.0 in this chain).
+  if (p.adjustEnabled) {
+    ClaheParams cp;
+    cp.clipLimit = std::max(0.0, std::min(2.0, p.clipLimit));
+    cp.tiles = p.adjustTiles;
+    cp.contrast = p.contrast;
+    cur = claheRgba(cur, srcW, srcH, cp);
+    res.stages.push_back("adjust");
+  }
+
+  // Stage 2: Kuwahara edge-preserving pre-smoothing (before downsampling).
+  if (p.kuwaharaEnabled) {
+    int r = p.kuwaharaRadius;
+    if (r <= 0) {
+      const int minDim = std::min(cw, ch);
+      const int denom = std::max(1, std::min(gw, gh) * 3);
+      r = static_cast<int>(std::lround(double(minDim) / double(denom)));
+      r = clampInt(r, 2, 8);
+    }
+    r = std::max(1, std::min(r, std::max(1, std::min(cw, ch) / 3)));
+    KuwaharaParams kp;
+    kp.radius = r;
+    kp.mode = p.kuwaharaMode;
+    kp.sharpness = p.kuwaharaSharpness;
+    cur = kuwaharaRgba(cur, srcW, srcH, kp);
+    res.radiusUsed = r;
+    res.stages.push_back("kuwahara");
+  }
+
+  // Stage 3: OKLCh chroma boost with binary gamut mapping at fixed L and hue.
+  if (p.saturationEnabled && p.satBoost != 0.0) {
+    for (Color& c : cur) {
+      if (c.a == 0) continue;
+      const OkLab ok = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+      const double C = std::hypot(ok.a, ok.b);
+      if (C < 1e-6) continue;
+      const double hDeg = std::atan2(ok.b, ok.a) * 180.0 / kPi;
+      c = gamutMapOklch(ok.L, C * (1.0 + p.satBoost), hDeg, c.a);
+    }
+    res.stages.push_back("saturation");
+  }
+
+  // Stage 4: DoG structural edge mask computed at source resolution, then
+  // max-pooled over the SAME crop window onto the gw x gh target grid so fine
+  // 1px lines are not averaged away and coordinates stay aligned.
+  std::vector<double> pooledEdge(size_t(gw * gh), 0.0);
+  if (p.edgeEnabled) {
+    const std::vector<double> dog = dogStrengthRgba(cur, srcW, srcH, p.dogSigma, p.dogRatio);
+    for (int gy = 0; gy < gh; ++gy) {
+      int y0 = cy + static_cast<int>((long long(gy) * ch) / gh);
+      int y1 = cy + static_cast<int>((long long(gy + 1) * ch) / gh);
+      y1 = std::max(y0 + 1, y1);
+      y1 = std::min(srcH, y1);
+      for (int gx = 0; gx < gw; ++gx) {
+        int x0 = cx + static_cast<int>((long long(gx) * cw) / gw);
+        int x1 = cx + static_cast<int>((long long(gx + 1) * cw) / gw);
+        x1 = std::max(x0 + 1, x1);
+        x1 = std::min(srcW, x1);
+        double m = 0.0;
+        for (int yy = y0; yy < y1; ++yy)
+          for (int xx = x0; xx < x1; ++xx)
+            m = std::max(m, dog[size_t(yy) * srcW + xx]);
+        pooledEdge[size_t(gy) * gw + gx] = m;
+      }
+    }
+    res.stages.push_back("edge_mask");
+  }
+  res.edgeStrength = pooledEdge;
+
+  // Stage 5: geometry crop + pixelate to target grid.
+  PixelBuf cropped(size_t(cw) * size_t(ch));
+  for (int y = 0; y < ch; ++y)
+    for (int x = 0; x < cw; ++x)
+      cropped[size_t(y) * cw + x] = cur[size_t(cy + y) * srcW + (cx + x)];
+
+  PixelateParams pp;
+  pp.gw = gw; pp.gh = gh;
+  pp.alphaWeighted = true;
+  if (p.pixelAlgo == "box") pp.algorithm = PixelateAlgorithm::Box;
+  else if (p.pixelAlgo == "nearest") pp.algorithm = PixelateAlgorithm::Nearest;
+  else if (p.pixelAlgo == "kcentroid") pp.algorithm = PixelateAlgorithm::KCentroid;
+  else if (p.pixelAlgo == "median") pp.algorithm = PixelateAlgorithm::Median;
+  else pp.algorithm = PixelateAlgorithm::Mode;
+  cur = pixelateRgba(cropped, cw, ch, pp);
+  res.stages.push_back("pixelate");
+
+  // Palette P: explicit lock or deterministic varbox extraction from the grid.
+  std::vector<Color> P;
+  if (!p.palette.empty()) {
+    for (const Color& c : p.palette) if (c.a > 0) P.push_back(c);
+    if (P.empty()) P = p.palette;
+  }
+  else {
+    ExtractPaletteParams ep;
+    ep.maxColors = std::max(1, std::min(256, p.maxColors));
+    ep.method = (p.extractMethod == "median") ? "median" : "varbox";
+    ep.snapToSource = true;
+    ep.skipTransparent = true;
+    ep.space = MatchSpace::OkLab;
+    ep.kmeansIters = 6;
+    P = extractPaletteRgba(cur, gw, gh, ep).colors;
+  }
+  res.palette = P;
+
+  // Stage 6: palette quantize + dither in ONE binding pass (pipeline-local
+  // lweight default 0.35; standalone map_palette default stays 1.0).
+  if (p.mapEnabled && !P.empty()) {
+    MapPaletteParams mp;
+    if (p.mapSpace == "rgb") mp.space = MatchSpace::Rgb;
+    else if (p.mapSpace == "ciede2000") mp.space = MatchSpace::Ciede2000;
+    else mp.space = MatchSpace::OkLab;
+    if (p.dither == "bayer") mp.dither = MapPaletteDither::Bayer;
+    else if (p.dither == "diffuse") mp.dither = MapPaletteDither::Diffuse;
+    else if (p.dither == "riemersma") mp.dither = MapPaletteDither::Riemersma;
+    else mp.dither = MapPaletteDither::Nearest;
+    mp.amount = std::max(0.0, std::min(255.0, p.amount));
+    mp.bayerSize = (p.bayerSize == 2 || p.bayerSize == 4 || p.bayerSize == 8) ? p.bayerSize : 4;
+    mp.lightnessWeight = p.lweight;
+    mp.skipTransparent = true;
+    cur = mapPaletteRgba(cur, gw, gh, P, mp);
+    res.stages.push_back("quantize");
+  }
+
+  res.speckBeforeDespeckle = computeSpeckleStats(cur, gw, gh, 2, false);
+
+  // Stage 7: despeckle (replacement colors come from neighbors only; orphans
+  // are NEVER erased to transparency inside this chain so color set stays in P).
+  if (p.despeckleEnabled) {
+    DespeckleParams dp;
+    dp.minArea = std::max(1, p.despeckleMinArea);
+    dp.connectivity8 = p.despeckleConn8;
+    dp.keepSharpCorners = p.keepSharpCorners;
+    dp.eraseOrphans = false;
+    cur = despeckleRgba(cur, gw, gh, dp);
+    res.stages.push_back("despeckle");
+  }
+
+  res.speckAfterDespeckle = computeSpeckleStats(cur, gw, gh, 2, false);
+
+  // Stage 8: Selout selective outline on dark-side edge pixels, using only P.
+  if (p.seloutEnabled && p.edgeEnabled && !P.empty()) {
+    SeloutParams sp;
+    sp.threshold = p.dogThreshold;
+    sp.stepL = p.seloutStepL;
+    sp.minContrast = p.seloutMinContrast;
+    sp.maxDeltaE = p.seloutMaxDeltaE;
+    cur = seloutRgba(cur, gw, gh, pooledEdge, P, sp);
+    res.stages.push_back("selout");
+  }
+
+  res.image = cur;
+  return res;
+}
+
 } // namespace fxd

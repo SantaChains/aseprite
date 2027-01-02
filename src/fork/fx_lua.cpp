@@ -1457,6 +1457,209 @@ int Fx_mapPalette(lua_State* L)
   return 1;
 }
 
+// fxd.kuwahara(image, opts) -> new RGB Image (G7 stage 2 standalone op).
+// opts: { radius = 4 (0..32, 0 = identity), mode = "classic"|"generalized",
+//         sharpness = 1.0 (0.05..4, generalized exponent q) }.
+int Fx_kuwahara(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  fxd::KuwaharaParams p;
+  if (lua_istable(L, 2)) {
+    p.radius = optInt(L, 2, "radius", 4);
+    p.mode = optStr(L, 2, "mode", "classic");
+    p.sharpness = optNum(L, 2, "sharpness", 1.0);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.kuwahara: opts must be a table");
+  }
+  if (p.mode != "classic" && p.mode != "generalized")
+    return luaL_error(L, "fxd.kuwahara: mode must be classic or generalized (got '%s')", p.mode.c_str());
+  if (p.radius < 0 || p.radius > 32)
+    return luaL_error(L, "fxd.kuwahara: radius must be an integer in 0..32");
+  if (p.sharpness < 0.05 || p.sharpness > 4.0)
+    return luaL_error(L, "fxd.kuwahara: sharpness must be in 0.05..4");
+  pushRgbaImage(L, fxd::kuwaharaRgba(src, w, h, p), w, h);
+  return 1;
+}
+
+// fxd.clahe(image, opts) -> new RGB Image (G7 stage 1 standalone op).
+// opts: { clipLimit = 1.8 (0..10, 0 disables local CDF, sweet spot 1.5..2),
+//         tiles = 8 (1..64 per axis), contrast = 0.10 (-0.9..2 global L* gain) }.
+int Fx_clahe(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  fxd::ClaheParams p;
+  if (lua_istable(L, 2)) {
+    p.clipLimit = optNum(L, 2, "clipLimit", 1.8);
+    p.tiles = optInt(L, 2, "tiles", 8);
+    p.contrast = optNum(L, 2, "contrast", 0.10);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.clahe: opts must be a table");
+  }
+  if (p.clipLimit < 0.0 || p.clipLimit > 10.0)
+    return luaL_error(L, "fxd.clahe: clipLimit must be in 0..10");
+  if (p.tiles < 1 || p.tiles > 64)
+    return luaL_error(L, "fxd.clahe: tiles must be an integer in 1..64");
+  if (p.contrast < -0.9 || p.contrast > 2.0)
+    return luaL_error(L, "fxd.clahe: contrast must be in -0.9..2");
+  pushRgbaImage(L, fxd::claheRgba(src, w, h, p), w, h);
+  return 1;
+}
+
+void pushSpeckleStatsTable(lua_State* L, const fxd::SpeckleStats& s)
+{
+  lua_newtable(L);
+  lua_pushinteger(L, s.components); lua_setfield(L, -2, "components");
+  lua_pushinteger(L, s.speckComponents); lua_setfield(L, -2, "speckComponents");
+  lua_pushinteger(L, s.speckPixels); lua_setfield(L, -2, "speckPixels");
+  lua_pushinteger(L, s.opaquePixels); lua_setfield(L, -2, "opaquePixels");
+}
+
+// fxd.pixelize_photo(image, opts) -> table { image, palette, width, height,
+//   cropX, cropY, cropW, cropH, radiusUsed, stages, speckBefore, speckAfter,
+//   finalSpeck4, finalSpeck8 }.
+// G7 deterministic photo/render-to-pixel linear chain (9 golden stages, every
+// optional stage can be disabled). Input RGB Image is never mutated.
+// Flat opts (defaults are pipeline-local; map_palette standalone default
+// lweight=1.0 is unchanged):
+//   gw = 64, gh = 64 (or width/height), fit = "crop"|"stretch" ("crop")
+//   adjust = true, contrast = 0.10, clipLimit = 1.6 (clamped 0..2), adjustTiles = 8
+//   kuwahara = true, kuwaharaRadius = 0 (0=auto), kuwaharaMode = "classic", kuwaharaSharpness = 1.0
+//   saturation = true, satBoost = 0.15
+//   edge = true, dogSigma = 1.2, dogRatio = 1.6, dogThreshold = 0.30
+//   pixelMode = "mode" ("mode"|"kcentroid"|"median"|"box"|"nearest")
+//   palette = { ... } (optional lock P; empty/omitted -> auto varbox extract)
+//   maxColors = 16, extractMethod = "varbox"|"median"
+//   quantize = true (alias map), space = "oklab"|"rgb"|"ciede2000",
+//   dither = "nearest"|"bayer"|"diffuse"|"riemersma", amount = 64, bayerSize = 4, lweight = 0.35
+//   despeckle = true, minArea = 3, connectivity8 = false, keepSharpCorners = true
+//   selout = true, seloutStepL = 0.09, seloutMinContrast = 0.06, seloutMaxDeltaE = 0.24
+int Fx_pixelizePhoto(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int sw, sh;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
+
+  fxd::PixelizePhotoParams p;
+  if (lua_istable(L, 2)) {
+    const int t = 2;
+    p.gw = optInt(L, t, "gw", optInt(L, t, "width", 64));
+    p.gh = optInt(L, t, "gh", optInt(L, t, "height", 64));
+    p.fit = optStr(L, t, "fit", "crop");
+    p.adjustEnabled = optBool(L, t, "adjust", true);
+    p.contrast = optNum(L, t, "contrast", 0.10);
+    p.clipLimit = optNum(L, t, "clipLimit", 1.6);
+    p.adjustTiles = optInt(L, t, "adjustTiles", 8);
+    p.kuwaharaEnabled = optBool(L, t, "kuwahara", true);
+    p.kuwaharaRadius = optInt(L, t, "kuwaharaRadius", optInt(L, t, "radius", 0));
+    p.kuwaharaMode = optStr(L, t, "kuwaharaMode", "classic");
+    p.kuwaharaSharpness = optNum(L, t, "kuwaharaSharpness", 1.0);
+    p.saturationEnabled = optBool(L, t, "saturation", true);
+    p.satBoost = optNum(L, t, "satBoost", 0.15);
+    p.edgeEnabled = optBool(L, t, "edge", true);
+    p.dogSigma = optNum(L, t, "dogSigma", 1.2);
+    p.dogRatio = optNum(L, t, "dogRatio", 1.6);
+    p.dogThreshold = optNum(L, t, "dogThreshold", 0.30);
+    const std::string defPixelAlgo = optStr(L, t, "pixelAlgo", "mode");
+    p.pixelAlgo = optStr(L, t, "pixelMode", defPixelAlgo.c_str());
+    p.maxColors = optInt(L, t, "maxColors", 16);
+    p.extractMethod = optStr(L, t, "extractMethod", "varbox");
+    p.mapEnabled = optBool(L, t, "quantize", optBool(L, t, "map", true));
+    p.mapSpace = optStr(L, t, "space", "oklab");
+    p.dither = optStr(L, t, "dither", "nearest");
+    p.amount = optNum(L, t, "amount", 64.0);
+    p.bayerSize = optInt(L, t, "bayerSize", 4);
+    p.lweight = optNum(L, t, "lweight", 0.35);
+    p.despeckleEnabled = optBool(L, t, "despeckle", true);
+    p.despeckleMinArea = optInt(L, t, "minArea", 3);
+    p.despeckleConn8 = optBool(L, t, "connectivity8", false);
+    p.keepSharpCorners = optBool(L, t, "keepSharpCorners", true);
+    p.seloutEnabled = optBool(L, t, "selout", true);
+    p.seloutStepL = optNum(L, t, "seloutStepL", 0.09);
+    p.seloutMinContrast = optNum(L, t, "seloutMinContrast", 0.06);
+    p.seloutMaxDeltaE = optNum(L, t, "seloutMaxDeltaE", 0.24);
+
+    lua_getfield(L, t, "palette");
+    if (lua_istable(L, -1))
+      p.palette = readColorList(L, -1, "fxd.pixelize_photo", 1024);
+    lua_pop(L, 1);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.pixelize_photo: opts must be a table");
+  }
+
+  if (p.gw < 1 || p.gw > 8192 || p.gh < 1 || p.gh > 8192)
+    return luaL_error(L, "fxd.pixelize_photo: gw and gh must be integers in 1..8192");
+  if (p.fit != "crop" && p.fit != "stretch")
+    return luaL_error(L, "fxd.pixelize_photo: fit must be crop or stretch (got '%s')", p.fit.c_str());
+  if (p.clipLimit < 0.0 || p.clipLimit > 10.0)
+    return luaL_error(L, "fxd.pixelize_photo: clipLimit must be in 0..10");
+  if (p.kuwaharaMode != "classic" && p.kuwaharaMode != "generalized")
+    return luaL_error(L, "fxd.pixelize_photo: kuwaharaMode must be classic or generalized");
+  if (p.kuwaharaRadius < 0 || p.kuwaharaRadius > 32)
+    return luaL_error(L, "fxd.pixelize_photo: kuwaharaRadius must be an integer in 0..32");
+  if (p.kuwaharaSharpness < 0.05 || p.kuwaharaSharpness > 4.0)
+    return luaL_error(L, "fxd.pixelize_photo: kuwaharaSharpness must be in 0.05..4");
+  if (p.pixelAlgo != "mode" && p.pixelAlgo != "kcentroid" && p.pixelAlgo != "median" &&
+      p.pixelAlgo != "box" && p.pixelAlgo != "nearest")
+    return luaL_error(L, "fxd.pixelize_photo: pixelMode must be mode, kcentroid, median, box, or nearest");
+  if (p.maxColors < 1 || p.maxColors > 256)
+    return luaL_error(L, "fxd.pixelize_photo: maxColors must be an integer in 1..256");
+  if (p.extractMethod != "varbox" && p.extractMethod != "median")
+    return luaL_error(L, "fxd.pixelize_photo: extractMethod must be varbox or median");
+  if (p.mapSpace != "oklab" && p.mapSpace != "rgb" && p.mapSpace != "ciede2000")
+    return luaL_error(L, "fxd.pixelize_photo: space must be oklab, rgb, or ciede2000");
+  if (p.dither != "nearest" && p.dither != "bayer" && p.dither != "diffuse" && p.dither != "riemersma")
+    return luaL_error(L, "fxd.pixelize_photo: dither must be nearest, bayer, diffuse, or riemersma");
+  if (p.bayerSize != 2 && p.bayerSize != 4 && p.bayerSize != 8)
+    return luaL_error(L, "fxd.pixelize_photo: bayerSize must be 2, 4, or 8");
+  if (p.lweight < 0.0 || p.lweight > 8.0)
+    return luaL_error(L, "fxd.pixelize_photo: lweight must be in 0..8");
+  if (p.despeckleMinArea < 1 || p.despeckleMinArea > 1024)
+    return luaL_error(L, "fxd.pixelize_photo: minArea must be an integer in 1..1024");
+
+  const fxd::PixelizePhotoResult r = fxd::pixelizePhoto(src, sw, sh, p);
+  if (r.image.size() != size_t(p.gw) * size_t(p.gh))
+    return luaL_error(L, "fxd.pixelize_photo: kernel failed on input image");
+
+  lua_newtable(L);
+  pushRgbaImage(L, r.image, p.gw, p.gh);
+  lua_setfield(L, -2, "image");
+  lua_newtable(L);
+  for (size_t i = 0; i < r.palette.size(); ++i) {
+    pushColorTable(L, r.palette[i]);
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  lua_setfield(L, -2, "palette");
+  lua_pushinteger(L, p.gw); lua_setfield(L, -2, "width");
+  lua_pushinteger(L, p.gh); lua_setfield(L, -2, "height");
+  lua_pushinteger(L, r.cropX); lua_setfield(L, -2, "cropX");
+  lua_pushinteger(L, r.cropY); lua_setfield(L, -2, "cropY");
+  lua_pushinteger(L, r.cropW); lua_setfield(L, -2, "cropW");
+  lua_pushinteger(L, r.cropH); lua_setfield(L, -2, "cropH");
+  lua_pushinteger(L, r.radiusUsed); lua_setfield(L, -2, "radiusUsed");
+
+  lua_newtable(L);
+  for (size_t i = 0; i < r.stages.size(); ++i) {
+    lua_pushstring(L, r.stages[i].c_str());
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  lua_setfield(L, -2, "stages");
+
+  pushSpeckleStatsTable(L, r.speckBeforeDespeckle); lua_setfield(L, -2, "speckBefore");
+  pushSpeckleStatsTable(L, r.speckAfterDespeckle); lua_setfield(L, -2, "speckAfter");
+  pushSpeckleStatsTable(L, fxd::computeSpeckleStats(r.image, p.gw, p.gh, 2, false));
+  lua_setfield(L, -2, "finalSpeck4");
+  pushSpeckleStatsTable(L, fxd::computeSpeckleStats(r.image, p.gw, p.gh, 2, true));
+  lua_setfield(L, -2, "finalSpeck8");
+  return 1;
+}
+
 // fxd.blue_noise_map(opts) -> { w, h, values, ranks }
 // Ulichney void-and-cluster blue-noise threshold map (toroidal wrap). opts:
 // { w|width = 64 (1..256), h|height = w (1..256), seed = 12345 }.
@@ -2192,6 +2395,9 @@ const luaL_Reg kFunctions[] = {
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
   { "despeckle", Fx_despeckle },
+  { "kuwahara", Fx_kuwahara },
+  { "clahe", Fx_clahe },
+  { "pixelize_photo", Fx_pixelizePhoto },
   { "rotsprite", Fx_rotsprite },
   { "rotate_shear", Fx_rotateShear },
   { "rotate_nearest", Fx_rotateNearest },
