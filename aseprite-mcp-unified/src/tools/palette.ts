@@ -155,8 +155,9 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     domain: "palette_ext",
     description:
       "Snap opaque pixels to palette colors. By default uses squared-RGB nearest color with no dithering. " +
-      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra) or space='oklab' to run the C++ fxd.map_palette " +
-      "kernel (perceptual OkLab matching, serpentine error diffusion or Bayer dithering; transparent pixels are kept). " +
+      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra, riemersma) or space='oklab' to run the C++ fxd.map_palette " +
+      "kernel (perceptual OkLab matching, serpentine error diffusion, Bayer dithering, or Riemersma Hilbert-curve balanced " +
+      "dithering that preserves fine structures without hue/mean drift; transparent pixels are kept). " +
       "In OkLab mode lweight defaults to 0.35 so bright saturated hues are not washed out to grey/white on sparse palettes " +
       "(pass lweight=1 for classic unweighted OkLab distance). Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -165,12 +166,14 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       layer: z.string().optional().describe("Layer to quantize (default: all image layers)"),
       start_frame: z.number().int().min(1).default(1).describe("First frame of the range to quantize, 1-based (default 1; pair with end_frame which defaults to last frame)"),
       end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
-      dither: z.enum(["none", "bayer", "fs", "jjn", "atkinson", "stucki", "burkes", "sierra"]).default("none").optional()
-        .describe("Dithering mode: 'none' (default) snaps without dithering; 'bayer' ordered dithering; others are error-diffusion kernels (fs=Floyd-Steinberg, jjn, atkinson, stucki, burkes, sierra)"),
+      dither: z.enum(["none", "bayer", "fs", "jjn", "atkinson", "stucki", "burkes", "sierra", "riemersma"]).default("none").optional()
+        .describe("Dithering mode: 'none' (default) snaps without dithering; 'bayer' ordered dithering; 'riemersma' Hilbert-curve balanced dithering (structure-preserving, normalized weights); others are error-diffusion kernels (fs=Floyd-Steinberg, jjn, atkinson, stucki, burkes, sierra)"),
       space: z.enum(["rgb", "oklab"]).optional()
         .describe("Color match space for palette snapping: 'rgb' squared distance (legacy default) or 'oklab' perceptual (recommended with dithering; defaults to oklab when dither is used, rgb otherwise)"),
       serpentine: z.boolean().optional().describe("Snake scan direction on alternate rows for error-diffusion kernels (default true)"),
       amount: z.number().min(0).max(255).optional().describe("Bayer dithering perturbation strength in 0..255 RGB units (default 64; only used with dither='bayer')"),
+      clamp_error: z.number().min(0).max(255).optional().describe("Error-diffusion kernels only: clamp diffused per-channel error to +/- clamp_error in 0..255 RGB units before pushing to neighbors (default 0 = unclamped; 32..64 reduces dark-region worm artifacts)"),
+      riemersma_queue: z.number().int().min(1).max(64).optional().describe("dither='riemersma' ring buffer slot count in 1..64 (default 16)"),
       lweight: z.number().min(0).max(8).optional().describe("OkLab lightness L^2 weight in 0..8 (used when space='oklab'; defaults to 0.35 in fxd.map_palette path to preserve saturated hues on sparse palettes, or 1 for classic OkLab distance)"),
     },
     handler: async (args, ctx) => {
@@ -182,7 +185,8 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       const endFrameLua = args.end_frame !== undefined ? String(args.end_frame) : "#spr.frames";
 
       if (!legacyNearest) {
-        const mode = dither === "none" ? "nearest" : (dither === "bayer" ? "bayer" : "diffuse");
+        const mode = dither === "none" ? "nearest"
+          : (dither === "bayer" ? "bayer" : (dither === "riemersma" ? "riemersma" : "diffuse"));
         const optsLua: string[] = [
           `mode = "${mode}"`,
           `space = "${space}"`,
@@ -190,6 +194,8 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
         if (dither !== "none" && mode === "diffuse") optsLua.push(`kernel = "${dither}"`);
         if (args.serpentine !== undefined) optsLua.push(`serpentine = ${args.serpentine ? "true" : "false"}`);
         if (args.amount !== undefined) optsLua.push(`amount = ${args.amount}`);
+        if (mode === "diffuse" && args.clamp_error !== undefined) optsLua.push(`clampError = ${args.clamp_error}`);
+        if (mode === "riemersma" && args.riemersma_queue !== undefined) optsLua.push(`riemersmaQueue = ${args.riemersma_queue}`);
         if (space === "oklab" || args.lweight !== undefined) {
           const lw = args.lweight ?? 0.35;
           optsLua.push(`lweight = ${lw}`);

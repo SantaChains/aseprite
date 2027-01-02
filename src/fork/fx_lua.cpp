@@ -1296,10 +1296,12 @@ int Fx_ramp(lua_State* L)
 
 // fxd.map_palette(image, palette, opts) -> new RGB Image snapped to palette.
 // palette entries: packed RGBA int (low byte R), {r,g,b,a} table, or Color.
-// opts: { mode = "nearest"|"bayer"|"diffuse" (default "nearest"),
+// opts: { mode = "nearest"|"bayer"|"diffuse"|"riemersma" (default "nearest"),
 //         space = "oklab"|"rgb" (default "oklab"),
 //         kernel = "fs"|"jjn"|"atkinson"|"stucki"|"burkes"|"sierra" (default "fs"),
-//         serpentine = true, bayerSize = 4, amount = 32 (0..255), skipTransparent = true,
+//         serpentine = true, bayerSize = 4, amount = 64 (0..255), skipTransparent = true,
+//         riemersmaQueue = 16 (1..64), riemersmaDecay = 0.85 (0..1),
+//         clampError = 0 (0..255 RGB units, diffuse mode only, 0 = off),
 //         ditherMap = { w, h, values } | RGB Image }
 int Fx_mapPalette(lua_State* L)
 {
@@ -1316,7 +1318,8 @@ int Fx_mapPalette(lua_State* L)
     if (mode == "nearest") p.dither = fxd::MapPaletteDither::Nearest;
     else if (mode == "bayer") p.dither = fxd::MapPaletteDither::Bayer;
     else if (mode == "diffuse") p.dither = fxd::MapPaletteDither::Diffuse;
-    else return luaL_error(L, "fxd.map_palette: mode must be nearest, bayer, or diffuse (got '%s')", mode.c_str());
+    else if (mode == "riemersma") p.dither = fxd::MapPaletteDither::Riemersma;
+    else return luaL_error(L, "fxd.map_palette: mode must be nearest, bayer, diffuse, or riemersma (got '%s')", mode.c_str());
 
     const std::string space = optStr(L, 3, "space", "oklab");
     if (space == "oklab") p.space = fxd::MatchSpace::OkLab;
@@ -1330,6 +1333,9 @@ int Fx_mapPalette(lua_State* L)
     p.skipTransparent = optBool(L, 3, "skipTransparent", true);
     p.lightnessWeight = optNum(L, 3, "lweight", optNum(L, 3, "lightnessWeight", 1.0));
     p.ditherMap = readDitherMapOpt(L, 3, "fxd.map_palette");
+    p.riemersmaQueue = optInt(L, 3, "riemersmaQueue", 16);
+    p.riemersmaDecay = optNum(L, 3, "riemersmaDecay", 0.85);
+    p.clampError = optNum(L, 3, "clampError", 0.0);
   }
   else if (!lua_isnoneornil(L, 3)) {
     return luaL_error(L, "fxd.map_palette: opts must be a table");
@@ -1340,9 +1346,56 @@ int Fx_mapPalette(lua_State* L)
     return luaL_error(L, "fxd.map_palette: amount must be in 0..255");
   if (p.lightnessWeight < 0.0 || p.lightnessWeight > 8.0)
     return luaL_error(L, "fxd.map_palette: lweight must be in 0..8");
+  if (p.riemersmaQueue < 1 || p.riemersmaQueue > 64)
+    return luaL_error(L, "fxd.map_palette: riemersmaQueue must be in 1..64");
+  if (p.riemersmaDecay < 0.0 || p.riemersmaDecay > 1.0)
+    return luaL_error(L, "fxd.map_palette: riemersmaDecay must be in 0..1");
+  if (p.clampError < 0.0 || p.clampError > 255.0)
+    return luaL_error(L, "fxd.map_palette: clampError must be in 0..255");
 
   const fxd::PixelBuf out = fxd::mapPaletteRgba(src, w, h, palette, p);
   pushRgbaImage(L, out, w, h);
+  return 1;
+}
+
+// fxd.blue_noise_map(opts) -> { w, h, values, ranks }
+// Ulichney void-and-cluster blue-noise threshold map (toroidal wrap). opts:
+// { w|width = 64 (1..256), h|height = w (1..256), seed = 12345 }.
+// values[i] = (rank[i] + 0.5)/(w*h) in (0,1) (1-based row-major Lua array),
+// directly usable as ditherMap; ranks[i] is the exact 0..w*h-1 integer rank.
+// Tip: for exact linear binary threshold dithering in map_palette pass
+// mode="bayer", space="rgb", amount=255 and ditherMap = blue_noise_map(...).
+int Fx_blueNoiseMap(lua_State* L)
+{
+  if (!lua_isnoneornil(L, 1) && !lua_istable(L, 1))
+    return luaL_error(L, "fxd.blue_noise_map: opts must be a table or omitted");
+  int w = 64, h = 0;
+  if (lua_istable(L, 1)) {
+    w = optInt(L, 1, "w", optInt(L, 1, "width", 64));
+    h = optInt(L, 1, "h", optInt(L, 1, "height", w));
+  }
+  const int seedInt = lua_istable(L, 1) ? optInt(L, 1, "seed", 12345) : 12345;
+  if (w < 1 || w > 256)
+    return luaL_error(L, "fxd.blue_noise_map: w must be in 1..256");
+  if (h < 1 || h > 256)
+    return luaL_error(L, "fxd.blue_noise_map: h must be in 1..256");
+  const std::vector<int> ranks = fxd::blueNoiseRanks(w, h, static_cast<uint32_t>(seedInt));
+  const double inv = 1.0 / double(w * h);
+  lua_newtable(L); // result table
+  lua_pushinteger(L, w); lua_setfield(L, -2, "w");
+  lua_pushinteger(L, h); lua_setfield(L, -2, "h");
+  lua_newtable(L); // values array
+  for (size_t i = 0; i < ranks.size(); ++i) {
+    lua_pushnumber(L, (double(ranks[i]) + 0.5) * inv);
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  lua_setfield(L, -2, "values");
+  lua_newtable(L); // ranks array
+  for (size_t i = 0; i < ranks.size(); ++i) {
+    lua_pushinteger(L, ranks[i]);
+    lua_rawseti(L, -2, lua_Integer(i + 1));
+  }
+  lua_setfield(L, -2, "ranks");
   return 1;
 }
 
@@ -2014,6 +2067,7 @@ const luaL_Reg kFunctions[] = {
   { "despeckle", Fx_despeckle },
   { "errdiffuse", Fx_errdiffuse },
   { "map_palette", Fx_mapPalette },
+  { "blue_noise_map", Fx_blueNoiseMap },
   { "ramp",     Fx_ramp     },
   { "height_to_normal", Fx_heightToNormal },
   { "height_shadow", Fx_heightShadow },

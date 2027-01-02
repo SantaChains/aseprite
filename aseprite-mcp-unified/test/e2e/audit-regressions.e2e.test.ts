@@ -287,6 +287,60 @@ ok_result({ s = table.concat(rows, ";"), allPal = allPal, ndist = ndist })
     expect((await snapshot()).allPal).toBe(true);
   });
 
+  it("quantize_palette riemersma keeps mean gray balance and clamp_error stays on palette", async () => {
+    const qFile = join(dir, "quant-riemersma.aseprite");
+    expect((await call("create_sprite", { file: qFile, width: 64, height: 64, colorMode: "rgb" })).isError).toBeFalsy();
+    await luaOk(`
+${luaOpen(qFile)}
+local pal = Palette(2)
+pal:setColor(0, Color{ r = 0, g = 0, b = 0, a = 255 })
+pal:setColor(1, Color{ r = 255, g = 255, b = 255, a = 255 })
+spr:setPalette(pal)
+local l = spr.layers[1]
+local img = Image(64, 64, ColorMode.RGB)
+for y = 0, 63 do for x = 0, 63 do
+  img:putPixel(x, y, app.pixelColor.rgba(128, 128, 128, 255))
+end end
+if l:cel(spr.frames[1]) then spr:deleteCel(l:cel(spr.frames[1])) end
+spr:newCel(l, spr.frames[1], img, Point(0, 0))
+save(spr)
+ok_result({ ok = true })
+`);
+    const r = await call("quantize_palette", { file: qFile, dither: "riemersma", riemersma_queue: 16 });
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
+    const stats = await luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+local sum, white, pure = 0, 0, true
+for y = 0, 63 do for x = 0, 63 do
+  local v = im:getPixel(x, y)
+  local rr, gg, bb = app.pixelColor.rgbaR(v), app.pixelColor.rgbaG(v), app.pixelColor.rgbaB(v)
+  sum = sum + rr
+  if rr == 255 then white = white + 1 end
+  if not ((rr == 0 and gg == 0 and bb == 0) or (rr == 255 and gg == 255 and bb == 255)) then pure = false end
+end end
+ok_result({ meanR = sum / 4096, whiteFrac = white / 4096, pure = pure })
+`);
+    expect(stats.pure).toBe(true);
+    expect(Math.abs(Number(stats.meanR) - 128)).toBeLessThan(2);
+    expect(Math.abs(Number(stats.whiteFrac) - 128 / 255)).toBeLessThan(0.01);
+
+    // Error diffusion with clamp_error on a gradient stays on palette.
+    const rc = await call("quantize_palette", { file: qFile, dither: "fs", clamp_error: 32 });
+    expect(rc.isError, JSON.stringify(rc)).toBeFalsy();
+    const okClamped = await luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+local pure = true
+for y = 0, 63 do for x = 0, 63 do
+  local rr = app.pixelColor.rgbaR(im:getPixel(x, y))
+  if rr ~= 0 and rr ~= 255 then pure = false end
+end end
+ok_result({ pure = pure })
+`);
+    expect(okClamped.pure).toBe(true);
+  });
+
   it("fixes legacy quantize_palette skipping palette[0] on RGB and palette_index out-of-range fallback", async () => {
     const qFile = join(dir, "quant-rgb-black.aseprite");
     expect((await call("create_sprite", { file: qFile, width: 4, height: 4, colorMode: "rgb" })).isError).toBeFalsy();

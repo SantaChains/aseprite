@@ -2,9 +2,11 @@
 // following src/fork/fxd_test.cpp conventions, registered as fx-op-tests.
 #include "fork/fx_op.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -1546,6 +1548,167 @@ int main()
       PixelateParams up = q; up.gw = 41; up.gh = 33;
       const PixelBuf upOut = pixelateRgba(rich, SW, SH, up);
       expect(upOut.size() == size_t(41 * 33), "pixelate mode/median grid larger than source safe");
+    }
+  }
+
+  // Commit B: Riemersma Hilbert-curve dither + clampError + blue noise map.
+  {
+    const std::vector<Color> bw = { {0,0,0,255}, {255,255,255,255} };
+    const int W = 128, H = 128;
+    PixelBuf gray(size_t(W * H), Color{128,128,128,255});
+    MapPaletteParams rp;
+    rp.dither = MapPaletteDither::Riemersma;
+    rp.space = MatchSpace::OkLab;
+    const PixelBuf out = mapPaletteRgba(gray, W, H, bw, rp);
+    double sumR = 0.0, whites = 0.0;
+    bool pureBW = true;
+    for (const Color& c : out) {
+      sumR += c.r;
+      if (c.r == 255) ++whites;
+      if (!((c.r == 0 && c.g == 0 && c.b == 0) || (c.r == 255 && c.g == 255 && c.b == 255)))
+        pureBW = false;
+    }
+    const double meanR = sumR / double(W * H);
+    const double whiteFrac = whites / double(W * H);
+    std::printf("  riemersma 50%% gray: meanR=%.4f whiteFrac=%.5f\n", meanR, whiteFrac);
+    expect(pureBW, "riemersma outputs exact palette RGB entries only");
+    expect(std::fabs(meanR - 128.0) < 2.0, "riemersma 50% gray mean bias < 2/255");
+    expect(std::fabs(whiteFrac - 128.0 / 255.0) < 0.01, "riemersma 50% gray white fraction within 1%");
+
+    // Non-power-of-two and degenerate sizes: full coverage, exact palette, deterministic.
+    const std::vector<std::pair<int,int>> dims = {
+      {37,23}, {100,60}, {1,1}, {1,17}, {17,1}, {512,64}, {64,512}
+    };
+    const std::vector<Color> pal3 = { {220,40,30,255}, {30,200,70,255}, {40,60,230,255} };
+    for (const auto& wh : dims) {
+      PixelBuf src(size_t(wh.first * wh.second));
+      for (size_t i = 0; i < src.size(); ++i) {
+        src[i] = Color{ uint8_t((i * 37) & 255), uint8_t((i * 91 + 50) & 255), uint8_t((i * 53 + 90) & 255), 255 };
+      }
+      MapPaletteParams np; np.dither = MapPaletteDither::Riemersma;
+      const PixelBuf a = mapPaletteRgba(src, wh.first, wh.second, pal3, np);
+      const PixelBuf b = mapPaletteRgba(src, wh.first, wh.second, pal3, np);
+      bool allMember = a.size() == src.size() && a == b;
+      for (const Color& c : a) {
+        if (!(c == pal3[0] || c == pal3[1] || c == pal3[2])) allMember = false;
+      }
+      expect(allMember, "riemersma non-pow2 size coverage + exact palette + determinism");
+    }
+
+    // skipTransparent keeps alpha==0 pixels untouched on Riemersma.
+    {
+      PixelBuf src(64, Color{100,120,140,255});
+      src[5] = Color{10,20,30,0}; src[18] = Color{200,100,50,0};
+      MapPaletteParams np; np.dither = MapPaletteDither::Riemersma; np.skipTransparent = true;
+      const PixelBuf o = mapPaletteRgba(src, 8, 8, bw, np);
+      expect(o[5] == src[5] && o[18] == src[18], "riemersma skipTransparent preserves alpha=0 pixels");
+    }
+
+    // clampError changes diffusion on a steep ramp while keeping palette exact.
+    {
+      PixelBuf ramp(32 * 32);
+      for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x)
+          ramp[size_t(y * 32 + x)] = Color{ uint8_t(x * 8), uint8_t(y * 8), uint8_t(((x + y) % 32) * 8), 255 };
+      MapPaletteParams dp; dp.dither = MapPaletteDither::Diffuse; dp.kernel = DiffusionKernel::FloydSteinberg;
+      dp.clampError = 0.0;
+      const PixelBuf d0 = mapPaletteRgba(ramp, 32, 32, bw, dp);
+      dp.clampError = 24.0;
+      const PixelBuf d1 = mapPaletteRgba(ramp, 32, 32, bw, dp);
+      const PixelBuf d1b = mapPaletteRgba(ramp, 32, 32, bw, dp);
+      bool member = d0 != d1 && d1 == d1b;
+      for (const Color& c : d1)
+        if (!(c == bw[0] || c == bw[1])) member = false;
+      expect(member, "clampError bounds diffusion deterministically and stays on palette");
+    }
+  }
+
+  // Commit B G3: void-and-cluster blue noise threshold map.
+  {
+    const int W = 64, H = 64, N = W * H;
+    const std::vector<int> r1 = blueNoiseRanks(W, H, 42u);
+    const std::vector<int> r2 = blueNoiseRanks(W, H, 42u);
+    const std::vector<int> r3 = blueNoiseRanks(W, H, 43u);
+    expect(int(r1.size()) == N && r1 == r2 && r1 != r3, "blue noise ranks size + seed determinism");
+    std::vector<uint8_t> seen(size_t(N), 0);
+    bool perm = true;
+    for (int v : r1) {
+      if (v < 0 || v >= N || seen[size_t(v)]) perm = false;
+      else seen[size_t(v)] = 1;
+    }
+    expect(perm, "blue noise ranks are exact permutation of 0..N-1");
+
+    ThresholdMap tm = blueNoiseThresholdMap(W, H, 42u);
+    bool mapOk = tm.valid() && tm.w == W && tm.h == H;
+    for (int i = 0; i < N && mapOk; ++i) {
+      if (tm.values[size_t(i)] <= 0.0 || tm.values[size_t(i)] >= 1.0) mapOk = false;
+      if (std::fabs((tm.values[size_t(i)] * N - 0.5) - double(r1[size_t(i)])) > 1e-6) mapOk = false;
+    }
+    expect(mapOk, "blue noise ThresholdMap values in (0,1) consistent with ranks");
+
+    // Small toroidal maps deduplicate wrapped kernel offsets without breaking ranks.
+    for (auto wh : { std::make_pair(4,3), std::make_pair(8,8), std::make_pair(16,8) }) {
+      const std::vector<int> rr = blueNoiseRanks(wh.first, wh.second, 7u);
+      std::vector<int> sorted = rr;
+      std::sort(sorted.begin(), sorted.end());
+      bool ok = int(rr.size()) == wh.first * wh.second;
+      for (size_t i = 0; ok && i < sorted.size(); ++i)
+        if (sorted[i] != int(i)) ok = false;
+      expect(ok, "blue noise small/non-square toroidal rank permutation");
+    }
+    expect(blueNoiseRanks(0, 10, 1u).empty() && !blueNoiseThresholdMap(0, 10, 1u).valid(),
+           "blue noise invalid dimensions return empty/invalid map");
+
+    // Spectral acceptance: low-frequency DFT energy ring (|f| <= 5/64 cycles/px,
+    // DC excluded) of 50% halftone must be < 1/3 of white noise halftone.
+    auto halftoneLowPower = [&](const std::vector<int>& ranks) -> double {
+      double tot = 0.0;
+      for (int v = -5; v <= 5; ++v) {
+        for (int u = -5; u <= 5; ++u) {
+          if (u == 0 && v == 0) continue;
+          if (u * u + v * v > 25) continue;
+          double re = 0.0, im = 0.0;
+          for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+              const double b = ranks[size_t(y * W + x)] < N / 2 ? 1.0 : 0.0;
+              if (b == 0.0) continue;
+              const double ang = -6.283185307179586 * (double(u * x + v * y) / double(W));
+              re += std::cos(ang); im += std::sin(ang);
+            }
+          }
+          tot += re * re + im * im;
+        }
+      }
+      return tot;
+    };
+    std::vector<int> whiteRanks(size_t(N), 0);
+    uint32_t lst = 123456789u;
+    for (int i = 0; i < N; ++i) {
+      lst = lst * 1664525u + 1013904223u;
+      whiteRanks[size_t(i)] = int((lst >> 8) % uint32_t(N));
+    }
+    // Make white ranks a true permutation via seeded Fisher-Yates instead of modulo bias.
+    for (int i = 0; i < N; ++i) whiteRanks[size_t(i)] = i;
+    for (int i = N - 1; i > 0; --i) {
+      lst = lst * 1664525u + 1013904223u;
+      const int j = int(lst % uint32_t(i + 1));
+      std::swap(whiteRanks[size_t(i)], whiteRanks[size_t(j)]);
+    }
+    const double blueP = halftoneLowPower(r1);
+    const double whiteP = halftoneLowPower(whiteRanks);
+    std::printf("  blue noise low-freq power: blue=%.1f white=%.1f ratio=%.4f\n",
+                blueP, whiteP, blueP / (whiteP > 0.0 ? whiteP : 1.0));
+    expect(whiteP > 0.0 && blueP * 3.0 < whiteP, "blue noise low-freq ring energy < 1/3 of white noise");
+
+    // Direct ditherMap feed into map_palette Bayer mode produces exact palette colors.
+    {
+      PixelBuf src(size_t(N), Color{128,128,128,255});
+      const std::vector<Color> bw = { {0,0,0,255}, {255,255,255,255} };
+      MapPaletteParams bp; bp.dither = MapPaletteDither::Bayer; bp.ditherMap = tm; bp.amount = 255.0;
+      const PixelBuf out = mapPaletteRgba(src, W, H, bw, bp);
+      int exact = 0;
+      for (const Color& c : out) if (c == bw[0] || c == bw[1]) ++exact;
+      expect(exact == N, "blue noise ThresholdMap plugs directly into map_palette ditherMap");
     }
   }
 

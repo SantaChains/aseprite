@@ -2363,6 +2363,69 @@ PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
     return out;
   }
 
+  if (p.dither == MapPaletteDither::Riemersma) {
+    // Riemersma balanced dithering: traverse Hilbert curve of the smallest
+    // power-of-two square covering w x h; skip points outside the image so
+    // padded cells never feed the error queue. Ring weights are normalized.
+    int side = 1;
+    while ((side < w || side < h) && side < 32768) side <<= 1;
+    if (side > 32768) side = 32768;
+    int q = p.riemersmaQueue;
+    if (q < 1) q = 1;
+    if (q > 64) q = 64;
+    const double decay = p.riemersmaDecay < 0.0 ? 0.0 : (p.riemersmaDecay > 1.0 ? 1.0 : p.riemersmaDecay);
+    std::vector<double> weights(size_t(q), 1.0);
+    double wSum = 0.0;
+    for (int k = 0; k < q; ++k) {
+      weights[size_t(k)] = std::pow(decay, k);
+      wSum += weights[size_t(k)];
+    }
+    if (wSum <= 0.0) wSum = 1.0;
+    std::vector<double> er(size_t(q), 0.0), eg(size_t(q), 0.0), eb(size_t(q), 0.0);
+    int head = 0; // write cursor; newest entry lives at (head - 1 + q) % q
+    const uint64_t total = uint64_t(side) * uint64_t(side);
+    for (uint64_t d = 0; d < total; ++d) {
+      int x = 0, y = 0;
+      uint64_t t = d;
+      for (int s = 1; s < side; s <<= 1) {
+        const int rx = int((t >> 1) & 1ULL);
+        const int ry = int((t ^ uint64_t(rx)) & 1ULL);
+        if (ry == 0) {
+          if (rx == 1) { x = s - 1 - x; y = s - 1 - y; }
+          std::swap(x, y);
+        }
+        x += s * rx;
+        y += s * ry;
+        t >>= 2;
+      }
+      if (x >= w || y >= h) continue;
+      const size_t i = size_t(y) * stride + size_t(x);
+      if (i >= n) continue;
+      const Color& c = src[i];
+      if (p.skipTransparent && c.a == 0) continue;
+      double ar = 0.0, ag = 0.0, ab = 0.0;
+      for (int k = 0; k < q; ++k) {
+        const int slot = (head - 1 - k + 2 * q) % q;
+        const double wk = weights[size_t(k)];
+        ar += er[size_t(slot)] * wk;
+        ag += eg[size_t(slot)] * wk;
+        ab += eb[size_t(slot)] * wk;
+      }
+      const double pr = std::min(255.0, std::max(0.0, double(c.r) + ar / wSum));
+      const double pg = std::min(255.0, std::max(0.0, double(c.g) + ag / wSum));
+      const double pb = std::min(255.0, std::max(0.0, double(c.b) + ab / wSum));
+      const int idx = nearestToRgb(pr, pg, pb);
+      const Color& chosen = palette[size_t(idx)];
+      er[size_t(head)] = pr - chosen.r;
+      eg[size_t(head)] = pg - chosen.g;
+      eb[size_t(head)] = pb - chosen.b;
+      head = (head + 1) % q;
+      out[i] = chosen;
+      out[i].a = src[i].a;
+    }
+    return out;
+  }
+
   // Diffuse mode: error accumulators in 0..255 RGBA, palette matched by `space`.
   std::vector<double> acc(n * 4, 0.0);
   for (size_t i = 0; i < n; ++i) {
@@ -2429,17 +2492,162 @@ PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
       px[3] = 0.0; // alpha not diffused in perceptual mode (source alpha kept below)
       out[i].a = src[i].a;
       const double sign = ltr ? 1.0 : -1.0;
+      double dr = px[0], dg = px[1], db = px[2];
+      if (p.clampError > 0.0) {
+        const double ce = p.clampError;
+        dr = std::min(ce, std::max(-ce, dr));
+        dg = std::min(ce, std::max(-ce, dg));
+        db = std::min(ce, std::max(-ce, db));
+      }
       for (const Tap& tap : taps) {
         const int nx = x + int(tap.dx * sign), ny = y + tap.dy;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         double* np = &acc[(size_t(ny) * stride + size_t(nx)) * 4];
-        np[0] += px[0] * tap.w;
-        np[1] += px[1] * tap.w;
-        np[2] += px[2] * tap.w;
+        np[0] += dr * tap.w;
+        np[1] += dg * tap.w;
+        np[2] += db * tap.w;
       }
     }
   }
   return out;
+}
+
+std::vector<int> blueNoiseRanks(int w, int h, uint32_t seed)
+{
+  if (w < 1 || h < 1 || w > 1024 || h > 1024) return {};
+  const size_t N = size_t(w) * size_t(h);
+  const int maxR = 6; // Gaussian sigma = 1.5 truncated at +/-4 sigma
+
+  // Build deduplicated toroidal kernel offsets: on small maps multiple raw
+  // (dx,dy) pairs wrap to the same target and their weights are summed.
+  struct KOff { int ox, oy; double g; };
+  std::vector<KOff> offs;
+  std::vector<int> slotOf(N, -1);
+  for (int dy = -maxR; dy <= maxR; ++dy) {
+    for (int dx = -maxR; dx <= maxR; ++dx) {
+      if (dx * dx + dy * dy > maxR * maxR) continue;
+      const int wx = wrapInt(dx, w), wy = wrapInt(dy, h);
+      const size_t slot = size_t(wy) * size_t(w) + size_t(wx);
+      const double g = std::exp(-double(dx * dx + dy * dy) / (2.0 * 1.5 * 1.5));
+      if (slotOf[slot] >= 0) {
+        offs[size_t(slotOf[slot])].g += g;
+      } else {
+        slotOf[slot] = int(offs.size());
+        offs.push_back({ dx, dy, g });
+      }
+    }
+  }
+
+  uint32_t st = seed ? seed : 0x9E3779B9u;
+  auto nextU32 = [&]() -> uint32_t {
+    st ^= st << 13; st ^= st >> 17; st ^= st << 5; return st;
+  };
+
+  std::vector<uint8_t> B(N, 0);
+  std::vector<double> E(N, 0.0);
+  auto addEnergy = [&](size_t idx, double sign) {
+    const int x = int(idx % size_t(w)), y = int(idx / size_t(w));
+    for (const KOff& o : offs) {
+      const int nx = wrapInt(x + o.ox, w), ny = wrapInt(y + o.oy, h);
+      E[size_t(ny) * size_t(w) + size_t(nx)] += sign * o.g;
+    }
+  };
+  auto fillEnergy = [&]() {
+    std::fill(E.begin(), E.end(), 0.0);
+    for (size_t i = 0; i < N; ++i)
+      if (B[i]) addEnergy(i, 1.0);
+  };
+  auto tightestCluster = [&]() -> size_t {
+    size_t best = N;
+    double bestE = -1.0;
+    for (size_t i = 0; i < N; ++i) {
+      if (!B[i]) continue;
+      if (best == N || E[i] > bestE) { best = i; bestE = E[i]; }
+    }
+    return best;
+  };
+  auto largestVoid = [&]() -> size_t {
+    size_t best = N;
+    double bestE = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+      if (B[i]) continue;
+      if (best == N || E[i] < bestE) { best = i; bestE = E[i]; }
+    }
+    return best;
+  };
+
+  int ones = 0;
+  for (size_t i = 0; i < N; ++i) {
+    if (double(nextU32() & 0xFFFFFFu) / 16777216.0 < 0.1) {
+      B[i] = 1; addEnergy(i, 1.0); ++ones;
+    }
+  }
+  if (ones == 0) { size_t p = nextU32() % N; B[p] = 1; addEnergy(p, 1.0); ones = 1; }
+  if (ones == int(N) && N > 1) { B[0] = 0; addEnergy(0, -1.0); ones = 0; }
+
+  // Phase 0: relax initial random pattern to a well-distributed prototype.
+  for (size_t iter = 0; iter < N * 8 + 64; ++iter) {
+    const size_t c = tightestCluster();
+    B[c] = 0; addEnergy(c, -1.0);
+    const size_t v = largestVoid();
+    if (v == c || v == N) {
+      B[c] = 1; addEnergy(c, 1.0);
+      break;
+    }
+    B[v] = 1; addEnergy(v, 1.0);
+  }
+
+  const std::vector<uint8_t> proto = B;
+  ones = 0;
+  for (size_t i = 0; i < N; ++i) if (B[i]) ++ones;
+
+  std::vector<int> rank(N, -1);
+  // Phase 1: remove tightest clusters of prototype 1s, ranks ones-1 down to 0.
+  fillEnergy();
+  for (int r = ones - 1; r >= 0; --r) {
+    const size_t c = tightestCluster();
+    if (c >= N) break;
+    B[c] = 0; addEnergy(c, -1.0);
+    rank[c] = r;
+  }
+
+  // Phase 2: refill largest voids from prototype up to half of all pixels.
+  B = proto;
+  fillEnergy();
+  for (int r = ones; r < int(N / 2); ++r) {
+    const size_t v = largestVoid();
+    if (v >= N) break;
+    B[v] = 1; addEnergy(v, 1.0);
+    rank[v] = r;
+  }
+
+  // Phase 3: past half-full, complement roles: tightest cluster of 0s is the
+  // maximum of E0 = const - E1, i.e. minimum E1 among current 0-pixels.
+  for (int r = int(N / 2); r < int(N); ++r) {
+    size_t best = N;
+    double bestE = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+      if (B[i]) continue;
+      if (best == N || E[i] < bestE) { best = i; bestE = E[i]; }
+    }
+    if (best >= N) break;
+    B[best] = 1; addEnergy(best, 1.0);
+    rank[best] = r;
+  }
+  return rank;
+}
+
+ThresholdMap blueNoiseThresholdMap(int w, int h, uint32_t seed)
+{
+  ThresholdMap tm;
+  const std::vector<int> r = blueNoiseRanks(w, h, seed);
+  if (r.empty()) return tm;
+  tm.w = w; tm.h = h;
+  const double inv = 1.0 / double(w * h);
+  tm.values.resize(r.size());
+  for (size_t i = 0; i < r.size(); ++i)
+    tm.values[i] = (double(r[i]) + 0.5) * inv;
+  return tm;
 }
 
 std::vector<Color> hueShiftRamp(const Color& base, int steps, const RampParams& p)

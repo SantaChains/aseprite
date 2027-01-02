@@ -271,7 +271,7 @@ PixelBuf errorDiffuseRgba(const PixelBuf& src, int w, int h,
 // Bayer/ThresholdMap mode that only emits exact palette entries (zero new
 // colors, ideal for 3D render -> pixel art conversion).
 // ---------------------------------------------------------------------------
-enum class MapPaletteDither { Nearest = 0, Bayer = 1, Diffuse = 2 };
+enum class MapPaletteDither { Nearest = 0, Bayer = 1, Diffuse = 2, Riemersma = 3 };
 
 struct MapPaletteParams {
   MatchSpace space = MatchSpace::OkLab;
@@ -287,11 +287,25 @@ struct MapPaletteParams {
                                // at least one opaque/nonzero-alpha entry exists
   double lightnessWeight = 1.0; // OkLab L^2 term weight (1.0 = classic OkLab;
                                 // ~0.35 keeps saturated hues on sparse palettes)
+  int riemersmaQueue = 16;      // Hilbert-curve ring buffer slots (1..64)
+  double riemersmaDecay = 0.85; // per-age weight multiplier in (0..1]; weights
+                                // are always normalized by their exact sum
+  double clampError = 0.0;      // Diffuse mode: clamp per-channel quantized error
+                                // to [-clampError, +clampError] in 0..255 units
+                                // before diffusion (0 = disabled)
 };
 
 PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
                         const std::vector<Color>& palette,
                         const MapPaletteParams& p);
+
+// Ulichney void-and-cluster blue-noise threshold matrix (toroidal wrap).
+// blueNoiseRanks returns an exact permutation of 0..w*h-1 (int ranks, -1 if
+// w/h invalid). blueNoiseThresholdMap maps ranks to values in (0,1) as
+// (rank + 0.5) / (w*h), directly usable as MapPaletteParams::ditherMap
+// (and Lua ditherMap = { w, h, values }). Deterministic for a given seed.
+std::vector<int> blueNoiseRanks(int w, int h, uint32_t seed);
+ThresholdMap blueNoiseThresholdMap(int w, int h, uint32_t seed);
 
 // ---------------------------------------------------------------------------
 // game-fx (2027-01-02): hue-shifting palette ramp generation (K9). Generates
