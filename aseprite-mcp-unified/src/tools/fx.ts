@@ -38,7 +38,7 @@ app.activeFrame = spr.frames[${frame}]
 ${layer ? `local target = find_layer(spr, "${luaEscape(layer)}")
 if not target then error("Layer not found: ${luaEscape(layer)}") end
 if target.isGroup then error("Layer is a group: ${luaEscape(layer)}") end
-app.activeLayer = target` : ""}
+app.activeLayer = target` : `if app.activeLayer and app.activeLayer.isGroup then error("Active layer is a group; pass an explicit layer name (image layer)") end`}
 ${hasRegion ? `local __sb = spr.selection.bounds
 local __so = spr.selection.origin
 local __se = spr.selection.isEmpty
@@ -60,7 +60,10 @@ end)` : "local __rok = true"}
 if not __ok then error(__err, 0) end
 if not __rok then error("Filter succeeded but restoring the previous selection failed") end
 save(spr)
-ok_result(${result})
+local __res = ${result}
+__res.frame = ${frame}
+__res.layer = app.activeLayer and app.activeLayer.name or nil
+ok_result(__res)
 `;
   return body;
 }
@@ -205,9 +208,9 @@ if cel then
     commit()
   end)
   save(spr)
-  ok_result({ changed = changed, width = w, height = h, frame = ${frame} })
+  ok_result({ changed = changed, width = w, height = h, frame = ${frame}, layer = layer.name })
 else
-  ok_result({ changed = 0, skipped = true, frame = ${frame} })
+  ok_result({ changed = 0, skipped = true, frame = ${frame}, layer = layer.name })
 end
 `;
       return bodyResult(ctx, body, { mutating: true });
@@ -262,11 +265,18 @@ end
         .describe("For method='varbox'/'median' only: true (default) snaps every cluster representative to an actual source pixel color; false returns raw cluster centroids (ignored for method='native')"),
       kmeans: z.number().int().min(0).max(32).optional()
         .describe("For method='varbox'/'median' only: K-means refinement iterations after initial box splitting (default 6; pass 0 for pure initial box partition; ignored for method='native')"),
+      layer: z.string().optional()
+        .describe("For method='varbox'/'median' only: layer name (or group/child path) to sample; default is the active layer (or top image layer if not an image layer); reported back in `layer`"),
+      frame: z.number().int().min(1).optional()
+        .describe("For method='varbox'/'median' only: 1-based frame to sample (default: active frame, falling back to the layer's first cel with a cel; reported back in `frame`)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const method = args.method ?? "native";
       const maxColors = args.max_colors ?? 16;
+      if (method === "native" && (args.layer !== undefined || args.frame !== undefined)) {
+        return fail("extract_palette: layer/frame only apply to method='varbox' or 'median' (method='native' uses Aseprite ColorQuantization).");
+      }
       if (method === "native") {
         const body = `
 ${luaOpen(file)}
@@ -290,19 +300,46 @@ ok_result({ colors = colors, count = #colors })
       const space = args.space ?? "oklab";
       const snap = args.snap_to_source !== false;
       const kmeans = args.kmeans ?? 6;
+      const layerLua = args.layer !== undefined ? `"${luaEscape(args.layer)}"` : "nil";
+      const frameLua = args.frame !== undefined ? String(args.frame) : "nil";
       const body = `
 ${luaOpen(file)}
 app.activeSprite = spr
 if spr.colorMode ~= ColorMode.RGB then error("extract_palette requires RGB mode; convert with set_color_mode first") end
-local l = app.activeLayer or spr.layers[#spr.layers]
-local cel = app.activeCel
-if not cel or cel.layer ~= l then cel = l:cel(app.activeFrame) end
-if not cel then
-  local anyCel = nil
-  for _, f in ipairs(spr.frames) do local c0 = l:cel(f) if c0 then anyCel = c0 break end end
-  cel = anyCel
+local layerName = ${layerLua}
+local frameIdx = ${frameLua}
+local l
+if layerName then
+  l = find_layer(spr, layerName)
+  if not l then error("Layer not found: " .. layerName) end
+  if l.isGroup then error("Layer is a group (holds no cels): " .. layerName) end
+else
+  l = app.activeLayer or spr.layers[#spr.layers]
+  if l and l.isGroup then
+    l = nil
+    local function firstImage(ls)
+      for i = #ls, 1, -1 do
+        local c = ls[i]
+        if c.isGroup then firstImage(c.layers) elseif not c.isTilemap then l = c return end
+        if l then return end
+      end
+    end
+    firstImage(spr.layers)
+  end
+  if not l then error("No image layer found to sample; pass layer explicitly") end
 end
-if not cel or not cel.image or cel.image.colorMode ~= ColorMode.RGB then error("extract_palette varbox/median requires an RGB cel image on the target layer") end
+local frameNumber = frameIdx or (app.activeFrame and app.activeFrame.frameNumber) or 1
+if frameNumber < 1 or frameNumber > #spr.frames then error("Frame out of range: " .. tostring(frameNumber)) end
+local cel = l:cel(spr.frames[frameNumber])
+if not cel and not frameIdx then
+  -- Default (no explicit frame): fall back to the layer's first cel and report which frame was sampled.
+  for fi, fr in ipairs(spr.frames) do
+    local c0 = l:cel(fr)
+    if c0 then cel = c0 frameNumber = fi break end
+  end
+end
+if not cel then error("Layer has no cel at frame " .. frameNumber .. ": " .. l.name) end
+if not cel.image or cel.image.colorMode ~= ColorMode.RGB then error("extract_palette varbox/median requires an RGB cel image on the target layer (layer=" .. l.name .. ", frame=" .. frameNumber .. ")") end
 local res = fxd.extract_palette(cel.image, ${maxColors}, {
   method = "${luaEscape(method)}", space = "${luaEscape(space)}",
   snapToSource = ${snap}, kmeans = ${kmeans}
@@ -322,7 +359,7 @@ for i = 1, #res.colors do
   colors[#colors + 1] = string.format("#%02x%02x%02x", c.r, c.g, c.b)
 end
 save(spr)
-ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${luaEscape(method)}" })
+ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${luaEscape(method)}", layer = l.name, frame = frameNumber })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

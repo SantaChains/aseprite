@@ -26,7 +26,12 @@ export const canvasTools: ToolDef[] = [
         return fail(`File already exists: ${file}`, ["Pass overwrite: true to replace it", "Choose a different output path"]);
       }
       const mode = MODE_MAP[args.colorMode ?? "rgb"];
-      const bg = args.background ? `do local c=${luaColor(args.background)} local img=spr.layers[1]:cel(1).image for y=0,spr.height-1 do for x=0,spr.width-1 do img:putPixel(x,y,c) end end end` : "";
+      // pset() (PRELUDE) maps Color through pixel_value() against the sprite's
+      // OWN palette for INDEXED/GRAY; a raw img:putPixel(Color) would pick the
+      // global current palette index and silently write the wrong color.
+      const bg = args.background
+        ? `do _G.__mcp_spr = spr local c=${luaColor(args.background)} local img=spr.layers[1]:cel(1).image for y=0,spr.height-1 do for x=0,spr.width-1 do pset(img, x, y, c) end end end`
+        : "";
       const body = `
 -- Close any stale tab bound to the same target file BEFORE creating the new
 -- sprite. Otherwise two tabs share one filename and luaOpen() binds subsequent

@@ -41,7 +41,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", tile_width = ${args.tile_width},
     name: "draw_on_tile",
     description:
       "Draw pixels onto a tile in a tilemap layer's tileset (tile-local coordinates). " +
-      "tile_index = tile count appends a new tile automatically; tile 0 (empty) cannot be drawn on.",
+      "tile_index = tile count appends a new tile automatically; tile 0 (empty) cannot be drawn on. Off-tile pixels are skipped and counted in out_of_bounds.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg, layer: layerArg,
@@ -59,18 +59,30 @@ if not target then error("Layer not found: ${luaEscape(args.layer)}") end
 ${TILEMAP_GUARD}
 local idx = ${args.tile_index}
 if idx > #ts then error("tile_index out of range (tileset has " .. (#ts - 1) .. " real tiles; pass " .. #ts .. " to append)") end
+local __drawn, __oob = 0, 0
+local __cache = {}
 app.transaction(function()
   if idx == #ts then spr:newTile(ts) end
   local tile = ts:tile(idx)
   local img = tile.image:clone()
   local function put(im, x, y, color)
-    if x >= 0 and y >= 0 and x < im.width and y < im.height then im:putPixel(x, y, color) end
+    if x >= 0 and y >= 0 and x < im.width and y < im.height then
+      -- INDEXED/GRAY tile images: map the color through the sprite's own palette.
+      local v = color
+      if im.colorMode ~= ColorMode.RGB then v = pixel_value(spr, color, __cache) end
+      im:putPixel(x, y, v)
+      __drawn = __drawn + 1
+    else
+      __oob = __oob + 1
+    end
   end
   ${puts}
   tile.image = img
 end)
 save(spr)
-ok_result({ drawn = ${args.pixels.length}, tile_index = idx })
+local out = { drawn = __drawn, tile_index = idx }
+if __oob > 0 then out.out_of_bounds = __oob end
+ok_result(out)
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -160,6 +172,11 @@ local target = find_layer(spr, "${luaEscape(args.layer)}")
 if not target then error("Layer not found: ${luaEscape(args.layer)}") end
 ${TILEMAP_GUARD}
 local grid = spr.gridBounds
+local mcols, mrows = math.ceil(spr.width / grid.width), math.ceil(spr.height / grid.height)
+if ${args.col} >= mcols or ${args.row} >= mrows then
+  ok_result({ col = ${args.col}, row = ${args.row}, tile_index = 0, outOfBounds = true })
+  return
+end
 local cel = target:cel(spr.frames[${frame}])
 local tile = 0
 if cel then

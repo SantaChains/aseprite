@@ -22,19 +22,50 @@ function applyPaletteLua(file: string, colors: string[], extraResult = "", trans
   return `
 ${luaOpen(file)}
 local p = get_palette(spr)
-p:resize(${colors.length})
-${sets}
-spr:setPalette(p)
+local __old_size = #p
+local __oob = 0
+app.transaction(function()
+  p:resize(${colors.length})
+  ${sets}
+  spr:setPalette(p)
+end)
 ${setTcol}local tcol = spr.transparentColor
 local warn = nil
-${warnIgnored}if spr.colorMode == ColorMode.INDEXED and tcol >= 0 and tcol < #p then
-  local tc = p:getColor(tcol)
-  if tc.alpha > 0 then
-    warn = "INDEXED transparentColor slot " .. tostring(tcol) .. " holds an opaque color; pixels at that palette index render transparent. Pass transparentIndex or place #00000000 at that slot."
+${warnIgnored}if spr.colorMode == ColorMode.INDEXED then
+  -- Shrinking an INDEXED palette leaves pixels whose index is now past the
+  -- palette end (Aseprite renders them as garbage/transparent). Count them so
+  -- the caller sees the silent breakage instead of guessing.
+  if #p < __old_size then
+    for _, layer in ipairs(spr.layers) do
+      if not layer.isGroup and not layer.isTilemap then
+        for _, frame in ipairs(spr.frames) do
+          local cel = layer:cel(frame)
+          if cel then
+            local img = cel.image
+            for y = 0, img.height - 1 do
+              for x = 0, img.width - 1 do
+                if img:getPixel(x, y) >= #p then __oob = __oob + 1 end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  if tcol >= 0 and tcol < #p then
+    local tc = p:getColor(tcol)
+    if tc.alpha > 0 then
+      warn = "INDEXED transparentColor slot " .. tostring(tcol) .. " holds an opaque color; pixels at that palette index render transparent. Pass transparentIndex or place #00000000 at that slot."
+    end
   end
 end
 save(spr)
-ok_result({ size = ${colors.length}, transparentColor = tcol, warning = warn${extraResult} })
+local out = { size = ${colors.length}, transparentColor = tcol, warning = warn${extraResult} }
+if __oob > 0 then
+  out.outOfRangePixels = __oob
+  out.warning = ((out.warning and (out.warning .. " | ") or "") .. __oob .. " pixel(s) still reference palette indices >= new palette size " .. #p .. " (they render as invalid/transparent indices); run quantize_palette or paint them with palette colors.")
+end
+ok_result(out)
 `;
 }
 
@@ -61,7 +92,8 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     description:
       "Replace the sprite palette with a list of hex colors. On INDEXED sprites, slot index 0 is normally the transparent slot " +
       "(transparentColor defaults to 0, which is 0-based); putting an opaque color in the transparent slot makes pixels with that index render transparent " +
-      "and triggers a `warning` in the result. Pass transparentIndex to also set which palette slot is transparent.",
+      "and triggers a `warning` in the result. Pass transparentIndex to also set which palette slot is transparent. " +
+      "INDEXED pixel indices are NOT remapped: colors re-render against the new palette, and shrinking the palette reports outOfRangePixels.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -101,7 +133,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       if (!args.file) return json({ slug: pal.slug, name: pal.name, author: pal.author, colors: pal.colors });
       const r = await ctx.backend.exec(applyPaletteLua(spritePath(args.file), pal.colors), { mutating: true });
       if (!r.ok) return fail(r.error ?? "palette application failed");
-      return json({ slug: pal.slug, name: pal.name, author: pal.author, colors: pal.colors, applied_to: args.file, size: pal.colors.length });
+      return json({ slug: pal.slug, name: pal.name, author: pal.author, colors: pal.colors, applied_to: args.file, ...(r.data ?? {}) });
     },
   },
   {
@@ -120,8 +152,9 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     handler: async (args, ctx) => {
       const ramp = rampColors(args.base, args.steps ?? 5, args.shift ?? 20);
       if (!args.file) return json({ ramp });
-      const r = await bodyResult(ctx, applyPaletteLua(spritePath(args.file), ramp), { mutating: true });
-      return r.isError ? r : json({ ramp, appliedTo: args.file });
+      const r = await ctx.backend.exec(applyPaletteLua(spritePath(args.file), ramp), { mutating: true });
+      if (!r.ok) return fail(r.error ?? "palette application failed");
+      return json({ ramp, appliedTo: args.file, ...(r.data ?? {}) });
     },
   },
   {
@@ -154,13 +187,12 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     name: "quantize_palette",
     domain: "palette_ext",
     description:
-      "Snap opaque pixels to palette colors. By default uses squared-RGB nearest color with no dithering. " +
-      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra, riemersma) or space='oklab'/'ciede2000' to run the C++ fxd.map_palette " +
-      "kernel (perceptual OkLab or CIEDE2000 matching, serpentine error diffusion, Bayer dithering, or Riemersma Hilbert-curve balanced " +
-      "dithering that preserves fine structures without hue/mean drift; transparent pixels are kept). " +
-      "In OkLab mode lweight defaults to 0.35 so bright saturated hues are not washed out to grey/white on sparse palettes " +
-      "(pass lweight=1 for classic unweighted OkLab distance). space='ciede2000' uses exact CIEDE2000 delta-E over a 16-candidate OkLab shortlist " +
-      "(lweight is ignored there; strong on blue/purple and near-neutral hue fidelity). Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
+      "Snap opaque pixels to palette colors. Default: squared-RGB nearest, no dither. " +
+      "dither (bayer/fs/jjn/atkinson/stucki/burkes/sierra/riemersma) or space='oklab'/'ciede2000' runs the C++ fxd.map_palette kernel " +
+      "(OkLab or CIEDE2000 matching; serpentine error diffusion; Bayer; Riemersma Hilbert dither; transparent pixels kept). " +
+      "OkLab lweight defaults to 0.35 so saturated hues are not washed to grey (1 = classic). " +
+      "ciede2000 is exact delta-E over a 16-candidate OkLab shortlist (ignores lweight). " +
+      "Inapplicable mode options error instead of being ignored. Run after apply_palette_preset/set_palette to conform existing art.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -181,6 +213,23 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       const file = spritePath(args.file);
       const dither = args.dither ?? "none";
       const space = args.space ?? (dither === "none" ? "rgb" : "oklab");
+      const diffuseKernels = new Set(["fs", "jjn", "atkinson", "stucki", "burkes", "sierra"]);
+      // Mode-specific options used to be silently dropped; fail loudly instead.
+      if (args.amount !== undefined && dither !== "bayer") {
+        return fail("quantize_palette: amount only applies with dither='bayer'.");
+      }
+      if (args.riemersma_queue !== undefined && dither !== "riemersma") {
+        return fail("quantize_palette: riemersma_queue only applies with dither='riemersma'.");
+      }
+      if (args.clamp_error !== undefined && !diffuseKernels.has(dither)) {
+        return fail("quantize_palette: clamp_error only applies to error-diffusion kernels (fs, jjn, atkinson, stucki, burkes, sierra).");
+      }
+      if (args.serpentine !== undefined && !diffuseKernels.has(dither)) {
+        return fail("quantize_palette: serpentine only applies to error-diffusion kernels (fs, jjn, atkinson, stucki, burkes, sierra).");
+      }
+      if (args.lweight !== undefined && space !== "oklab") {
+        return fail("quantize_palette: lweight only applies with space='oklab'.");
+      }
       const legacyNearest = dither === "none" && space === "rgb";
       const startFrame = args.start_frame ?? 1;
       const endFrameLua = args.end_frame !== undefined ? String(args.end_frame) : "#spr.frames";

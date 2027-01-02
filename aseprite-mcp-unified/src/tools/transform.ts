@@ -1,6 +1,7 @@
-import { basename, dirname, extname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
-import { bodyResult, type ToolDef } from "./registry.js";
+import { bodyResult, fail, type ToolDef } from "./registry.js";
 import { luaOpen, spritePath } from "./common.js";
 import { luaEscape, luaPath } from "../core/security.js";
 
@@ -100,8 +101,8 @@ ok_result({ rotated = ${args.angle} })
       "Rotate pixel art by any angle without color blending (C++ fxd kernels, pure pixel selection -- output non-transparent colors are exact input colors). " +
       "algo='rotsprite' (default, Scale2x 8x supersample + nearest subpixel selection, best line/cluster preservation), 'shear' (integer 3-shear, cleanest for small angles -12..12), or 'nearest'. " +
       "Default rotates one layer/frame cel in place on `file` (expand=false keeps canvas size). " +
-      "When `directions` (2..64) is given, bakes N evenly spaced rotation angles into a horizontal spritesheet of uniform cells saved to `output` (original file untouched). " +
-      "When `symmetry='mirror4'` is given, bakes [base, flipH, flipV, flipHV] quadrants (useful for isometric props/tiles) into a 4-column spritesheet. Never modifies rotate_layer.",
+      "When `directions` (2..64) is given, bakes N evenly spaced rotation angles into a horizontal spritesheet of uniform cells saved to `output` (original file untouched; refuses to replace an existing output unless overwrite=true). " +
+      "When `symmetry='mirror4'` is given, bakes [base, flipH, flipV, flipHV] quadrants (useful for isometric props/tiles) into a 4-column spritesheet (mutually exclusive with directions). Never modifies rotate_layer.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -109,10 +110,11 @@ ok_result({ rotated = ${args.angle} })
       frame: frameArg,
       angle: z.number().min(-100000).max(100000).optional().describe("Base clockwise angle in degrees (default 0; in directions mode each direction i uses angle + i*360/directions; in mirror4 mode pre-rotates base before mirroring)"),
       algo: z.enum(["rotsprite", "shear", "nearest"]).default("rotsprite").describe("Rotation kernel: 'rotsprite' (default, 8x Scale2x pixel-art supersampling), 'shear' (Paeth integer 3-shear), or 'nearest' (raw nearest neighbor)"),
-      expand: z.boolean().default(false).describe("In-place single-cel mode only: false (default) keeps original cel width/height and adjusts cel position around center; true expands cel to the rotated bounding box (bake modes always use uniform non-clipping cells)"),
-      directions: z.number().int().min(2).max(64).optional().describe("Bake N rotation directions into a horizontal spritesheet saved to output instead of editing the source sprite in place (2..64; original file is not modified)"),
-      symmetry: z.enum(["none", "mirror4"]).default("none").describe("'none' (default): use angle/directions; 'mirror4': bake 4 quadrant mirror variants [base, flipH, flipV, flipHV] into a 4-column horizontal spritesheet (great for isometric props)"),
-      output: z.string().optional().describe("Destination image path for spritesheet bake modes (.png recommended). Default: <source_base>_dirs<N>.png or <source_base>_mirror4.png next to source file"),
+      expand: z.boolean().optional().describe("In-place single-cel mode only (rejected in bake modes): false (default) keeps original cel width/height and adjusts cel position around center; true expands cel to the rotated bounding box (bake modes always use uniform non-clipping cells)"),
+      directions: z.number().int().min(2).max(64).optional().describe("Bake N rotation directions into a horizontal spritesheet saved to output instead of editing the source sprite in place (2..64; original file is not modified; mutually exclusive with symmetry='mirror4')"),
+      symmetry: z.enum(["none", "mirror4"]).default("none").describe("'none' (default): use angle/directions; 'mirror4': bake 4 quadrant mirror variants [base, flipH, flipV, flipHV] into a 4-column horizontal spritesheet (great for isometric props; mutually exclusive with directions)"),
+      output: z.string().optional().describe("Destination image path for spritesheet bake modes (.png recommended; rejected in in-place mode). Default: <source_base>_dirs<N>.png or <source_base>_mirror4.png next to source file"),
+      overwrite: z.boolean().optional().describe("Bake modes only: allow replacing an existing output file (default false: fail if output exists)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -121,27 +123,47 @@ ok_result({ rotated = ${args.angle} })
       const symmetry = args.symmetry ?? "none";
       const directions = args.directions;
       const isBake = symmetry === "mirror4" || directions !== undefined;
+      if (symmetry === "mirror4" && directions !== undefined) {
+        return fail("rotate_pixels: pass either symmetry='mirror4' or directions, not both (mirror4 always bakes 4 mirrored quadrants).");
+      }
+      if (isBake && args.expand !== undefined) {
+        return fail("rotate_pixels: expand only applies to in-place rotation (bake modes always use uniform expanded cells).");
+      }
+      if (!isBake && args.output !== undefined) {
+        return fail("rotate_pixels: output only applies with directions or symmetry='mirror4' (in-place mode edits the `file` sprite itself).");
+      }
+      if (!isBake && args.overwrite !== undefined) {
+        return fail("rotate_pixels: overwrite only applies to bake modes (directions / symmetry='mirror4').");
+      }
       const variantCount = symmetry === "mirror4" ? 4 : (directions ?? 4);
       const baseName = basename(file, extname(file));
       const outAbs = args.output
         ? spritePath(args.output)
         : join(dirname(file), symmetry === "mirror4" ? `${baseName}_mirror4.png` : `${baseName}_dirs${variantCount}.png`);
+      if (isBake) {
+        if (resolve(outAbs) === resolve(file)) {
+          return fail("rotate_pixels: output must differ from the source sprite file (the source is never overwritten by bake modes).");
+        }
+        if (existsSync(outAbs) && !args.overwrite) {
+          return fail(`Output already exists: ${outAbs}`, ["Pass overwrite: true to replace it", "Choose a different output path"]);
+        }
+      }
       const fnName = algo === "shear" ? "fxd.rotate_shear" : (algo === "nearest" ? "fxd.rotate_nearest" : "fxd.rotsprite");
 
       const body = `
 ${luaOpen(file)}
 if type(fxd) ~= "table" or type(${fnName}) ~= "function" then error("${fnName} is not available in this Aseprite build") end
 local layer = ${args.layer ? `find_layer(spr, "${luaEscape(args.layer)}")` : `app.activeLayer or spr.layers[1]`}
-if not layer then error("Layer not found") end
+if not layer then error("Layer not found${args.layer ? ": " + luaEscape(args.layer) : ""}") end
 if layer.isGroup then
-  layer = nil
+  ${args.layer ? `error("Layer is a group (holds no cels): ${luaEscape(args.layer)}")` : `layer = nil
   local function firstImage(ls)
     for _, l in ipairs(ls) do
       if not l.isGroup and not l.isTilemap then layer = l return end
       if l.isGroup then firstImage(l.layers) if layer then return end end
     end
   end
-  firstImage(spr.layers)
+  firstImage(spr.layers)`}
 end
 if not layer or layer.isGroup then error("No non-group image layer found") end
 local frame_idx = ${args.frame ?? 1}
@@ -187,7 +209,7 @@ if not ${isBake ? "true" : "false"} then
     cel.position = newPos
   end)
   save(spr)
-  ok_result({ width = out.width, height = out.height, angle = angleArg, algo = "${algo}", baked = false, frame = frame_idx })
+  ok_result({ width = out.width, height = out.height, angle = angleArg, algo = "${algo}", baked = false, frame = frame_idx, layer = layer.name })
 else
   local cellW, cellH = 0, 0
   local count
@@ -234,7 +256,7 @@ else
   if not okSave or not app.fs.isFile(outPath) then error("Spritesheet saveAs failed: " .. outPath) end
   ok_result({ output = outPath, directions = count, count = count, cellWidth = cellW, cellHeight = cellH,
               width = cellW * count, height = cellH, pivotX = math.floor(cellW / 2), pivotY = math.floor(cellH / 2),
-              angle = angleArg, algo = "${algo}", symmetry = "${symmetry}", baked = true })
+              angle = angleArg, algo = "${algo}", symmetry = "${symmetry}", baked = true, layer = layer.name })
 end
 `;
       return bodyResult(ctx, body, { mutating: true });

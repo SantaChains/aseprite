@@ -1838,3 +1838,23 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   8. **保留不改为默认的设计**：`pixel_map` 的 `.`/空格仍是「保持原样」（擦除走 `#00000000`），已在描述中写明；单帧 65536 像素、调色板键 91 色属 Aseprite/语法硬约束（超限返回 `omittedColors`/`truncated`）。
 - **静态门禁与踩坑**：core `tools/list` 从 34435 B 涨到 34588 B（预算 35000 B，描述文本多处压缩才过线）；Lua 模板引用 `_G` 新增标记必须 `rawget(_G, "__mcp_worker")`，否则 luacheck W113 未定义全局；`_G.<name> =` 导出须加入 `scripts/static-check.mjs` 的 `ALLOWED_GLOBALS`；`pixel_map` 内 `matrixRows` 等字段保持原字段名兼容。
 - **验证**：单测新增 `test/unit/pixelmap-ergonomics-fixes.test.ts` 10 项（含 `gridToPixelMap` 两布局同色集键一致、91 色无 `omittedColors`、`strictColors` 在事务之前、`save=false` 脚本结构、live 快照 `saveCopyAs`+清理+`source`、`from_disk` 不调 exec）；真机 e2e 新增 `test/e2e/pixelmap-fixes.e2e.test.ts` 5 项（越界/擦除统计、`strictColors` 不落笔、worker `save:false` 延迟写盘与 process 报错、`read_pixels` 确定性键序、相对 `rowsFile`）。`npm run check` 全绿：`params 530`、core 27 工具 34588 B、Luacheck 210 文件 0 告警、44 文件 327 用例（含真机 e2e）。注：`aseprite-mcp.exe` 未重打包（旧 exe 进程锁定），需释放锁后 `npm run compile`。
+
+### 2027-01-02（第二轮隐式行为审计）：静默忽略/静默截断/静默覆写参数全面改为显式报错或回传（已修复）
+
+- 范围：对 `aseprite-mcp-unified` 全部 91 个工具做第二轮「隐式行为」排查，共修 14 类，原则：参数被忽略→报错；像素被裁→计数回传；旧输出可能蒙混→先删陈旧输出再做存在性与 >0 字节校验；状态被改动→回传实际生效对象（layer/frame）。
+  1. **`draw_pixels`**：越界像素原来静默丢弃。现 `symmetry` 共享 `put()` 统计边界，返回 `drawn`（实际落笔）与 `outOfBounds`（越界数，为 0 时省略）。
+  2. **`draw_line`**：thickness=1 的 Bresenham 分支改为 `put()` 统计，返回 `drawn` + `outOfBounds`；thickness>1 走原生 brush，估算 `pad=ceil(thick/2)` 计算包围盒越界，返回 `clipped:boolean`。`draw_rectangle`/`draw_circle` 同样按 `pad`（fill 时 0）返回 `clipped`。
+  3. **`add_layer`/`set_layer_properties`**：层名是后续定位键，新建同名层或改名为已存在层原来静默创建/改名。现 `add_layer` 已存在同名直接 error("Layer already exists")（含默认名 `Layer`/Aseprite 自动 `Layer 1` 冲突场景）；`set_layer_properties.newName` 撞其他层 error("Another layer already exists")（改回自身名字允许）。
+  4. **`set_tag` direction 省略**：原 schema `.default("forward")` 导致更新已有 tag 时省略 direction 会被静默改回 forward。现改为 optional 无默认：新建时回退 `AniDir.FORWARD`，更新时仅当显式传入才改；返回附 `direction` 实际值。
+  5. **`interpolate_frames`**：`frame_a >= frame_b`（含相等/反向）原来会生成垃圾帧。现 handler 直接 fail("frame_b must be greater than frame_a")。
+  6. **`extract_palette`**：`varbox/median` 原依赖 `app.activeLayer`/`app.activeFrame` 的旧激活状态，batch worker 里采样对象随机。现新增可选 `layer`（校验存在且非 group，省略时回退顶层图像层并跳过 group）与 `frame`（默认 active frame/首个有 cel 的帧，越界 error），结果回传实际 `layer`/`frame`；`method='native'` 传 `layer`/`frame` 显式 fail（原生 ColorQuantization 不用它们）。
+  7. **`quantize_palette`**：不适用于所选模式的参数（`amount` 仅 bayer；`riemersma_queue` 仅 riemersma；`clamp_error`/`serpentine` 仅误差扩散核；`lweight` 仅 space='oklab'；ciede2000 忽略 lweight）原来静默丢弃，现全部 fail。
+  8. **`set_palette`/`apply_palette_preset`/`lospec_import`/`color_ramp`（共享 `applyPaletteLua`）**：resize+setColor+setPalette 包进单一 `app.transaction`；INDEXED 缩小调色板不重映射像素索引，残留越界索引原静默（渲染成垃圾/透明）。现遍历所有图像层 cel 统计 `getPixel >= #p` 回传 `outOfRangePixels` 并在 `warning` 追加说明（lospec/ramp 结果也合并该字段，之前被丢弃）。
+  9. **`create_sprite` background 填充**：原用 `img:putPixel(Color)` 在 INDEXED/GRAY 下走全局调色板索引写错色（与 `pixel_map` 同类坑）。现经 `pset()` 按精灵自身调色板映射。
+  10. **`rotate_pixels`**：`symmetry='mirror4'` 与 `directions` 同时传（原静默取 mirror4）→ fail；bake 模式传 `expand` / in-place 模式传 `output` 或 `overwrite` → fail；bake 输出与源文件相同 → fail；bake 输出已存在且 `overwrite` 非 true → fail（新增 `overwrite` 布尔参数，默认拒覆写）；`layer` 指向 group 时不再静默回退，直接 error；找不到层附层名。结果新增 `layer` 回传实际旋转层。`expand`/`overwrite` 去掉了 `default(false)` 以便区分「未传」。
+  11. **`export_image`**：live 内存合成分支仅对 png 生效，其他格式（gif/webp 等）改走 `resolveCliFile` CLI 路径并 `finally` 清理，返回 `source`；非 png 不再误走内存 PNG 分支。
+  12. **`export_spritesheet` / `export_tag` / `export_godot`**：CLI 调用前先删除陈旧输出（删不掉则 fail），校验存在且 `size > 0`，防「CLI 静默无输出但旧文件通过检查」。`export_tag` sheet 模式补上 `--scale`（原静默 1x）；`export_godot` 描述明确 tag 反向/乒乓方向不会写入 SpriteFrames（一律正序循环）。
+  13. **`draw_on_tile` / `get_tile_at`**：draw 越界像素原静默丢，现返回 `drawn` 与 `out_of_bounds`，且按 `colorMode ~= RGB` 用 `pixel_value` 映射（INDEXED 瓦片不再写错色）；`get_tile_at` 网格列/行越界原返回 tile 0 且不说明，现返回 `{outOfBounds:true, tile_index:0}`。
+  14. **`copy_layers_between_sprites`**：`create_missing_frames=false` 时超出目标帧数的源 cel 被静默丢弃、`replace=false` 时被占据的 cel 静默跳过。现返回 `skipped` 与 `dropped_frames` 计数（及 `target_frames`）；`tween_cel_position`/`tween_cel_opacity`/`oscillate_cel_position`/`set_cel_position` 同步返回 `written`/`skipped`（空 cel 跳过计数）。
+- **静态门禁与踩坑**：新增参数使 core `tools/list` 一度到 35240 B 超 35000 B 预算；压缩 `pixel_map`/`fill_area`/`view_sprite`/`export_image`/`quantize_palette` 描述后 **34997/35000 B** 过线（仅余 3 B，后续加 core 参数必须先腾空间）。参数总数 **530 → 533**。
+- **验证**：`npm run check` 全绿：typecheck（含 test + strict-core）、static-check（params 533，0 缺 describe）、Luacheck 194 文件 0 告警、oxlint `--deny-warnings`、Vitest 46 文件 345 用例（新增 `test/unit/implicit-behaviors.test.ts` 6 项 + 真机 `test/e2e/implicit-behaviors.e2e.test.ts` 12 项，覆盖上列修复）。

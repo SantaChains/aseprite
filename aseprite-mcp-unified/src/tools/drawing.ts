@@ -89,7 +89,7 @@ function rejectUnknownKeys(obj: Record<string, unknown>, allowed: readonly strin
 export const drawingTools: ToolDef[] = [
   {
     name: "draw_pixels",
-    description: "Set individual exact pixels [x, y, color]. For many pixels prefer pixel_map (far fewer tokens).",
+    description: "Set individual exact pixels [x, y, color]. For many pixels prefer pixel_map (far fewer tokens). Off-canvas pixels are skipped and counted in outOfBounds.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -106,24 +106,30 @@ export const drawingTools: ToolDef[] = [
       const symLua = !sym
         ? ""
         : sym === "xy"
-          ? `local mx, my = spr.width - 1 - p[1], spr.height - 1 - p[2]
-    pset(img, mx, my, p[3]); pset(img, p[1], my, p[3]); pset(img, mx, p[2], p[3])`
+          ? `put(spr.width - 1 - p[1], spr.height - 1 - p[2], p[3]); put(spr.width - 1 - p[1], p[2], p[3]); put(p[1], spr.height - 1 - p[2], p[3])`
           : sym === "x"
-            ? `pset(img, spr.width - 1 - p[1], p[2], p[3])`
-            : `pset(img, p[1], spr.height - 1 - p[2], p[3])`;
+            ? `put(spr.width - 1 - p[1], p[2], p[3])`
+            : `put(p[1], spr.height - 1 - p[2], p[3])`;
       const body = `
 ${luaOpen(file)}
 ${targetLua(args)}
 local pts = ${pts}
+local written, clipped = 0, 0
+local function put(x, y, c)
+  if x >= 0 and y >= 0 and x < img.width and y < img.height then pset(img, x, y, c); written = written + 1
+  else clipped = clipped + 1 end
+end
 app.transaction(function()
   for _, p in ipairs(pts) do
-    pset(img, p[1], p[2], p[3])
+    put(p[1], p[2], p[3])
     ${symLua}
   end
   commit_img()
 end)
 save(spr)
-ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
+local out = { drawn = written, symmetry = "${args.symmetry}" }
+if clipped > 0 then out.outOfBounds = clipped end
+ok_result(out)
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -133,12 +139,11 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
     description:
       "Token-efficient drawing: single-char palette keys + one string per pixel row (.aseprite or single-frame .png). " +
       "'.' and space leave pixels unchanged (NOT erase; map a key to '#00000000' to erase). " +
-      'Example: palette {"k":"#222034","y":"#fbf236"}, rows ["..kk..",".kyyk.","kyyyyk"]. ' +
-      "Any single Unicode char works as a key. Repeat parts via stamps + place [name,x,y,flip]. " +
+      "Repeat parts via stamps + place [name,x,y,flip]. " +
       "Large inputs: rowsFile (text lines), jsonFile (JSON; may contain rowsFile relative to the JSON dir), " +
       "or frames:[{frame,rows}] for multi-frame draws in ONE transaction/save. " +
-      "Caps: 65536 pixels/frame, 131072/call. drawn = actual in-bounds writes (including erase cells; see erased/outOfBounds); '.'/space never count. " +
-      "Check matrixRows/matrixCols vs spriteWidth/spriteHeight for dropped rows. " +
+      "Caps: 65536 pixels/frame, 131072/call. drawn = actual in-bounds writes (incl. erase cells; erased/outOfBounds); '.'/space never count. " +
+      "Compare matrixRows/matrixCols with sprite size for dropped rows. " +
       "INDEXED sprites: out-of-palette colors snap to nearest entry and report snappedColors/paletteWarning (strictColors=true errors before writing).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
@@ -414,7 +419,7 @@ local OX, OY = -CX, -CY`;
   },
   {
     name: "draw_line",
-    description: "Draw a line. thickness=1 uses a pixel-perfect Bresenham stroke; thicker uses Aseprite's native brush.",
+    description: "Draw a line. thickness=1 is a Bresenham stroke (reports drawn pixel count + outOfBounds); thicker uses the native brush (reports clipped=true when the span leaves the canvas).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -436,9 +441,14 @@ local x0,y0,x1,y1 = ${args.x1},${args.y1},${args.x2},${args.y2}
 local dx=math.abs(x1-x0); local sx=x0<x1 and 1 or -1
 local dy=-math.abs(y1-y0); local sy=y0<y1 and 1 or -1
 local err=dx+dy
+local written, clipped = 0, 0
+local function put(x, y)
+  if x >= 0 and y >= 0 and x < img.width and y < img.height then pset(img, x, y, c); written = written + 1
+  else clipped = clipped + 1 end
+end
 app.transaction(function()
   while true do
-    pset(img,x0,y0,c)
+    put(x0, y0)
     if x0==x1 and y0==y1 then break end
     local e2=2*err
     if e2>=dy then err=err+dy; x0=x0+sx end
@@ -447,17 +457,23 @@ app.transaction(function()
   commit_img()
 end)
 save(spr)
-ok_result({ drawn = true })
+local out = { drawn = written }
+if clipped > 0 then out.outOfBounds = clipped end
+ok_result(out)
 `;
       } else {
+        const pad = Math.ceil(thick / 2);
+        const minX = Math.min(args.x1, args.x2) - pad, maxX = Math.max(args.x1, args.x2) + pad;
+        const minY = Math.min(args.y1, args.y2) - pad, maxY = Math.max(args.y1, args.y2) + pad;
         body = `
 ${luaOpen(file)}
 ${activeLua(args)}
+local clipped = ${minX} < 0 or ${minY} < 0 or ${maxX} >= spr.width or ${maxY} >= spr.height
 app.transaction(function()
   app.useTool{ tool="line", color=${luaColor(args.color ?? "#000000")}, brush=Brush{ size=${thick} }, points={ Point(${args.x1},${args.y1}), Point(${args.x2},${args.y2}) } }
 end)
 save(spr)
-ok_result({ drawn = true })
+ok_result({ drawn = true, clipped = clipped })
 `;
       }
       return bodyResult(ctx, body, { mutating: true });
@@ -465,7 +481,7 @@ ok_result({ drawn = true })
   },
   {
     name: "draw_rectangle",
-    description: "Draw a rectangle via Aseprite's native tool. Two inclusive corners (x,y) and (x+width-1, y+height-1).",
+    description: "Draw a rectangle via Aseprite's native tool. Inclusive corners (x,y)-(x+width-1,y+height-1); clipped=true when the box extends past the canvas.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -478,21 +494,23 @@ ok_result({ drawn = true })
       const file = spritePath(args.file);
       const tool = args.fill ? "filled_rectangle" : "rectangle";
       const x2 = args.x + args.width - 1, y2 = args.y + args.height - 1;
+      const pad = args.fill ? 0 : Math.ceil((args.thickness ?? 1) / 2);
       const body = `
 ${luaOpen(file)}
 ${activeLua(args)}
+local clipped = ${args.x - pad} < 0 or ${args.y - pad} < 0 or ${x2 + pad} >= spr.width or ${y2 + pad} >= spr.height
 app.transaction(function()
   app.useTool{ tool="${tool}", color=${luaColor(args.color ?? "#000000")}, brush=Brush{ size=${args.thickness ?? 1} }, points={ Point(${args.x},${args.y}), Point(${x2},${y2}) } }
 end)
 save(spr)
-ok_result({ drawn = true })
+ok_result({ drawn = true, clipped = clipped })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
     name: "draw_circle",
-    description: "Draw a circle/ellipse via Aseprite's native tool, from bounding-box corners.",
+    description: "Draw a circle/ellipse via Aseprite's native tool, from bounding-box corners; clipped=true when the bounds extend past the canvas.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -505,14 +523,16 @@ ok_result({ drawn = true })
       const file = spritePath(args.file);
       const tool = args.fill ? "filled_ellipse" : "ellipse";
       const r = args.radius;
+      const pad = args.fill ? 0 : Math.ceil((args.thickness ?? 1) / 2);
       const body = `
 ${luaOpen(file)}
 ${activeLua(args)}
+local clipped = ${args.cx - r - pad} < 0 or ${args.cy - r - pad} < 0 or ${args.cx + r + pad} >= spr.width or ${args.cy + r + pad} >= spr.height
 app.transaction(function()
   app.useTool{ tool="${tool}", color=${luaColor(args.color ?? "#000000")}, brush=Brush{ size=${args.thickness ?? 1} }, points={ Point(${args.cx - r},${args.cy - r}), Point(${args.cx + r},${args.cy + r}) } }
 end)
 save(spr)
-ok_result({ drawn = true })
+ok_result({ drawn = true, clipped = clipped })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -520,9 +540,8 @@ ok_result({ drawn = true })
   {
     name: "fill_area",
     description: "Paint-bucket flood fill at (x, y) with optional tolerance and contiguous flag. " +
-      "Guarded: the fill is diffed pixel-by-pixel afterwards; when it changed more than max_pixels " +
-      "(default: the whole canvas area) the cel is rolled back and the tool reports rolled_back=true " +
-      "instead of silently flooding an unbounded region.",
+      "Guarded: the fill is diffed afterwards; when more than max_pixels changed (default: whole canvas area) " +
+      "the cel is rolled back and reports rolled_back=true instead of silently flooding an unbounded region.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,

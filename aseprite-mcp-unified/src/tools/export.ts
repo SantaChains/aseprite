@@ -53,8 +53,8 @@ export const exportTools: ToolDef[] = [
   {
     name: "export_image",
     description:
-      "Export the sprite to PNG/GIF/etc. Format follows the output extension. Optional integer upscale. " +
-      "Live mode exports the open editor's in-memory canvas (including unsaved edits); otherwise (or from_disk=true) runs CLI on the disk file.",
+      "Export the sprite to PNG/GIF/etc; format follows the output extension. Optional integer upscale. " +
+      "Live mode exports the in-memory canvas (PNG composite; other formats: CLI on a live snapshot); otherwise (or from_disk=true) uses the disk file via CLI.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -68,10 +68,10 @@ export const exportTools: ToolDef[] = [
       const output = resolveUserPath(args.output);
       const ext = output.toLowerCase().split(".").pop() ?? "";
       const frame = args.frame ?? 1;
-      // Live mode: CLI export reads the stale on-disk file and silently drops
-      // unsaved canvas edits while returning success. When this sprite is open
-      // in the editor, composite it in memory and Image:saveAs directly.
-      if (!args.from_disk && ctx.backend.kind === "live") {
+      // Live PNG: composite in memory (Image:saveAs) so unsaved canvas edits
+      // are included. Other live formats (GIF animation etc.) must go through
+      // the CLI, which needs a file: run it on a saveCopyAs snapshot below.
+      if (!args.from_disk && ctx.backend.kind === "live" && ext === "png") {
         const scale = args.scale ?? 1;
         const body = `
 local target = nil
@@ -98,36 +98,42 @@ end
           return json(r.data);
         }
       }
-      const cliArgs = ["-b", file];
-      // Aseprite CLI options apply in order: "--scale" resizes sprites opened
-      // BEFORE it. Placing it after --save-as silently writes a 1x image.
-      if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
-      // Static formats export one image. --frame-range must precede
-      // --save-as, otherwise multi-frame sprites write frame-numbered files.
-      // This build's frame indexing is 0-based: "1,1" points past the last
-      // frame and silently exports a blank image.
-      if (ext !== "gif" || args.frame !== undefined) cliArgs.push("--frame-range", `${frame - 1},${frame - 1}`);
-      cliArgs.push("--save-as", output);
-      // B58: never rely on mtimeMs increasing to detect overwrite (coarse fs
-      // timestamps or same-tick overwrites false-fail). Remove stale output
-      // first and verify a fresh non-empty file exists afterwards.
-      if (resolve(output) === resolve(file)) {
-        return fail("Export output path must differ from the source sprite file.");
-      }
+      const src = await resolveCliFile(ctx, file, { fromDisk: args.from_disk, label: "image" });
+      if (!src.ok) return fail(src.error);
       try {
-        if (existsSync(output)) unlinkSync(output);
-      } catch (err) {
-        return fail(`Cannot remove previous export output at ${output}: ${(err as Error).message}`);
-      }
-      try {
-        await ctx.backend.cli(cliArgs);
-        // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame range).
-        if (!existsSync(output) || statSync(output).size <= 0) {
-          return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
+        const cliArgs = ["-b", src.file];
+        // Aseprite CLI options apply in order: "--scale" resizes sprites opened
+        // BEFORE it. Placing it after --save-as silently writes a 1x image.
+        if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
+        // Static formats export one image. --frame-range must precede
+        // --save-as, otherwise multi-frame sprites write frame-numbered files.
+        // This build's frame indexing is 0-based: "1,1" points past the last
+        // frame and silently exports a blank image.
+        if (ext !== "gif" || args.frame !== undefined) cliArgs.push("--frame-range", `${frame - 1},${frame - 1}`);
+        cliArgs.push("--save-as", output);
+        // B58: never rely on mtimeMs increasing to detect overwrite (coarse fs
+        // timestamps or same-tick overwrites false-fail). Remove stale output
+        // first and verify a fresh non-empty file exists afterwards.
+        if (resolve(output) === resolve(file)) {
+          return fail("Export output path must differ from the source sprite file.");
         }
-        return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }), source: "disk" });
-      } catch (err) {
-        return fail(`Export failed: ${(err as Error).message}`, ["Check the output directory exists", "For GIF ensure the sprite has frames"]);
+        try {
+          if (existsSync(output)) unlinkSync(output);
+        } catch (err) {
+          return fail(`Cannot remove previous export output at ${output}: ${(err as Error).message}`);
+        }
+        try {
+          await ctx.backend.cli(cliArgs);
+          // Aseprite exits 0 even when it writes nothing (e.g. a bogus frame range).
+          if (!existsSync(output) || statSync(output).size <= 0) {
+            return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
+          }
+          return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }), source: src.source });
+        } catch (err) {
+          return fail(`Export failed: ${(err as Error).message}`, ["Check the output directory exists", "For GIF ensure the sprite has frames"]);
+        }
+      } finally {
+        src.cleanup();
       }
     },
   },
@@ -149,15 +155,24 @@ end
       const output = resolveUserPath(args.output);
       const src = await resolveCliFile(ctx, file, { fromDisk: args.from_disk, label: "sheet" });
       if (!src.ok) return fail(src.error);
+      const dataPath = args.data ? resolveUserPath(args.data) : undefined;
+      // Remove stale outputs first: otherwise a CLI that silently wrote nothing
+      // would still pass the existsSync checks below with last run's file.
+      for (const p of [output, dataPath]) {
+        if (!p) continue;
+        try { if (existsSync(p)) unlinkSync(p); } catch (err) {
+          return fail(`Cannot remove previous output at ${p}: ${(err as Error).message}`);
+        }
+      }
       const cliArgs = ["-b", src.file, "--sheet", output, "--sheet-type", args.type ?? "horizontal"];
-      if (args.data) cliArgs.push("--data", resolveUserPath(args.data), "--format", "json-array");
+      if (dataPath) cliArgs.push("--data", dataPath, "--format", "json-array");
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
         await ctx.backend.cli(cliArgs);
-        if (!existsSync(output)) {
+        if (!existsSync(output) || statSync(output).size <= 0) {
           return fail(`Spritesheet export produced no output at ${output}`, ["Check that the file on disk exists and layer visibility/frame range are valid"]);
         }
-        if (args.data && !existsSync(resolveUserPath(args.data))) {
+        if (dataPath && (!existsSync(dataPath) || statSync(dataPath).size <= 0)) {
           return fail(`Spritesheet metadata was not written: ${args.data}`);
         }
         return json({ sheet: output, type: args.type ?? "horizontal", data: args.data ?? null, source: src.source });
@@ -270,7 +285,22 @@ error("Tag not found: ${luaEscape(args.tag)}")
       // the CLI's --frame-range is 0-based in this build.
       const cliArgs = ["-b", src.file, "--frame-range", `${from - 1},${to - 1}`];
       const frameCount = to - from + 1;
+      // Expected output paths: remove any stale copies first so a CLI no-op
+      // cannot pass the existsSync checks with a previous run's files.
+      const expected = frameCount === 1
+        ? [output]
+        : Array.from({ length: frameCount }, (_, i) => output.replace(/\.png$/i, `${i + 1}.png`));
+      const targets = args.mode === "sheet" ? [output] : expected;
+      for (const p of targets) {
+        try { if (existsSync(p)) unlinkSync(p); } catch (err) {
+          src.cleanup();
+          return fail(`Cannot remove previous export output at ${p}: ${(err as Error).message}`);
+        }
+      }
       if (args.mode === "sheet") {
+        // --scale resizes loaded sprites before the deferred sheet export, so
+        // it applies to sheet mode too (previously silently ignored there).
+        if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
         cliArgs.push("--sheet", output, "--sheet-type", "horizontal");
       } else {
         // Per-frame --save-as appends a 1-based sequence number over the
@@ -285,7 +315,7 @@ error("Tag not found: ${luaEscape(args.tag)}")
       try {
         await ctx.backend.cli(cliArgs);
         if (args.mode === "sheet") {
-          if (!existsSync(output)) {
+          if (!existsSync(output) || statSync(output).size <= 0) {
             return fail(`Tag export produced no output at ${output}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
           }
           return json({
@@ -293,14 +323,13 @@ error("Tag not found: ${luaEscape(args.tag)}")
             output, source: src.source,
           });
         }
-        const firstOut = frameCount === 1 ? output : output.replace(/\.png$/i, "1.png");
-        const lastOut = frameCount === 1 ? output : output.replace(/\.png$/i, `${frameCount}.png`);
-        if (!existsSync(firstOut) || !existsSync(lastOut)) {
-          return fail(`Tag export produced no output at ${firstOut}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
+        const missing = expected.find((p) => !existsSync(p) || statSync(p).size <= 0);
+        if (missing) {
+          return fail(`Tag export produced no output at ${missing}`, ["The on-disk file may not contain this tag/range — save the sprite first if the tag was just created in live mode"]);
         }
         return json({
           tag: args.tag, from, to, mode: args.mode, frames: frameCount,
-          output: firstOut, source: src.source,
+          output: expected[0], source: src.source,
         });
       } catch (err) {
         return fail(`Tag export failed: ${(err as Error).message}`);
@@ -478,7 +507,8 @@ ok_result(out)
       "drop into a Godot project root. In live mode an open sprite is snapshotted from memory (including unsaved edits) unless from_disk=true; otherwise CLI reads the disk file. " +
       "Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
       "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame). " +
-      "Uses a horizontal sheet (not packed) so frame order stays deterministic; the PNG path in .tres is res://<basename>.",
+      "Uses a horizontal sheet (not packed) so frame order stays deterministic; the PNG path in .tres is res://<basename>. " +
+      "Tag playback direction (reverse/pingpong) is not encoded in SpriteFrames: every animation loops forward over the tag frames.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -510,6 +540,11 @@ ok_result({ frames = #spr.frames, tags = tags })
       try {
         const sheetPath = output.replace(/\.tres$/i, "") + ".png";
         const dataTmp = output + ".frames.json";
+        // Remove stale sheet/data first so a silent CLI no-op cannot pass the
+        // existence checks below using a previous run's files.
+        for (const p of [sheetPath, dataTmp]) {
+          try { if (existsSync(p)) unlinkSync(p); } catch { /* best effort */ }
+        }
         // Horizontal sheet (not packed): packed packing reorders/merges duplicate
         // frames, breaking the 1:1 source-frame -> rect index mapping below.
         const cliArgs = ["-b", src.file, "--sheet", sheetPath, "--sheet-type", "horizontal", "--data", dataTmp, "--format", "json-array"];
@@ -519,7 +554,7 @@ ok_result({ frames = #spr.frames, tags = tags })
         } catch (err) {
           return fail(`Spritesheet export failed: ${(err as Error).message}`);
         }
-        if (!existsSync(sheetPath)) {
+        if (!existsSync(sheetPath) || statSync(sheetPath).size <= 0) {
           try { unlinkSync(dataTmp); } catch { /* ignore */ }
           return fail(`Spritesheet PNG was not written at ${sheetPath}`);
         }

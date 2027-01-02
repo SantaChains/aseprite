@@ -33,6 +33,7 @@ function celLoopLua(args: {
   return `
 ${celRangeLua(args)}
 if source_idx < 1 or source_idx > #spr.frames then error("Source frame out of range") end
+local __written, __skipped = 0, 0
 app.transaction(function()
   for fi = start_idx, end_idx do
     local frame = spr.frames[fi]
@@ -50,7 +51,10 @@ app.transaction(function()
       end
     end
     if cel then
+      __written = __written + 1
       ${cb}
+    else
+      __skipped = __skipped + 1
     end
   end
 end)
@@ -86,7 +90,7 @@ ${luaOpen(file)}
 if ${args.frame} < 1 or ${args.frame} > #spr.frames then error("Frame out of range") end
 ${celLoopLua({ ...args, start_frame: args.frame, end_frame: args.frame, createMissing: args.create, sourceFrame: args.source_frame ?? args.frame, requireCel: !args.create } as any, cb)}
 save(spr)
-ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${args.x}, y = ${args.y} })
+ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${args.x}, y = ${args.y}, written = __written })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -126,7 +130,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frame = ${args.frame}, x = ${arg
 ${luaOpen(file)}
 ${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
 save(spr)
-ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, easing = "${easing}" })
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, written = __written, skipped = __skipped, easing = "${easing}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -156,7 +160,7 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${a
 ${luaOpen(file)}
 ${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
 save(spr)
-ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, easing = "${easing}" })
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, written = __written, skipped = __skipped, easing = "${easing}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -262,25 +266,25 @@ ok_result({ layer = "${luaEscape(args.layer)}", frames = end_idx - start_idx + 1
 ${luaOpen(file)}
 ${celLoopLua({ ...args, createMissing: args.create !== false } as any, cb)}
 save(spr)
-ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, cycles = ${args.cycles ?? 1} })
+ok_result({ layer = "${luaEscape(args.layer)}", frames = ${args.end_frame} - ${args.start_frame} + 1, written = __written, skipped = __skipped, cycles = ${args.cycles ?? 1} })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
   },
   {
     name: "set_tag",
-    description: "Create or update an animation tag. Direction: forward | reverse | pingpong | pingpong_reverse.",
+    description: "Create or update an animation tag. Direction: forward | reverse | pingpong | pingpong_reverse (default forward for new tags; omitted on an existing tag keeps its current direction).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
       name: z.string().min(1).describe("Unique animation tag name (creating an existing name updates its frame range/direction)"),
       from_frame: z.number().int().min(1).describe("1-based first frame of the tag (inclusive)"), to_frame: z.number().int().min(1).describe("1-based last frame of the tag (inclusive, >= from_frame and <= sprite frame count)"),
-      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).default("forward").describe("Playback direction of the tag: forward, reverse, pingpong, or pingpong_reverse (default 'forward')"),
+      direction: z.enum(["forward", "reverse", "pingpong", "pingpong_reverse"]).optional().describe("Playback direction of the tag: forward, reverse, pingpong, or pingpong_reverse (new tag default 'forward'; omitted on update = keep existing)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const aniDirMap: Record<string, string> = { forward: "AniDir.FORWARD", reverse: "AniDir.REVERSE", pingpong: "AniDir.PING_PONG", pingpong_reverse: "AniDir.PING_PONG_REVERSE" };
-      const aniDir = aniDirMap[args.direction ?? "forward"];
+      const aniDir = args.direction ? aniDirMap[args.direction] : "nil";
       const body = `
 ${luaOpen(file)}
 local from, to = ${args.from_frame}, ${args.to_frame}
@@ -291,14 +295,15 @@ for _, t in ipairs(spr.tags) do
 end
 if not tag then
   tag = spr:newTag(from, to)
+  tag.aniDir = ${aniDir} or AniDir.FORWARD
 else
   tag.fromFrame = spr.frames[from]
   tag.toFrame = spr.frames[to]
+  if ${aniDir} then tag.aniDir = ${aniDir} end
 end
 tag.name = "${luaEscape(args.name)}"
-tag.aniDir = ${aniDir}
 save(spr)
-ok_result({ name = "${luaEscape(args.name)}", from = from, to = to, direction = "${args.direction ?? "forward"}" })
+ok_result({ name = "${luaEscape(args.name)}", from = from, to = to, direction = ani_dir_name(tag.aniDir) })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -402,6 +407,9 @@ ok_result({ source = src_idx, target = target_idx, copied = copied, skipped = sk
       count: z.number().int().min(1).max(16).default(1).describe("Number of in-between frames to generate between frame_a and frame_b (1-16, default 1)"),
     },
     handler: async (args, ctx) => {
+      if (args.frame_a >= args.frame_b) {
+        return fail("interpolate_frames: frame_b must be greater than frame_a (in-between frames are inserted after frame_a, up to frame_b).");
+      }
       const file = spritePath(args.file);
       const layerRef = args.layer ? `find_layer(spr, "${luaEscape(args.layer)}")` : "resolve_layer(spr, nil)";
       const body = `

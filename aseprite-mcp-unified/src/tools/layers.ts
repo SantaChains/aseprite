@@ -8,14 +8,16 @@ const fileArg = z.string().describe("Sprite .aseprite file path");
 export const layerTools: ToolDef[] = [
   {
     name: "add_layer",
-    description: "Add a new layer, optionally inside a named group (group/child paths supported).",
+    description: "Add a new layer, optionally inside a named group (group/child paths supported). Errors if a layer with that name already exists (names are the targeting key).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: { file: fileArg, name: z.string().default("Layer").describe("Name for the new layer (default 'Layer'; layer names are used to target it later)"), group: z.string().optional().describe("Optional parent group name or path; omit to create the layer at the sprite root") },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      const lname = args.name ?? "Layer";
       const group = args.group ? `"${luaEscape(args.group)}"` : "nil";
       const body = `
 ${luaOpen(file)}
+if find_layer(spr, "${luaEscape(lname)}") then error("Layer already exists: ${luaEscape(lname)} (layer names are the targeting key; pick a unique name or rename the existing layer)") end
 local parent
 if ${group} then
   parent = find_layer(spr, ${group})
@@ -24,11 +26,11 @@ if ${group} then
 end
 app.transaction(function()
   local lyr = spr:newLayer()
-  lyr.name = "${luaEscape(args.name ?? "Layer")}"
+  lyr.name = "${luaEscape(lname)}"
   if parent then lyr.parent = parent end
 end)
 save(spr)
-ok_result({ layer = "${luaEscape(args.name ?? "Layer")}", layers = #spr.layers })
+ok_result({ layer = "${luaEscape(lname)}", layers = #spr.layers })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
@@ -60,7 +62,7 @@ ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
       opacity: z.number().int().min(0).max(255).optional().describe("New layer opacity in 0-255 (0 fully transparent, 255 opaque); omit to leave unchanged"),
       visible: z.boolean().optional().describe("New layer visibility boolean; omit to leave unchanged"),
       blendMode: z.enum(["normal", "multiply", "screen", "overlay", "darken", "lighten", "addition", "subtract", "divide"]).optional().describe("New layer blend mode (normal/multiply/screen/overlay/darken/lighten/addition/subtract/divide); omit to leave unchanged"),
-      newName: z.string().optional().describe("New name to rename the layer to; omit to keep current name"),
+      newName: z.string().min(1).optional().describe("New name to rename the layer to; omit to keep current name (errors if another layer already has that name)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -68,15 +70,21 @@ ok_result({ removed = "${luaEscape(args.name)}", layers = #spr.layers })
       if (args.opacity !== undefined) sets.push(`l.opacity = ${args.opacity}`);
       if (args.visible !== undefined) sets.push(`l.isVisible = ${args.visible}`);
       if (args.blendMode) sets.push(`l.blendMode = BlendMode.${args.blendMode.toUpperCase()}`);
-      if (args.newName) sets.push(`l.name = "${luaEscape(args.newName)}"`);
+      if (args.newName) sets.push(`l.name = __new_name`);
       if (sets.length === 0) return fail("Nothing to set: provide at least one of opacity, visible, blendMode, or newName");
+      const nn = args.newName !== undefined ? `"${luaEscape(args.newName)}"` : "nil";
       const body = `
 ${luaOpen(file)}
 local l = find_layer(spr, "${luaEscape(args.name)}")
 if not l then error("Layer not found: ${luaEscape(args.name)}") end
+local __new_name = ${nn}
+if __new_name then
+  local __other = find_layer(spr, __new_name)
+  if __other and __other ~= l then error("Another layer already exists: " .. __new_name) end
+end
 app.transaction(function() ${sets.join("\n")} end)
 save(spr)
-ok_result({ updated = "${luaEscape(args.name)}" })
+ok_result({ updated = "${luaEscape(args.name)}", newName = __new_name })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },

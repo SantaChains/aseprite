@@ -14,7 +14,7 @@ export const viewTools: ToolDef[] = [
       "Return an image of the sprite so you can see your work (reads the live in-memory sprite when already open in Aseprite). " +
       "Upscaled with a checkerboard and optional pixel grid. Explicit scale is honored (sliced into row strips when tall); " +
       "omitted scale auto-picks a sharp scale capped to ~1568px width. " +
-      "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x) for judging value and readability.",
+      "critique=true returns one review sheet (color / grayscale / silhouette / color-blind / true 1x).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Sprite file path (.aseprite or .png)"),

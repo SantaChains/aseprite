@@ -49,6 +49,7 @@ if #valid == 0 then error("None of the requested layers exist in the source: " .
 -- ContextWriter (used by app.transaction) locks the ACTIVE document only, so
 -- spr_dst must be active before entering the transaction.
 app.activeSprite = spr_dst
+local skipped_cels, dropped_frames = 0, 0
 local okTx, errTx = pcall(function()
   app.transaction(function()
     ${createFrames ? `while #spr_dst.frames < #spr_src.frames do spr_dst:newEmptyFrame() end` : ""}
@@ -60,17 +61,20 @@ local okTx, errTx = pcall(function()
         dst_layer.name = name
       end
       for i = 1, #spr_src.frames do
-        if i <= #spr_dst.frames then
-          local src_cel = src_layer:cel(spr_src.frames[i])
-          if src_cel then
+        local src_cel = src_layer:cel(spr_src.frames[i])
+        if src_cel then
+          if i > #spr_dst.frames then
+            -- create_missing_frames=false: the target has fewer frames than the source.
+            dropped_frames = dropped_frames + 1
+          else
             local dst_cel = dst_layer:cel(spr_dst.frames[i])
-            if dst_cel then
-              if ${replace ? "true" : "false"} then
-                spr_dst:deleteCel(dst_cel)
-                dst_cel = nil
-              end
+            if dst_cel and ${replace ? "true" : "false"} then
+              spr_dst:deleteCel(dst_cel)
+              dst_cel = nil
             end
-            if not dst_cel then
+            if dst_cel then
+              skipped_cels = skipped_cels + 1
+            else
               spr_dst:newCel(dst_layer, spr_dst.frames[i], src_cel.image:clone(), src_cel.position)
             end
           end
@@ -87,7 +91,7 @@ if prevActive then
   if alive and app.activeSprite ~= prevActive then pcall(function() app.activeSprite = prevActive end) end
 end
 if not okTx then error(errTx, 0) end
-ok_result({ copied = valid, missing = missing, target_frames = #spr_dst.frames })
+ok_result({ copied = valid, missing = missing, skipped = skipped_cels, dropped_frames = dropped_frames, target_frames = #spr_dst.frames })
 `;
       const r = await bodyResult(ctx, body, { mutating: true, preserveActive: false });
       return r;
