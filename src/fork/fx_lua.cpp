@@ -1285,6 +1285,63 @@ fxd::DiffusionKernel parseKernelOpt(lua_State* L, int t, const char* fn)
   return fxd::DiffusionKernel::FloydSteinberg;
 }
 
+// fxd.extract_palette(src, maxColors, opts) -> { colors = {...}, counts = {...} }
+// G5b deterministic palette extraction on an RGB Image (input not mutated).
+// opts: { method = "varbox"|"median" (default "varbox": greedy variance-reduction
+//         box + cut; "median": classic pixel-frequency median-cut baseline),
+//         space = "oklab"|"rgb" (default "oklab"), snapToSource = true (exact
+//         source-color medoids; false = cluster centroids), skipTransparent = true,
+//         kmeans = 6 (0..32 refinement iterations), packed = false }.
+// colors are unique and sorted by covered pixel count descending; counts sum to
+// the number of counted pixels (or all-transparent empty arrays when none).
+int Fx_extractPalette(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+  const lua_Integer maxColors = luaL_checkinteger(L, 2);
+  if (maxColors < 1 || maxColors > 256)
+    return luaL_error(L, "fxd.extract_palette: maxColors must be an integer in 1..256");
+
+  fxd::ExtractPaletteParams p;
+  p.maxColors = int(maxColors);
+  bool packed = false;
+  if (lua_istable(L, 3)) {
+    const std::string method = optStr(L, 3, "method", "varbox");
+    if (method != "varbox" && method != "median")
+      return luaL_error(L, "fxd.extract_palette: method must be varbox or median (got '%s')", method.c_str());
+    p.method = method;
+    const std::string space = optStr(L, 3, "space", "oklab");
+    if (space == "oklab") p.space = fxd::MatchSpace::OkLab;
+    else if (space == "rgb") p.space = fxd::MatchSpace::Rgb;
+    else return luaL_error(L, "fxd.extract_palette: space must be oklab or rgb (got '%s')", space.c_str());
+    p.snapToSource = optBool(L, 3, "snapToSource", true);
+    p.skipTransparent = optBool(L, 3, "skipTransparent", true);
+    p.kmeansIters = optInt(L, 3, "kmeans", 6);
+    packed = optBool(L, 3, "packed", false);
+  } else if (!lua_isnoneornil(L, 3)) {
+    return luaL_error(L, "fxd.extract_palette: opts must be a table");
+  }
+  if (p.kmeansIters < 0 || p.kmeansIters > 32)
+    return luaL_error(L, "fxd.extract_palette: kmeans must be an integer in 0..32");
+
+  const fxd::ExtractPaletteResult r = fxd::extractPaletteRgba(src, w, h, p);
+  lua_newtable(L);
+  lua_newtable(L);
+  for (size_t i = 0; i < r.colors.size(); ++i) {
+    pushColorEntry(L, r.colors[i], packed);
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  lua_setfield(L, -2, "colors");
+  lua_newtable(L);
+  for (size_t i = 0; i < r.counts.size(); ++i) {
+    lua_pushinteger(L, lua_Integer(r.counts[i]));
+    lua_rawseti(L, -2, lua_Integer(i) + 1);
+  }
+  lua_setfield(L, -2, "counts");
+  return 1;
+}
+
 // fxd.ramp(baseColor, steps [, opts]) -> array of {r,g,b,a} (or packed ints with
 // opts.packed = true), ordered dark -> bright.
 int Fx_ramp(lua_State* L)
@@ -2141,6 +2198,7 @@ const luaL_Reg kFunctions[] = {
   { "errdiffuse", Fx_errdiffuse },
   { "map_palette", Fx_mapPalette },
   { "blue_noise_map", Fx_blueNoiseMap },
+  { "extract_palette", Fx_extractPalette },
   { "ramp",     Fx_ramp     },
   { "height_to_normal", Fx_heightToNormal },
   { "height_shadow", Fx_heightShadow },

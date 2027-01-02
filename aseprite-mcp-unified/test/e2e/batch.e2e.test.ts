@@ -259,6 +259,43 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(pal.count).toBeLessThanOrEqual(8);
       });
 
+      it("extract_palette varbox preserves tiny vivid accents where median-cut loses them", async () => {
+        const f = join(dir, `${mode}-extract-varbox.aseprite`);
+        expect((await call(mode, "create_sprite", { file: f, width: 64, height: 64, colorMode: "rgb" })).isError).toBeFalsy();
+        const script = [
+          "local cel = spr.cels[1]",
+          "local img = cel.image:clone()",
+          "for y = 0, 63 do for x = 0, 63 do",
+          "  local r = 20 + ((x * 13 + y * 29) % 18)",
+          "  local g = 18 + ((x * 31 + y * 11) % 18)",
+          "  local b = 26 + ((x * 17 + y * 37) % 18)",
+          "  img:putPixel(x, y, app.pixelColor.rgba(r, g, b, 255))",
+          "end end",
+          "local n, i = 0, 0",
+          "while n < 41 and i < 4096 do",
+          "  img:putPixel(i % 64, math.floor(i / 64), app.pixelColor.rgba(255, 30, 30, 255))",
+          "  n = n + 1",
+          "  i = i + 97",
+          "end",
+          "cel.image = img",
+          "ok_result({ ok = true })",
+        ].join("\n");
+        const seeded = await runLuaTool.handler({ file: f, save: true, script }, { backend: backends[mode] });
+        expect(seeded.isError, JSON.stringify(seeded)).toBeFalsy();
+        const v = parseText(await call(mode, "extract_palette", { file: f, max_colors: 4, method: "varbox", kmeans: 0 }));
+        expect(v.count, JSON.stringify(v)).toBeLessThanOrEqual(4);
+        expect(v.colors).toContain("#ff1e1e");
+        expect((v.counts as number[]).reduce((a, b) => a + b, 0)).toBe(4096);
+
+        const m = parseText(await call(mode, "extract_palette", { file: f, max_colors: 4, method: "median", kmeans: 0 }));
+        expect(m.colors).not.toContain("#ff1e1e");
+
+        // Default native method is unchanged and still works on the same RGB sprite.
+        const nat = parseText(await call(mode, "extract_palette", { file: f, max_colors: 4 }));
+        expect(nat.count).toBeGreaterThan(0);
+        expect(nat.count).toBeLessThanOrEqual(4);
+      });
+
       it("cleans isolated clusters with despeckle_pixels while keeping diagonal strokes on RGB and INDEXED sprites", async () => {
         const f = join(dir, `${mode}-despeckle.aseprite`);
         await call(mode, "create_sprite", { file: f, width: 9, height: 9 });

@@ -404,6 +404,40 @@ PaletteMergeResult mergePalettes(const std::vector<std::vector<Color>>& palettes
                                  const PaletteMergeParams& p);
 
 // ---------------------------------------------------------------------------
+// game-fx (2027-01-02): deterministic palette extraction (G5b). Pure PixelBuf
+// kernel on weighted unique RGBA colors (sorted canonically by packed RGBA so
+// results never depend on pixel scan order). Two initial splitting methods:
+//   "varbox" - greedy max variance-reduction box priority AND cut position
+//              (best split by exact 3D centroid SSD reduction in chosen space,
+//              cut only at genuine coordinate boundaries); preserves tiny vivid
+//              accent clusters that naive median-cut merges into background.
+//   "median" - classic Heer/Heckbert median-cut (box with largest pixel count,
+//              longest RGB axis, pixel-frequency median cut position).
+// After splitting, optional K-means refinement refines cluster membership, then
+// each cluster snaps to its centroid-nearest real source color (medoid) when
+// snapToSource=true (with duplicate clusters picking next-nearest unused source
+// color). Result colors are sorted by final coverage count descending and are
+// pairwise distinct; result counts are computed by reassigning every weighted
+// source entry to its nearest returned color so counts sum to total pixels.
+// ---------------------------------------------------------------------------
+struct ExtractPaletteParams {
+  int maxColors = 16;              // clamped to 1..256
+  std::string method = "varbox";   // "varbox" or "median"
+  bool snapToSource = true;        // true = exact source color medoid; false = centroid
+  bool skipTransparent = true;     // alpha==0 pixels excluded from extraction
+  MatchSpace space = MatchSpace::OkLab; // OkLab or Rgb clustering coordinates
+  int kmeansIters = 6;             // K-means refinement iterations (clamped 0..32)
+};
+
+struct ExtractPaletteResult {
+  std::vector<Color> colors;       // 1..maxColors colors (empty if no pixels)
+  std::vector<int> counts;         // per-color covered pixel count (sums to N)
+};
+
+ExtractPaletteResult extractPaletteRgba(const PixelBuf& src, int w, int h,
+                                        const ExtractPaletteParams& p);
+
+// ---------------------------------------------------------------------------
 // game-fx (2027-01-02): heightmap -> tangent-space normal map and ray-marched
 // shadow mask (K5). Height is Rec.709 luma in 0..1.
 // Normal map output is straight RGB (alpha 255): flat height = (128,128,255).

@@ -1948,6 +1948,92 @@ int main()
            hueShiftRamp(Color{ 200, 70, 60, 255 }, 12, RampParams{}), "ramp default gamutMap=false unchanged/deterministic");
   }
 
+  // Commit E: G5b extractPaletteRgba (varbox vs naive median-cut).
+  {
+    const Color redAccent{ 255, 30, 30, 255 };
+    PixelBuf bg(64 * 64, Color{ 28, 26, 34, 255 });
+    for (int y = 0; y < 64; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        // Decorrelated dark texture noise: thousands of distinct dark RGB values.
+        const int r = 20 + ((x * 13 + y * 29) % 18);
+        const int g = 18 + ((x * 31 + y * 11) % 18);
+        const int b = 26 + ((x * 17 + y * 37) % 18);
+        bg[size_t(y * 64 + x)] = Color{ uint8_t(r), uint8_t(g), uint8_t(b), 255 };
+      }
+    }
+    // 1% bright red accent pixels (~41 px out of 4096).
+    int redPlaced = 0;
+    for (int i = 0; i < 4096 && redPlaced < 41; i += 97) {
+      bg[size_t(i)] = redAccent; ++redPlaced;
+    }
+
+    ExtractPaletteParams vp;
+    vp.maxColors = 4; vp.method = "varbox"; vp.snapToSource = true; vp.kmeansIters = 0;
+    const ExtractPaletteResult vr = extractPaletteRgba(bg, 64, 64, vp);
+    ExtractPaletteParams mp = vp; mp.method = "median";
+    const ExtractPaletteResult mr = extractPaletteRgba(bg, 64, 64, mp);
+    // With default K-means refinement enabled, varbox still finds red.
+    ExtractPaletteParams vpDef = vp; vpDef.kmeansIters = 6;
+    const ExtractPaletteResult vrDef = extractPaletteRgba(bg, 64, 64, vpDef);
+
+    auto hasColor = [](const std::vector<Color>& cs, const Color& target) {
+      for (const Color& c : cs) if (c == target) return true;
+      return false;
+    };
+    auto allSourceColors = [](const std::vector<Color>& cs, const PixelBuf& src) {
+      for (const Color& c : cs) {
+        bool found = false;
+        for (const Color& sc : src) if (sc == c) { found = true; break; }
+        if (!found) return false;
+      }
+      return true;
+    };
+    long long vCountSum = 0;
+    for (int c : vr.counts) vCountSum += c;
+    bool pairwiseDistinct = true;
+    for (size_t i = 0; i < vr.colors.size(); ++i)
+      for (size_t j = i + 1; j < vr.colors.size(); ++j)
+        if (vr.colors[i] == vr.colors[j]) pairwiseDistinct = false;
+    bool countSorted = true;
+    for (size_t i = 1; i < vr.counts.size(); ++i)
+      if (vr.counts[i] > vr.counts[i-1]) countSorted = false;
+
+    std::printf("  extract_palette (kmeans=0) varbox has red=%d, median has red=%d; varbox(kmeans=6) has red=%d\n",
+                hasColor(vr.colors, redAccent) ? 1 : 0, hasColor(mr.colors, redAccent) ? 1 : 0,
+                hasColor(vrDef.colors, redAccent) ? 1 : 0);
+    expect(vr.colors.size() >= 1 && vr.colors.size() <= 4, "varbox returns <= maxColors colors");
+    expect(hasColor(vr.colors, redAccent) && hasColor(vrDef.colors, redAccent),
+           "varbox preserves 1% bright red accent at maxColors=4 (with or without K-means)");
+    expect(!hasColor(mr.colors, redAccent),
+           "naive median-cut without K-means loses the 1% bright red accent at maxColors=4");
+    expect(allSourceColors(vr.colors, bg), "snapToSource=true colors are all exact source pixels");
+    expect(pairwiseDistinct && countSorted && vCountSum == 4096,
+           "extracted palette pairwise distinct, counts sorted desc and summing to N");
+    expect(extractPaletteRgba(bg, 64, 64, vp).colors == vr.colors &&
+           extractPaletteRgba(bg, 64, 64, vp).counts == vr.counts, "extractPalette deterministic across runs");
+
+    // Non-source order permutation invariance: shuffled pixel positions produce identical palette.
+    PixelBuf shuffled = bg;
+    for (size_t i = 0; i < shuffled.size(); ++i) std::swap(shuffled[i], shuffled[(i * 613 + 17) % shuffled.size()]);
+    // Note: modulo remap is a permutation iff gcd(613,4096)==1 and offset coprime? (i*613+17)%4096 with odd 613 and 4096 is bijective.
+    const ExtractPaletteResult vs2 = extractPaletteRgba(shuffled, 64, 64, vp);
+    expect(vs2.colors == vr.colors, "varbox output independent of pixel spatial order");
+
+    // snapToSource=false centroid mode and RGB space also stay <= maxColors and cover all pixels.
+    ExtractPaletteParams cp = vp; cp.snapToSource = false; cp.space = MatchSpace::Rgb; cp.kmeansIters = 3;
+    const ExtractPaletteResult cr = extractPaletteRgba(bg, 64, 64, cp);
+    long long cSum = 0; for (int c : cr.counts) cSum += c;
+    expect(!cr.colors.empty() && cr.colors.size() <= 4 && cSum == 4096, "centroid/RGB mode counts sum to N");
+
+    // Edge cases: all transparent -> empty; maxColors=1 -> 1 color covering N.
+    PixelBuf clearBuf(16, Color{ 0, 0, 0, 0 });
+    ExtractPaletteParams tp;
+    expect(extractPaletteRgba(clearBuf, 4, 4, tp).colors.empty(), "all-transparent input yields empty palette");
+    tp.maxColors = 1; tp.skipTransparent = false;
+    const ExtractPaletteResult oneRes = extractPaletteRgba(clearBuf, 4, 4, tp);
+    expect(oneRes.colors.size() == 1 && oneRes.counts[0] == 16, "maxColors=1 returns single color covering all 16 pixels");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

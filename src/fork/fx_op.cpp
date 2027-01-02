@@ -3294,4 +3294,356 @@ PixelBuf rotateShearRgba(const PixelBuf& src, int w, int h,
   return cur;
 }
 
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02): G5b extractPaletteRgba. Pure ASCII comments.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ExtP3 { double v[3]; };
+
+double extDist2(const ExtP3& a, const ExtP3& b)
+{
+  const double d0 = a.v[0] - b.v[0], d1 = a.v[1] - b.v[1], d2 = a.v[2] - b.v[2];
+  return d0 * d0 + d1 * d1 + d2 * d2;
+}
+
+struct ExtEntry {
+  uint32_t key;
+  Color col;
+  ExtP3 pos;
+  int weight;
+};
+
+ExtP3 centroidOfEntries(const std::vector<ExtEntry>& es, const std::vector<int>& ids)
+{
+  double wsum = 0.0;
+  ExtP3 m{ 0.0, 0.0, 0.0 };
+  for (int id : ids) {
+    const ExtEntry& e = es[size_t(id)];
+    wsum += double(e.weight);
+    m.v[0] += e.pos.v[0] * e.weight;
+    m.v[1] += e.pos.v[1] * e.weight;
+    m.v[2] += e.pos.v[2] * e.weight;
+  }
+  if (wsum > 0.0) { m.v[0] /= wsum; m.v[1] /= wsum; m.v[2] /= wsum; }
+  return m;
+}
+
+uint32_t packColorKey(const Color& c)
+{
+  return uint32_t(c.r) | (uint32_t(c.g) << 8) | (uint32_t(c.b) << 16) | (uint32_t(c.a) << 24);
+}
+
+// Best variance-reduction split for a box: scans all 3 axes sorted by coordinate
+// and evaluates every genuine coordinate boundary using exact 3D SSD reduction
+// (wL*wR/W) * |mL - mR|^2. Returns best gain and cut coordinate on axis.
+struct VarSplitBest {
+  double gain = 0.0;
+  int axis = -1;
+  double cutCoord = 0.0;
+};
+
+VarSplitBest bestVarSplit(const std::vector<ExtEntry>& es, const std::vector<int>& ids)
+{
+  VarSplitBest best;
+  if (ids.size() < 2) return best;
+
+  double W = 0.0, tx = 0.0, ty = 0.0, tz = 0.0;
+  for (int id : ids) {
+    const ExtEntry& e = es[size_t(id)];
+    W += double(e.weight);
+    tx += e.pos.v[0] * e.weight;
+    ty += e.pos.v[1] * e.weight;
+    tz += e.pos.v[2] * e.weight;
+  }
+  if (W <= 0.0) return best;
+
+  std::vector<int> sorted;
+  for (int ax = 0; ax < 3; ++ax) {
+    sorted = ids;
+    std::sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+      if (es[size_t(a)].pos.v[ax] != es[size_t(b)].pos.v[ax])
+        return es[size_t(a)].pos.v[ax] < es[size_t(b)].pos.v[ax];
+      return es[size_t(a)].key < es[size_t(b)].key;
+    });
+    double wL = 0.0, lxL = 0.0, lyL = 0.0, lzL = 0.0;
+    double axBestGain = -1.0, axBestCut = 0.0;
+    for (size_t k = 0; k + 1 < sorted.size(); ++k) {
+      const ExtEntry& e = es[size_t(sorted[k])];
+      wL += double(e.weight);
+      lxL += e.pos.v[0] * e.weight;
+      lyL += e.pos.v[1] * e.weight;
+      lzL += e.pos.v[2] * e.weight;
+      const double cNext = es[size_t(sorted[k + 1])].pos.v[ax];
+      if (cNext - e.pos.v[ax] <= 1e-12) continue; // never cut inside tied coordinate
+      const double wR = W - wL;
+      if (wR <= 0.0) continue;
+      const ExtP3 mL{ lxL / wL, lyL / wL, lzL / wL };
+      const ExtP3 mR{ (tx - lxL) / wR, (ty - lyL) / wR, (tz - lzL) / wR };
+      const double gain = (wL * wR / W) * extDist2(mL, mR);
+      // Strict improvement keeps smaller cutCoord on exact ties within axis.
+      if (gain > axBestGain + 1e-15) {
+        axBestGain = gain;
+        axBestCut = 0.5 * (e.pos.v[ax] + cNext);
+      }
+    }
+    // Strict improvement across axes keeps lower axis index on exact ties.
+    if (axBestGain > best.gain + 1e-15) {
+      best.gain = axBestGain; best.axis = ax; best.cutCoord = axBestCut;
+    }
+  }
+  return best;
+}
+
+} // namespace
+
+ExtractPaletteResult extractPaletteRgba(const PixelBuf& src, int w, int h,
+                                        const ExtractPaletteParams& p)
+{
+  ExtractPaletteResult res;
+  if (w <= 0 || h <= 0 || p.maxColors < 1) return res;
+  const size_t n = std::min(src.size(), static_cast<size_t>(w) * static_cast<size_t>(h));
+  if (n == 0) return res;
+
+  // Aggregate weighted unique RGBA colors in canonical ascending key order.
+  std::vector<uint32_t> keys;
+  keys.reserve(n);
+  std::vector<int> weights;
+  for (size_t i = 0; i < n; ++i) {
+    const Color& c = src[i];
+    if (p.skipTransparent && c.a == 0) continue;
+    keys.push_back(packColorKey(c));
+  }
+  std::sort(keys.begin(), keys.end());
+  std::vector<uint32_t> uniqKeys;
+  for (uint32_t k : keys) {
+    if (uniqKeys.empty() || uniqKeys.back() != k) { uniqKeys.push_back(k); weights.push_back(1); }
+    else ++weights.back();
+  }
+  const int U = int(uniqKeys.size());
+  if (U == 0) return res;
+
+  const bool isRgb = (p.space == MatchSpace::Rgb);
+  const size_t uCount = static_cast<size_t>(U);
+  std::vector<ExtEntry> es(uCount);
+  for (int i = 0; i < U; ++i) {
+    const uint32_t k = uniqKeys[size_t(i)];
+    const Color c{ uint8_t(k & 255), uint8_t((k >> 8) & 255), uint8_t((k >> 16) & 255), uint8_t((k >> 24) & 255) };
+    ExtP3 pos;
+    if (isRgb) pos = ExtP3{ double(c.r), double(c.g), double(c.b) };
+    else {
+      const OkLab l = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+      pos = ExtP3{ l.L, l.a, l.b };
+    }
+    es[size_t(i)] = ExtEntry{ k, c, pos, weights[size_t(i)] };
+  }
+
+  const int cap = std::max(1, std::min(256, p.maxColors));
+  std::vector<std::vector<int>> boxes(1);
+  for (int i = 0; i < U; ++i) boxes[0].push_back(i);
+
+  const bool useVarbox = (p.method != "median");
+  while (int(boxes.size()) < cap) {
+    int chosen = -1;
+    VarSplitBest chosenSplit;
+    if (useVarbox) {
+      double bestGain = 0.0;
+      for (size_t b = 0; b < boxes.size(); ++b) {
+        const VarSplitBest vs = bestVarSplit(es, boxes[b]);
+        if (vs.axis >= 0 && vs.gain > bestGain + 1e-15) {
+          bestGain = vs.gain; chosen = int(b); chosenSplit = vs;
+        }
+      }
+      if (chosen < 0 || bestGain <= 1e-14) break;
+    } else {
+      // Naive Heer/Heckbert median-cut: largest pixel population W, then most
+      // unique entries (only boxes with >= 2 distinct colors are splittable).
+      double bestW = -1.0;
+      size_t bestSize = 0;
+      for (size_t b = 0; b < boxes.size(); ++b) {
+        const size_t sz = boxes[b].size();
+        if (sz < 2) continue;
+        double w = 0.0;
+        for (int id : boxes[b]) w += es[size_t(id)].weight;
+        if (w > bestW + 1e-9 || (std::abs(w - bestW) <= 1e-9 && sz > bestSize)) {
+          bestSize = sz; bestW = w; chosen = int(b);
+        }
+      }
+      if (chosen < 0) break;
+    }
+
+    std::vector<int> leftIds;
+    if (useVarbox) {
+      for (int id : boxes[size_t(chosen)])
+        if (es[size_t(id)].pos.v[chosenSplit.axis] <= chosenSplit.cutCoord) leftIds.push_back(id);
+      if (leftIds.empty() || leftIds.size() == boxes[size_t(chosen)].size()) break;
+    } else {
+      const std::vector<int>& bIds = boxes[size_t(chosen)];
+      int rgbAx = 0;
+      int mn[3] = { 255, 255, 255 }, mx[3] = { 0, 0, 0 };
+      for (int id : bIds) {
+        const Color& c = es[size_t(id)].col;
+        const int v[3] = { c.r, c.g, c.b };
+        for (int a = 0; a < 3; ++a) { mn[a] = std::min(mn[a], v[a]); mx[a] = std::max(mx[a], v[a]); }
+      }
+      int bestSpan = -1;
+      for (int a = 0; a < 3; ++a) {
+        const int span = mx[a] - mn[a];
+        if (span > bestSpan) { bestSpan = span; rgbAx = a; }
+      }
+      std::vector<int> sorted = bIds;
+      std::sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+        const int va = rgbAx == 0 ? es[size_t(a)].col.r : (rgbAx == 1 ? es[size_t(a)].col.g : es[size_t(a)].col.b);
+        const int vb = rgbAx == 0 ? es[size_t(b)].col.r : (rgbAx == 1 ? es[size_t(b)].col.g : es[size_t(b)].col.b);
+        if (va != vb) return va < vb;
+        return es[size_t(a)].key < es[size_t(b)].key;
+      });
+      // Cut at pixel-frequency median on the longest RGB axis at a coordinate
+      // boundary (never splits pixels of one exact color across two boxes).
+      double totalW = 0.0;
+      for (int id : sorted) totalW += es[size_t(id)].weight;
+      double accW = 0.0;
+      size_t cutK = sorted.size() / 2;
+      for (size_t k = 0; k + 1 < sorted.size(); ++k) {
+        accW += es[size_t(sorted[k])].weight;
+        const int v0 = rgbAx == 0 ? es[size_t(sorted[k])].col.r : (rgbAx == 1 ? es[size_t(sorted[k])].col.g : es[size_t(sorted[k])].col.b);
+        const int v1 = rgbAx == 0 ? es[size_t(sorted[k+1])].col.r : (rgbAx == 1 ? es[size_t(sorted[k+1])].col.g : es[size_t(sorted[k+1])].col.b);
+        if (accW >= totalW * 0.5 && v1 > v0) { cutK = k + 1; break; }
+      }
+      leftIds.assign(sorted.begin(), sorted.begin() + cutK);
+      std::sort(leftIds.begin(), leftIds.end()); // restore canonical index order
+    }
+
+    std::vector<uint8_t> isLeft(es.size(), 0);
+    for (int id : leftIds) isLeft[size_t(id)] = 1;
+    std::vector<int> rightIds;
+    for (int id : boxes[size_t(chosen)])
+      if (!isLeft[size_t(id)]) rightIds.push_back(id);
+    if (rightIds.empty()) break;
+    boxes[size_t(chosen)] = leftIds;
+    boxes.push_back(rightIds);
+  }
+
+  // K-means refinement in the chosen space.
+  int K = int(boxes.size());
+  std::vector<ExtP3> cent(static_cast<size_t>(K));
+  for (int c = 0; c < K; ++c) cent[size_t(c)] = centroidOfEntries(es, boxes[size_t(c)]);
+  int iters = p.kmeansIters;
+  if (iters < 0) iters = 0;
+  if (iters > 32) iters = 32;
+
+  auto assignGroups = [&](std::vector<std::vector<int>>& out) {
+    out.assign(size_t(K), {});
+    for (int i = 0; i < U; ++i) {
+      int best = 0;
+      double bd = extDist2(es[size_t(i)].pos, cent[0]);
+      for (int c = 1; c < K; ++c) {
+        const double d = extDist2(es[size_t(i)].pos, cent[size_t(c)]);
+        if (d < bd) { bd = d; best = c; }
+      }
+      out[size_t(best)].push_back(i);
+    }
+  };
+
+  std::vector<std::vector<int>> groups;
+  for (int it = 0; it < iters; ++it) {
+    assignGroups(groups);
+    for (int c = 0; c < K; ++c) {
+      if (!groups[size_t(c)].empty()) cent[size_t(c)] = centroidOfEntries(es, groups[size_t(c)]);
+    }
+  }
+  assignGroups(groups);
+
+  // Final coverage counts per cluster.
+  std::vector<int64_t> gCount(size_t(K), 0);
+  for (int c = 0; c < K; ++c)
+    for (int id : groups[size_t(c)]) gCount[size_t(c)] += es[size_t(id)].weight;
+
+  std::vector<int> order;
+  for (int c = 0; c < K; ++c) if (!groups[size_t(c)].empty()) order.push_back(c);
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+    return gCount[size_t(a)] > gCount[size_t(b)];
+  });
+
+  std::vector<Color> picked;
+  std::vector<uint32_t> usedKeys;
+  for (int c : order) {
+    const std::vector<int>& ids = groups[size_t(c)];
+    if (ids.empty()) continue;
+    Color chosen{};
+    bool have = false;
+    if (p.snapToSource) {
+      // Centroid-nearest medoid (ties -> smaller canonical entry index), next
+      // unused source color if this cluster's best medoid was already claimed.
+      std::vector<int> sorted = ids;
+      const ExtP3 cm = centroidOfEntries(es, ids);
+      std::sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+        const double da = extDist2(es[size_t(a)].pos, cm);
+        const double db = extDist2(es[size_t(b)].pos, cm);
+        if (da != db) return da < db;
+        return a < b;
+      });
+      for (int id : sorted) {
+        const uint32_t k = es[size_t(id)].key;
+        if (std::find(usedKeys.begin(), usedKeys.end(), k) == usedKeys.end()) {
+          chosen = es[size_t(id)].col; have = true; break;
+        }
+      }
+    } else {
+      const ExtP3 m = centroidOfEntries(es, ids);
+      double asum = 0.0, wsum = 0.0;
+      for (int id : ids) { asum += es[size_t(id)].col.a * es[size_t(id)].weight; wsum += es[size_t(id)].weight; }
+      const uint8_t alphaB = wsum > 0.0 ? uint8_t(clampInt(int(std::lround(asum / wsum)), 0, 255)) : uint8_t(255);
+      if (isRgb) {
+        chosen = Color{ uint8_t(clampInt(int(std::lround(m.v[0])), 0, 255)),
+                        uint8_t(clampInt(int(std::lround(m.v[1])), 0, 255)),
+                        uint8_t(clampInt(int(std::lround(m.v[2])), 0, 255)), alphaB };
+      } else {
+        chosen = okLabToRgbImpl(m.v[0], m.v[1], m.v[2], alphaB);
+      }
+      const uint32_t k = packColorKey(chosen);
+      if (std::find(usedKeys.begin(), usedKeys.end(), k) == usedKeys.end()) have = true;
+    }
+    if (have) {
+      usedKeys.push_back(packColorKey(chosen));
+      picked.push_back(chosen);
+    }
+  }
+  if (picked.empty()) return res;
+
+  // Reassign every weighted entry to nearest returned color for exact coverage
+  // counts (sum of counts == total counted pixels), then sort by count desc.
+  const int P = int(picked.size());
+  const size_t pCount = static_cast<size_t>(P);
+  std::vector<ExtP3> colPos(pCount);
+  for (int j = 0; j < P; ++j) {
+    const Color& c = picked[size_t(j)];
+    if (isRgb) colPos[size_t(j)] = ExtP3{ double(c.r), double(c.g), double(c.b) };
+    else {
+      const OkLab l = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+      colPos[size_t(j)] = ExtP3{ l.L, l.a, l.b };
+    }
+  }
+  std::vector<int64_t> counts64(size_t(P), 0);
+  for (int i = 0; i < U; ++i) {
+    int best = 0;
+    double bd = extDist2(es[size_t(i)].pos, colPos[0]);
+    for (int j = 1; j < P; ++j) {
+      const double d = extDist2(es[size_t(i)].pos, colPos[size_t(j)]);
+      if (d < bd) { bd = d; best = j; }
+    }
+    counts64[size_t(best)] += es[size_t(i)].weight;
+  }
+  std::vector<int> idx(static_cast<size_t>(P));
+  for (int j = 0; j < P; ++j) idx[size_t(j)] = j;
+  std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return counts64[size_t(a)] > counts64[size_t(b)]; });
+  res.colors.reserve(size_t(P));
+  res.counts.reserve(size_t(P));
+  for (int j : idx) {
+    res.colors.push_back(picked[size_t(j)]);
+    res.counts.push_back(int(counts64[size_t(j)]));
+  }
+  return res;
+}
+
 } // namespace fxd

@@ -66,7 +66,7 @@ ASEPRITE_USER_FOLDER="$PWD/try/lua-api-verify/user" build-ui/bin/aseprite.exe -b
 
 - 二进制：官方独立单文件 `luacheck.exe` v1.2.0（内嵌 Lua 5.4，无需 LuaRocks），自动下载到 `aseprite-mcp-unified/.tools/`（已 gitignore），下载后强校验 Scoop 官方固定 SHA256。
 - 配置：`aseprite-mcp-unified/.luacheckrc` 加载本目录 `luacheck-globals.lua` 到 `read_globals`。
-- 检查对象：`extension/main.lua`、`extension/sha256.lua`，以及 `scripts/dump-lua-snippets.mjs` 用 `tsx` 直接从 TS 源码调工具 handler 收集的真实生成脚本（75/90 工具产出的去重 Lua body 共 203 个片段 + `PRELUDE` 辅助函数探针 + `WORKER_SCRIPT`，连同桥扩展 2 个文件共 207 个 Lua 文件）。
+- 检查对象：`extension/main.lua`、`extension/sha256.lua`，以及 `scripts/dump-lua-snippets.mjs` 用 `tsx` 直接从 TS 源码调工具 handler 收集的真实生成脚本（75/90 工具产出的去重 Lua body 共 205 个片段 + `PRELUDE` 辅助函数探针 + `WORKER_SCRIPT`，连同桥扩展 2 个文件共 209 个 Lua 文件）。
 - 防“摆设门禁”：`run-luacheck.mjs` 每次运行后额外跑一个**负向自测**，植入 `app.os.getenv`、`app.openn`、`ColorMode.RGBA`、`fxd.unknownOp`、未声明全局变量 5 处错误，确认全部被拦下才判 PASS。
 - 单独调用 Luacheck 时设环境变量 `ASEPRITE_LUA_API_DIR` 指向本目录（或直接在 `aseprite-mcp-unified/` 下跑，`.luacheckrc` 默认回退 `../aseprite-docs/lua-api`）。
 

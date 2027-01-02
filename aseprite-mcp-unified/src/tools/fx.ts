@@ -232,22 +232,37 @@ end
   {
     name: "extract_palette",
     description:
-      "Build an OPTIMAL palette from the sprite via native ColorQuantization, write it to the sprite and return it. " +
-      "True extraction (vs quantize_palette's nearest-snap). Requires RGB mode.",
+      "Build an OPTIMAL palette from the sprite, write it to the sprite palette and return it. " +
+      "Default method='native' uses Aseprite ColorQuantization (legacy behavior unchanged; samples sprite/selection via native command). " +
+      "method='varbox' or 'median' uses deterministic C++ fxd.extract_palette on the active layer's current cel image: " +
+      "'varbox' greedy variance-reduction box splitting preserves tiny vivid accent colors (e.g. a 1% bright red highlight on dark background) " +
+      "that 'median' (classic pixel-frequency median-cut) merges into background averages; optional K-means refinement and exact source-pixel medoids. " +
+      "All methods require RGB mode.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     schema: {
       file: fileArg,
       max_colors: z.number().int().min(1).max(256).default(16).describe("Target number of colors for the extracted optimal palette (1-256, default 16); sprite must be RGB mode"),
-      with_alpha: z.boolean().default(false).describe("true includes alpha in quantization (passes withAlpha to native ColorQuantization, default false)"),
+      with_alpha: z.boolean().default(false).describe("method='native' only: true includes alpha in ColorQuantization (default false); varbox/median preserve the alpha of snapped source pixels"),
+      method: z.enum(["native", "varbox", "median"]).default("native").optional()
+        .describe("Extraction algorithm: 'native' (default, Aseprite ColorQuantization, unchanged legacy path), 'varbox' (C++ variance-reduction box priority + best cut position; preserves minority vivid accents), or 'median' (C++ classic pixel-frequency median-cut baseline)"),
+      space: z.enum(["oklab", "rgb"]).optional()
+        .describe("For method='varbox'/'median' only: clustering distance space (default 'oklab'; ignored for method='native')"),
+      snap_to_source: z.boolean().optional()
+        .describe("For method='varbox'/'median' only: true (default) snaps every cluster representative to an actual source pixel color; false returns raw cluster centroids (ignored for method='native')"),
+      kmeans: z.number().int().min(0).max(32).optional()
+        .describe("For method='varbox'/'median' only: K-means refinement iterations after initial box splitting (default 6; pass 0 for pure initial box partition; ignored for method='native')"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
-      const body = `
+      const method = args.method ?? "native";
+      const maxColors = args.max_colors ?? 16;
+      if (method === "native") {
+        const body = `
 ${luaOpen(file)}
 app.activeSprite = spr
 if spr.colorMode ~= ColorMode.RGB then error("extract_palette requires RGB mode; convert with set_color_mode first") end
 app.transaction(function()
-  app.command.ColorQuantization{ui=false, maxColors=${args.max_colors ?? 16}, withAlpha=${args.with_alpha ? "true" : "false"}}
+  app.command.ColorQuantization{ui=false, maxColors=${maxColors}, withAlpha=${args.with_alpha ? "true" : "false"}}
 end)
 local p = get_palette(spr)
 local colors = {}
@@ -257,6 +272,46 @@ for i = 0, #p - 1 do
 end
 save(spr)
 ok_result({ colors = colors, count = #colors })
+`;
+        return bodyResult(ctx, body, { mutating: true });
+      }
+
+      const space = args.space ?? "oklab";
+      const snap = args.snap_to_source !== false;
+      const kmeans = args.kmeans ?? 6;
+      const body = `
+${luaOpen(file)}
+app.activeSprite = spr
+if spr.colorMode ~= ColorMode.RGB then error("extract_palette requires RGB mode; convert with set_color_mode first") end
+local l = app.activeLayer or spr.layers[#spr.layers]
+local cel = app.activeCel
+if not cel or cel.layer ~= l then cel = l:cel(app.activeFrame) end
+if not cel then
+  local anyCel = nil
+  for _, f in ipairs(spr.frames) do local c0 = l:cel(f) if c0 then anyCel = c0 break end end
+  cel = anyCel
+end
+if not cel or not cel.image or cel.image.colorMode ~= ColorMode.RGB then error("extract_palette varbox/median requires an RGB cel image on the target layer") end
+local res = fxd.extract_palette(cel.image, ${maxColors}, {
+  method = "${luaEscape(method)}", space = "${luaEscape(space)}",
+  snapToSource = ${snap}, kmeans = ${kmeans}
+})
+if #res.colors == 0 then error("extract_palette: sampled image has no opaque pixels to extract") end
+app.transaction(function()
+  local pal = Palette(#res.colors)
+  for i = 1, #res.colors do
+    local c = res.colors[i]
+    pal:setColor(i - 1, Color{ r = c.r, g = c.g, b = c.b, a = c.a })
+  end
+  spr:setPalette(pal)
+end)
+local colors = {}
+for i = 1, #res.colors do
+  local c = res.colors[i]
+  colors[#colors + 1] = string.format("#%02x%02x%02x", c.r, c.g, c.b)
+end
+save(spr)
+ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${luaEscape(method)}" })
 `;
       return bodyResult(ctx, body, { mutating: true });
     },
