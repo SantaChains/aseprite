@@ -259,6 +259,49 @@ maybe("batch e2e (real Aseprite)", () => {
         expect(pal.count).toBeLessThanOrEqual(8);
       });
 
+      it("cleans isolated clusters with despeckle_pixels while keeping diagonal strokes on RGB and INDEXED sprites", async () => {
+        const f = join(dir, `${mode}-despeckle.aseprite`);
+        await call(mode, "create_sprite", { file: f, width: 9, height: 9 });
+        const rows = [
+          "rrrrrrrrr",
+          "brrrrrrrr",
+          "rrrrrrrrr",
+          "rrrrrrrrr",
+          "rrrrrrrrr",
+          "rrgrrrrrr",
+          "rrrgrrrrr",
+          "rrrrgrrrr",
+          "rrrrrrrrr",
+        ];
+        for (const r of rows) expect(r).toHaveLength(9);
+        await call(mode, "pixel_map", {
+          file: f, palette: { r: "#ff0000", b: "#0000ff", g: "#00ff00" }, rows, x: 0, y: 0,
+        });
+
+        // min_area=3, keep_sharp_corners=true: removes 1 isolated blue dot, protects 3px diagonal line.
+        const r1 = parseText(await call(mode, "despeckle_pixels", { file: f, min_area: 3 }));
+        expect(r1.changed, JSON.stringify(r1)).toBe(1);
+        const at11 = parseText(await call(mode, "read_pixels", { file: f, x: 1, y: 1, width: 1, height: 1 }));
+        expect(Object.values(at11.palette)).toContain("#ff0000ff");
+
+        // INDEXED round-trip: convert sprite to indexed, re-plant an isolated blue dot, clean it.
+        await call(mode, "set_color_mode", { file: f, mode: "indexed" });
+        const gdot = await call(mode, "despeckle_pixels", { file: f, min_area: 3, keep_sharp_corners: false });
+        expect(gdot.isError, JSON.stringify(gdot)).toBeFalsy();
+        expect(parseText(gdot).changed).toBe(3); // green diagonal cleaned once sharp-corner guard is off
+
+        // Blue was already removed from the canvas before INDEXED conversion, so the
+        // extracted palette holds only red and green (blue would snap to red on pixel_map).
+        // Use green, which is still a palette entry, as the isolated INDEXED dot.
+        await call(mode, "pixel_map", { file: f, palette: { g: "#00ff00" }, rows: ["g"], x: 5, y: 5 });
+        const rIdx = await call(mode, "despeckle_pixels", { file: f, min_area: 2 });
+        expect(rIdx.isError, JSON.stringify(rIdx)).toBeFalsy();
+        expect(parseText(rIdx).changed).toBe(1);
+        const at55 = parseText(await call(mode, "read_pixels", { file: f, x: 5, y: 5, width: 1, height: 1 }));
+        expect(Object.values(at55.palette)).toContain("#ff0000ff");
+        expect(Object.values(at55.palette)).not.toContain("#00ff00ff");
+      });
+
       it("manages slices", async () => {
         const f = join(dir, `${mode}-slices.aseprite`);
         await call(mode, "create_sprite", { file: f, width: 16, height: 16 });

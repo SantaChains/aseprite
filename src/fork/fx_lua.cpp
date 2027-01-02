@@ -495,7 +495,9 @@ int Fx_pixelate(lua_State* L)
     if (algo == "box") p.algorithm = fxd::PixelateAlgorithm::Box;
     else if (algo == "nearest") p.algorithm = fxd::PixelateAlgorithm::Nearest;
     else if (algo == "kcentroid") p.algorithm = fxd::PixelateAlgorithm::KCentroid;
-    else return luaL_error(L, "fxd.pixelate: unknown algo '%s' (expected box, nearest, or kcentroid)", algo.c_str());
+    else if (algo == "mode") p.algorithm = fxd::PixelateAlgorithm::Mode;
+    else if (algo == "median") p.algorithm = fxd::PixelateAlgorithm::Median;
+    else return luaL_error(L, "fxd.pixelate: unknown algo '%s' (expected box, nearest, kcentroid, mode, or median)", algo.c_str());
   }
   if (p.gw < 1 || p.gw > 8192 || p.gh < 1 || p.gh > 8192)
     return luaL_error(L, "fxd.pixelate: gw and gh must be in 1..8192");
@@ -504,6 +506,43 @@ int Fx_pixelate(lua_State* L)
   const fxd::PixelBuf src = readRgbImage(L, srcImg, sw, sh);
   const fxd::PixelBuf out = fxd::pixelateRgba(src, sw, sh, p);
   pushRgbaImage(L, out, p.gw, p.gh);
+  return 1;
+}
+
+// game-fx (2027-01-02, Commit A): connected-component speckle cleanup.
+// fxd.despeckle(image, opts) -> new same-size RGBA Image. Only existing source
+// colors are emitted; alpha==0 source pixels are never overwritten.
+int Fx_despeckle(lua_State* L)
+{
+  doc::Image* srcImg = get_image_from_arg(L, 1);
+  int w, h;
+  const fxd::PixelBuf src = readRgbImage(L, srcImg, w, h);
+
+  fxd::DespeckleParams p;
+  if (lua_istable(L, 2)) {
+    p.minArea = optInt(L, 2, "minArea", optInt(L, 2, "min_area", 2));
+    p.connectivity8 = optBool(L, 2, "connectivity8", false);
+    lua_getfield(L, 2, "connectivity");
+    if (!lua_isnil(L, -1)) {
+      const std::string conn = luaL_checkstring(L, -1);
+      if (conn != "4" && conn != "8") {
+        lua_pop(L, 1);
+        return luaL_error(L, "fxd.despeckle: connectivity must be 4 or 8 (or use connectivity8 bool)");
+      }
+      p.connectivity8 = (conn == "8");
+    }
+    lua_pop(L, 1);
+    p.keepSharpCorners = optBool(L, 2, "keepSharpCorners", true);
+    p.eraseOrphans = optBool(L, 2, "eraseOrphans", true);
+  }
+  else if (!lua_isnoneornil(L, 2)) {
+    return luaL_error(L, "fxd.despeckle: opts must be a table");
+  }
+  if (p.minArea < 1 || p.minArea > 4096)
+    return luaL_error(L, "fxd.despeckle: minArea must be in 1..4096");
+
+  const fxd::PixelBuf out = fxd::despeckleRgba(src, w, h, p);
+  pushRgbaImage(L, out, w, h);
   return 1;
 }
 
@@ -1972,6 +2011,7 @@ const luaL_Reg kFunctions[] = {
   { "driver",   Fx_driver   },
   { "cable",    Fx_cable    },
   { "pixelate", Fx_pixelate },
+  { "despeckle", Fx_despeckle },
   { "errdiffuse", Fx_errdiffuse },
   { "map_palette", Fx_mapPalette },
   { "ramp",     Fx_ramp     },

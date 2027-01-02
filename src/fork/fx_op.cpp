@@ -773,6 +773,104 @@ PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelatePar
     return out;
   }
 
+  if (p.algorithm == PixelateAlgorithm::Mode || p.algorithm == PixelateAlgorithm::Median) {
+    std::vector<int> idxs;
+    idxs.reserve(static_cast<size_t>(cw * ch) + 16);
+    std::vector<OkLab> labs;
+    std::vector<uint8_t> assign;
+    for (int cy = 0; cy < gh; ++cy) {
+      const int y0 = std::min(srcH - 1, int(cy * ch));
+      const int y1 = std::min(srcH, std::max(y0 + 1, int((cy + 1) * ch)));
+      for (int cx = 0; cx < gw; ++cx) {
+        const int x0 = std::min(srcW - 1, int(cx * cw));
+        const int x1 = std::min(srcW, std::max(x0 + 1, int((cx + 1) * cw)));
+        idxs.clear();
+        for (int yy = y0; yy < y1; ++yy)
+          for (int xx = x0; xx < x1; ++xx) {
+            const int i = yy * srcW + xx;
+            if (src[size_t(i)].a > 0) idxs.push_back(i);
+          }
+        if (idxs.empty()) {
+          out[size_t(cy) * gw + cx] = Color{ 0, 0, 0, 0 };
+          continue;
+        }
+        const int n = int(idxs.size());
+        if (p.algorithm == PixelateAlgorithm::Median) {
+          std::sort(idxs.begin(), idxs.end(), [&](int a, int b) {
+            const double la = luminance(src[size_t(a)]);
+            const double lb = luminance(src[size_t(b)]);
+            return la < lb || (la == lb && a < b);
+          });
+          out[size_t(cy) * gw + cx] = src[size_t(idxs[size_t(n / 2)])];
+          continue;
+        }
+        // Mode: OkLab 2-means cluster vote, then return the exact medoid pixel
+        // of the winning cluster (never a mixed intermediate color).
+        bool allSame = true;
+        labs.resize(size_t(n));
+        for (int j = 0; j < n; ++j) {
+          const Color& c = src[size_t(idxs[size_t(j)])];
+          if (!(c == src[size_t(idxs[0])])) allSame = false;
+          labs[size_t(j)] = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+        }
+        if (allSame) {
+          out[size_t(cy) * gw + cx] = src[size_t(idxs[0])];
+          continue;
+        }
+        auto d2 = [](const OkLab& a, const OkLab& b) {
+          const double dl = a.L - b.L, da = a.a - b.a, db = a.b - b.b;
+          return dl * dl + da * da + db * db;
+        };
+        OkLab c0 = labs[0];
+        OkLab c1 = labs[0];
+        double farD = -1.0;
+        for (int j = 0; j < n; ++j) {
+          const double dd = d2(labs[size_t(j)], c0);
+          if (dd > farD) { farD = dd; c1 = labs[size_t(j)]; }
+        }
+        assign.resize(size_t(n));
+        for (int it = 0; it < 8; ++it) {
+          double s0[3] = { 0, 0, 0 }, s1[3] = { 0, 0, 0 };
+          int n0 = 0, n1 = 0;
+          for (int j = 0; j < n; ++j) {
+            const int k = d2(labs[size_t(j)], c1) < d2(labs[size_t(j)], c0) ? 1 : 0;
+            assign[size_t(j)] = uint8_t(k);
+            const OkLab& L = labs[size_t(j)];
+            if (k == 0) { s0[0] += L.L; s0[1] += L.a; s0[2] += L.b; ++n0; }
+            else { s1[0] += L.L; s1[1] += L.a; s1[2] += L.b; ++n1; }
+          }
+          if (n0 > 0) c0 = OkLab{ s0[0] / n0, s0[1] / n0, s0[2] / n0 };
+          if (n1 > 0) c1 = OkLab{ s1[0] / n1, s1[1] / n1, s1[2] / n1 };
+        }
+        int winN0 = 0, winN1 = 0;
+        for (int j = 0; j < n; ++j) {
+          const int k = d2(labs[size_t(j)], c1) < d2(labs[size_t(j)], c0) ? 1 : 0;
+          assign[size_t(j)] = uint8_t(k);
+          if (k == 0) ++winN0; else ++winN1;
+        }
+        const uint8_t win = winN1 > winN0 ? uint8_t(1) : uint8_t(0);
+        OkLab m{ 0, 0, 0 };
+        int winCnt = 0;
+        for (int j = 0; j < n; ++j) {
+          if (assign[size_t(j)] != win) continue;
+          m.L += labs[size_t(j)].L; m.a += labs[size_t(j)].a; m.b += labs[size_t(j)].b;
+          ++winCnt;
+        }
+        if (winCnt > 0) { m.L /= winCnt; m.a /= winCnt; m.b /= winCnt; }
+        else m = labs[0];
+        double bestD = 1e300;
+        int bestIdx = idxs[0];
+        for (int j = 0; j < n; ++j) {
+          if (assign[size_t(j)] != win) continue;
+          const double dd = d2(labs[size_t(j)], m);
+          if (dd < bestD) { bestD = dd; bestIdx = idxs[size_t(j)]; }
+        }
+        out[size_t(cy) * gw + cx] = src[size_t(bestIdx)];
+      }
+    }
+    return out;
+  }
+
   // Box (alpha-weighted premultiplied average, transparent cells stay transparent)
   for (int cy = 0; cy < gh; ++cy) {
     const int y0 = int(cy * ch);
@@ -800,6 +898,190 @@ PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelatePar
       out[size_t(cy) * gw + cx] = outC;
     }
   }
+  return out;
+}
+
+PixelBuf despeckleRgba(const PixelBuf& src, int w, int h, const DespeckleParams& p)
+{
+  PixelBuf out(src);
+  const int minArea = std::max(1, p.minArea);
+  if (w < 1 || h < 1 || minArea <= 1) return out;
+
+  const size_t total = size_t(w) * size_t(h);
+  std::vector<size_t> mark(total, 0); // per-candidate membership stamp
+  std::vector<uint8_t> done(total, 0);
+  size_t stamp = 0;
+  std::vector<int> queue;
+  queue.reserve(total);
+  std::vector<int> comp;
+  comp.reserve(64);
+  std::vector<std::pair<int, Color>> pending;
+  pending.reserve(1024);
+
+  const int dx4[4] = { 1, -1, 0, 0 };
+  const int dy4[4] = { 0, 0, 1, -1 };
+  const int dx8[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
+  const int dy8[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
+
+  auto diagSameCount = [&](int x, int y, const Color& col) {
+    int n = 0;
+    for (int k = 4; k < 8; ++k) {
+      const int nx = x + dx8[k], ny = y + dy8[k];
+      if (nx >= 0 && nx < w && ny >= 0 && ny < h)
+        if (src[size_t(ny) * size_t(w) + size_t(nx)] == col) ++n;
+    }
+    return n;
+  };
+
+  auto orthoSameCount = [&](int x, int y, const Color& col) {
+    int n = 0;
+    for (int k = 0; k < 4; ++k) {
+      const int nx = x + dx4[k], ny = y + dy4[k];
+      if (nx >= 0 && nx < w && ny >= 0 && ny < h)
+        if (src[size_t(ny) * size_t(w) + size_t(nx)] == col) ++n;
+    }
+    return n;
+  };
+
+  struct Vote { Color c; int count; double d2; };
+  std::vector<Vote> votes;
+
+  for (int sy = 0; sy < h; ++sy) {
+    for (int sx = 0; sx < w; ++sx) {
+      const int seed = sy * w + sx;
+      if (done[size_t(seed)]) continue;
+      const Color col = src[size_t(seed)];
+      if (col.a == 0) { done[size_t(seed)] = 1; continue; }
+
+      // BFS exact-color connected component.
+      comp.clear();
+      queue.clear();
+      queue.push_back(seed);
+      done[size_t(seed)] = 1;
+      for (size_t qi = 0; qi < queue.size(); ++qi) {
+        const int cur = queue[qi];
+        comp.push_back(cur);
+        const int cx = cur % w, cy = cur / w;
+        for (int k = 0; k < (p.connectivity8 ? 8 : 4); ++k) {
+          const int nx = cx + dx8[k], ny = cy + dy8[k];
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const int ni = ny * w + nx;
+          if (done[size_t(ni)]) continue;
+          if (!(src[size_t(ni)] == col)) continue;
+          done[size_t(ni)] = 1;
+          queue.push_back(ni);
+        }
+      }
+
+      if (int(comp.size()) >= minArea) continue; // large enough: keep intact
+
+      ++stamp;
+      for (int idx : comp) mark[size_t(idx)] = stamp;
+
+      // Sharp-corner / diagonal-stroke protection: evaluated per pixel of the
+      // candidate component, non-cascading (reads source snapshot only).
+      bool protect = false;
+      if (p.keepSharpCorners) {
+        for (int idx : comp) {
+          const int x = idx % w, y = idx / w;
+          const int diagSame = diagSameCount(x, y, col);
+          bool pxProtect = diagSame >= 2;
+          if (!pxProtect && diagSame == 1) {
+            int orthoSameOutside = 0;
+            for (int k = 0; k < 4; ++k) {
+              const int nx = x + dx4[k], ny = y + dy4[k];
+              if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+              const int ni = ny * w + nx;
+              if (mark[size_t(ni)] != stamp && src[size_t(ni)] == col) ++orthoSameOutside;
+            }
+            if (orthoSameOutside == 0) {
+              // Line-endpoint case: attached only diagonally to a neighbor
+              // that is itself a thin-stroke interior point (>=2 diagonals,
+              // 0 orthogonal same-color neighbors -- distinguishes a 1px line
+              // from a corner pixel of a solid block).
+              for (int k = 4; k < 8; ++k) {
+                const int nx = x + dx8[k], ny = y + dy8[k];
+                if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+                if (!(src[size_t(ny) * size_t(w) + size_t(nx)] == col)) continue;
+                if (diagSameCount(nx, ny, col) >= 2 && orthoSameCount(nx, ny, col) == 0)
+                  pxProtect = true;
+              }
+            }
+          }
+          if (pxProtect) { protect = true; break; }
+        }
+      }
+      if (protect) continue;
+
+      // Ring vote: 8-neighbors of component pixels, excluding the component
+      // itself and transparent pixels; prefer frequent colors and tie-break by
+      // OkLab closeness to the component color, then RGBA lexicographic order.
+      votes.clear();
+      bool hasTransparentRing = false;
+      OkLab colLab{ 0, 0, 0 };
+      bool colLabInit = false;
+      for (int idx : comp) {
+        const int x = idx % w, y = idx / w;
+        for (int k = 0; k < 8; ++k) {
+          const int nx = x + dx8[k], ny = y + dy8[k];
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const int ni = ny * w + nx;
+          if (mark[size_t(ni)] == stamp) continue;
+          const Color& nc = src[size_t(ni)];
+          if (nc.a == 0) { hasTransparentRing = true; continue; }
+          if (nc == col) continue;
+          bool found = false;
+          for (Vote& v : votes) {
+            if (v.c == nc) { ++v.count; found = true; break; }
+          }
+          if (!found) {
+            if (!colLabInit) {
+              colLab = rgbToOkLab(col.r / 255.0, col.g / 255.0, col.b / 255.0);
+              colLabInit = true;
+            }
+            const OkLab nl = rgbToOkLab(nc.r / 255.0, nc.g / 255.0, nc.b / 255.0);
+            const double dl = nl.L - colLab.L, da = nl.a - colLab.a, db = nl.b - colLab.b;
+            votes.push_back(Vote{ nc, 1, dl * dl + da * da + db * db });
+          }
+        }
+      }
+
+      Color repl{ 0, 0, 0, 0 };
+      bool replace = false;
+      if (!votes.empty()) {
+        int best = 0;
+        for (size_t vi = 1; vi < votes.size(); ++vi) {
+          const Vote& a = votes[vi];
+          const Vote& b = votes[size_t(best)];
+          bool better = a.count > b.count;
+          if (a.count == b.count) {
+            if (a.d2 < b.d2 - 1e-12) better = true;
+            else if (std::abs(a.d2 - b.d2) <= 1e-12) {
+              if (a.c.r != b.c.r) better = a.c.r < b.c.r;
+              else if (a.c.g != b.c.g) better = a.c.g < b.c.g;
+              else if (a.c.b != b.c.b) better = a.c.b < b.c.b;
+              else better = a.c.a < b.c.a;
+            }
+          }
+          if (better) best = int(vi);
+        }
+        repl = votes[size_t(best)].c;
+        replace = true;
+      }
+      else if (p.eraseOrphans && hasTransparentRing) {
+        // Fully isolated speckle floating on transparency: erase it. A solid
+        // canvas without any transparent neighbor never reaches here, so its
+        // alpha is preserved (no new transparent pixels on opaque inputs).
+        repl = Color{ 0, 0, 0, 0 };
+        replace = true;
+      }
+
+      if (replace)
+        for (int idx : comp) pending.emplace_back(idx, repl);
+    }
+  }
+
+  for (const auto& kv : pending) out[size_t(kv.first)] = kv.second;
   return out;
 }
 

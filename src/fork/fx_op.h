@@ -208,7 +208,13 @@ PixelBuf gradientMapRgba(const PixelBuf& src, int w, int h,
 // spatial downscale to an exact gw x gh grid (cells always partition the
 // source, no gaps/overlaps). NOTE: keep this file pure ASCII; MSVC under
 // codepage 936 misparses UTF-8 comments and swallows lines (C4819).
-enum class PixelateAlgorithm { Box, Nearest, KCentroid };
+// Existing enum values 0..2 stay stable. Appended G5a modes:
+//   Mode   = per-cell deterministic OkLab 2-means vote, output the medoid (an
+//            actual source pixel closest to the winning cluster centroid);
+//   Median = per-cell Rec.709 luminance median pixel (exact source pixel).
+// Mode and Median always return an exact pixel color from the cell (or
+// transparent when every pixel in the cell has alpha==0).
+enum class PixelateAlgorithm { Box = 0, Nearest = 1, KCentroid = 2, Mode = 3, Median = 4 };
 
 struct PixelateParams {
   int gw = 32;
@@ -218,6 +224,26 @@ struct PixelateParams {
 };
 
 PixelBuf pixelateRgba(const PixelBuf& src, int srcW, int srcH, const PixelateParams& p);
+
+// ---------------------------------------------------------------------------
+// game-fx (2027-01-02, Commit A / G1 + K11): connected-component despeckle.
+// Groups exact-RGBA non-transparent pixels into components (4- or 8-connected).
+// Components with area < minArea are replaced by their surrounding neighbor
+// dominant color (most frequent color in the 8-neighbor ring outside the
+// component; ties broken by OkLab closeness to the component color), so the
+// output color set is always a subset of the source color set (alpha==0 is
+// only emitted when transparent pixels already exist in the source).
+// All replacements are computed from the unmodified source snapshot and
+// applied together at the end (no order-dependent cascades).
+// ---------------------------------------------------------------------------
+struct DespeckleParams {
+  int minArea = 2;              // area < minArea is a candidate; <=1 is a no-op
+  bool connectivity8 = false;   // default 4-connectivity
+  bool keepSharpCorners = true; // protect 45-deg strokes and sharp diagonal tips
+  bool eraseOrphans = true;     // isolated candidate next to transparency -> erase
+};
+
+PixelBuf despeckleRgba(const PixelBuf& src, int w, int h, const DespeckleParams& p);
 
 // Enum values of the first three kernels are stable (0..2); new kernels are
 // appended at the end.

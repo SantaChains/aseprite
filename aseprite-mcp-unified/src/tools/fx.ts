@@ -125,6 +125,84 @@ export const fxTools: ToolDef[] = [
     },
   },
   {
+    name: "despeckle_pixels",
+    description:
+      "Remove isolated pixel clusters (connected components of identical RGBA smaller than min_area) using the game-fx " +
+      "C++ fxd.despeckle kernel. Replacement colors come only from surrounding existing neighbor colors (output color set " +
+      "is a strict subset of input), so pixel-art palettes are never polluted with blended intermediate colors. " +
+      "keep_sharp_corners protects 45-degree 1px diagonal strokes and sharp tips; erase_orphans removes specks floating on " +
+      "transparency. Works on RGB, INDEXED and GRAY sprites (results snap back through the sprite palette when indexed).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    schema: {
+      file: fileArg,
+      layer: z.string().optional().describe("Optional target layer name (default: active layer, or bottom layer if none active); must be a non-group image layer"),
+      frame: frameArg.describe("1-based frame index to despeckle (default 1)"),
+      min_area: z.number().int().min(1).max(4096).default(2).describe("Connected components with pixel area strictly less than min_area are candidates for cleanup (1-4096, default 2; min_area=1 is a no-op)"),
+      connectivity_8: z.boolean().default(false).describe("When false (default) components use 4-connectivity so 1px diagonal lines stay separate; when true, diagonal neighbors of identical color merge into one component"),
+      keep_sharp_corners: z.boolean().default(true).describe("Protect 45-degree diagonal 1px strokes (including endpoints) and sharp diagonal corner tips from removal (default true)"),
+      erase_orphans: z.boolean().default(true).describe("Erase isolated speckles that have no opaque neighbors and only touch transparency (default true); set false to preserve floating dots"),
+    },
+    handler: async (args, ctx) => {
+      const file = spritePath(args.file);
+      const frame = Number(args.frame ?? 1);
+      const minArea = Number(args.min_area ?? 2);
+      const layerLua = args.layer
+        ? `local layer = find_layer(spr, "${luaEscape(args.layer)}")
+if not layer then error("Layer not found: ${luaEscape(args.layer)}") end`
+        : "local layer = app.activeLayer or spr.layers[1]";
+      const body = `
+${luaOpen(file)}
+${layerLua}
+if layer.isGroup then error("Cannot despeckle a group layer") end
+if ${frame} < 1 or ${frame} > #spr.frames then error("Frame out of range: ${frame}") end
+if type(fxd) ~= "table" or type(fxd.despeckle) ~= "function" then
+  error("despeckle_pixels requires the game-fx kernel (fxd.despeckle not found)")
+end
+local cel = layer:cel(spr.frames[${frame}])
+if cel then
+  local srcImg = cel.image
+  local w, h = srcImg.width, srcImg.height
+  local rgbIn = Image(w, h, ColorMode.RGB)
+  for y = 0, h - 1 do
+    for x = 0, w - 1 do
+      local r, g, b, a = pixel_rgba(spr, srcImg:getPixel(x, y))
+      if r then rgbIn:putPixel(x, y, app.pixelColor.rgba(r, g, b, a or 255)) end
+    end
+  end
+  local out = fxd.despeckle(rgbIn, {
+    minArea = ${minArea},
+    connectivity8 = ${args.connectivity_8 ? "true" : "false"},
+    keepSharpCorners = ${args.keep_sharp_corners === false ? "false" : "true"},
+    eraseOrphans = ${args.erase_orphans === false ? "false" : "true"},
+  })
+  local changed = 0
+  local cache = {}
+  app.transaction(function()
+    local img, commit = cel_img(cel)
+    for y = 0, h - 1 do
+      for x = 0, w - 1 do
+        local v = out:getPixel(x, y)
+        local c = Color{ r = app.pixelColor.rgbaR(v), g = app.pixelColor.rgbaG(v),
+                         b = app.pixelColor.rgbaB(v), a = app.pixelColor.rgbaA(v) }
+        local nv = pixel_value(spr, c, cache)
+        if img:getPixel(x, y) ~= nv then
+          img:putPixel(x, y, nv)
+          changed = changed + 1
+        end
+      end
+    end
+    commit()
+  end)
+  save(spr)
+  ok_result({ changed = changed, width = w, height = h, frame = ${frame} })
+else
+  ok_result({ changed = 0, skipped = true, frame = ${frame} })
+end
+`;
+      return bodyResult(ctx, body, { mutating: true });
+    },
+  },
+  {
     name: "apply_convolution",
     description:
       "Native convolution filter (blur/sharpen/edges/emboss). matrix must be a built-in name from list_convolution_matrices.",

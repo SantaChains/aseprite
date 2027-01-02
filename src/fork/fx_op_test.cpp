@@ -1368,6 +1368,187 @@ int main()
            "map_palette lweight<1 preserves cyan hue instead of snapping to grey");
   }
 
+  // -------------------------------------------------------------------------
+  // Commit A (G1 despeckle / K11 + G5a pixelate Mode & Median) tests.
+  // -------------------------------------------------------------------------
+  auto countColor = [](const PixelBuf& b, const Color& c) {
+    int n = 0;
+    for (const Color& v : b) if (v == c) ++n;
+    return n;
+  };
+  auto inSet = [](const PixelBuf& src, const Color& c) {
+    for (const Color& v : src) if (v == c) return true;
+    return false;
+  };
+
+  // 1. Isolated 1px dot inside a flat field is replaced by the neighbor color.
+  {
+    const Color red{ 200, 30, 30, 255 }, blue{ 0, 0, 255, 255 };
+    PixelBuf img(64, red);
+    img[4 * 8 + 4] = blue;
+    DespeckleParams dp;
+    const PixelBuf out = despeckleRgba(img, 8, 8, dp);
+    expect(countColor(out, blue) == 0 && countColor(out, red) == 64,
+           "despeckle removes isolated 1px speckle inside flat field");
+    DespeckleParams noOp = dp;
+    noOp.minArea = 1;
+    expect(despeckleRgba(img, 8, 8, noOp) == img, "despeckle minArea<=1 is identity");
+
+    // 2px bar removed when minArea=3, kept when minArea=2.
+    PixelBuf bar(64, red);
+    bar[3 * 8 + 3] = blue; bar[3 * 8 + 4] = blue;
+    DespeckleParams m3; m3.minArea = 3;
+    DespeckleParams m2; m2.minArea = 2;
+    expect(countColor(despeckleRgba(bar, 8, 8, m3), blue) == 0,
+           "despeckle minArea=3 removes 2px component");
+    expect(despeckleRgba(bar, 8, 8, m2) == bar,
+           "despeckle minArea=2 keeps 2px component intact");
+  }
+
+  // 2. keepSharpCorners: 45-degree 1px diagonal line survives under 4-conn cleanup,
+  //    and sharp diagonal tips survive, while stray pixels on a square corner are cleaned.
+  {
+    const Color bg{ 180, 40, 40, 255 }, line{ 20, 200, 80, 255 }, block{ 40, 60, 220, 255 };
+    PixelBuf diagImg(81, bg); // 9x9
+    diagImg[2 * 9 + 2] = line; diagImg[3 * 9 + 3] = line; diagImg[4 * 9 + 4] = line;
+    DespeckleParams dp; // minArea=2 default, connectivity8=false
+    dp.minArea = 3;
+    expect(countColor(despeckleRgba(diagImg, 9, 9, dp), line) == 3,
+           "despeckle keepSharpCorners protects 1px 45-deg diagonal stroke");
+    DespeckleParams noKeep = dp;
+    noKeep.keepSharpCorners = false;
+    expect(countColor(despeckleRgba(diagImg, 9, 9, noKeep), line) == 0,
+           "despeckle keepSharpCorners=false removes unconnected 4-conn diagonals");
+
+    // Stray pixel at (1,1) diagonally touching solid square corner (2,2).
+    PixelBuf sq(121, bg); // 11x11
+    for (int y = 2; y <= 7; ++y)
+      for (int x = 2; x <= 7; ++x) sq[y * 11 + x] = block;
+    sq[1 * 11 + 1] = block;
+    DespeckleParams sdp; sdp.minArea = 2;
+    const PixelBuf sqOut = despeckleRgba(sq, 11, 11, sdp);
+    expect(sqOut[1 * 11 + 1] == bg && countColor(sqOut, block) == 36,
+           "despeckle cleans stray pixel attached to solid square corner without touching square");
+  }
+
+  // 3. Orphan erase on transparency + never invent transparent pixels on opaque input,
+  //    and general subset-of-source-color-set invariant across parameter combinations.
+  {
+    PixelBuf iso(144, Color{ 0, 0, 0, 0 }); // 12x12 transparent
+    iso[5 * 12 + 5] = Color{ 240, 240, 0, 255 };
+    DespeckleParams dp; dp.eraseOrphans = true;
+    const PixelBuf erased = despeckleRgba(iso, 12, 12, dp);
+    expect(countColor(erased, Color{ 240, 240, 0, 255 }) == 0,
+           "despeckle eraseOrphans removes isolated floating dot on transparency");
+    DespeckleParams keepOrphan = dp; keepOrphan.eraseOrphans = false;
+    expect(despeckleRgba(iso, 12, 12, keepOrphan) == iso,
+           "despeckle eraseOrphans=false keeps floating dot");
+
+    PixelBuf solid(64, Color{ 12, 34, 56, 255 }); // 8x8 opaque
+    DespeckleParams bigMin; bigMin.minArea = 100; bigMin.eraseOrphans = true;
+    expect(despeckleRgba(solid, 8, 8, bigMin) == solid,
+           "despeckle never turns a solid opaque image transparent even when minArea > pixels");
+
+    // Pseudo-random multi-color image with transparency: exhaustive flag check.
+    PixelBuf noisy(40 * 40);
+    for (int i = 0; i < 40 * 40; ++i) {
+      const uint32_t h = hashU32(1234, i, 77);
+      if ((h % 10) < 2) noisy[size_t(i)] = Color{ 0, 0, 0, 0 };
+      else {
+        static const Color pal[5] = {
+          Color{ 20, 30, 40, 255 }, Color{ 200, 50, 60, 255 },
+          Color{ 60, 180, 90, 255 }, Color{ 230, 200, 70, 255 },
+          Color{ 120, 80, 200, 255 }
+        };
+        noisy[size_t(i)] = pal[(h >> 8) % 5];
+      }
+    }
+    bool subsetOk = true, transKept = true;
+    for (int c8 = 0; c8 < 2; ++c8)
+      for (int kc = 0; kc < 2; ++kc)
+        for (int eo = 0; eo < 2; ++eo) {
+          DespeckleParams q;
+          q.minArea = 4; q.connectivity8 = c8 != 0;
+          q.keepSharpCorners = kc != 0; q.eraseOrphans = eo != 0;
+          const PixelBuf r = despeckleRgba(noisy, 40, 40, q);
+          if (r.size() != noisy.size()) subsetOk = false;
+          for (size_t i = 0; i < noisy.size(); ++i) {
+            if (!inSet(noisy, r[i])) subsetOk = false;
+            if (noisy[i].a == 0 && !(r[i].a == 0)) transKept = false;
+          }
+          if (r != despeckleRgba(noisy, 40, 40, q)) subsetOk = false; // determinism
+        }
+    expect(subsetOk, "despeckle output color set subset of source + deterministic (all flag combos)");
+    expect(transKept, "despeckle never overwrites source transparent pixels");
+  }
+
+  // 4. pixelate Mode (dominant cluster medoid) and Median (luminance median pixel).
+  {
+    // 8x8 image -> 2x2 output (each cell 4x4): cell (0,0) has 9 black + 7 white;
+    // cell (1,0) has 15 dark grey + 1 white outlier; cell (0,1) fully transparent;
+    // cell (1,1) unique-ish colors to check cell-membership below.
+    const int W = 8, H = 8;
+    PixelBuf src(W * H, Color{ 0, 0, 0, 0 });
+    const Color blk{ 0, 0, 0, 255 }, wht{ 255, 255, 255, 255 }, dark{ 40, 40, 40, 255 };
+    for (int y = 0; y < 4; ++y)
+      for (int x = 0; x < 4; ++x)
+        src[y * W + x] = (y * 4 + x < 9) ? blk : wht;
+    for (int y = 0; y < 4; ++y)
+      for (int x = 4; x < 8; ++x)
+        src[y * W + x] = (x == 7 && y == 0) ? wht : dark;
+    PixelateParams mp; mp.gw = 2; mp.gh = 2;
+    mp.algorithm = PixelateAlgorithm::Mode;
+    const PixelBuf modeOut = pixelateRgba(src, W, H, mp);
+    expect(modeOut[0] == blk, "pixelate mode picks winning cluster medoid (black) over mixed grey");
+    mp.algorithm = PixelateAlgorithm::Box;
+    const PixelBuf boxOut = pixelateRgba(src, W, H, mp);
+    expect(boxOut[0].r > 20 && boxOut[0].r < 235, "pixelate box mixes into intermediate grey (contrast check)");
+    mp.algorithm = PixelateAlgorithm::Mode;
+    expect(modeOut[2].a == 0, "pixelate mode transparent cell stays transparent");
+    mp.algorithm = PixelateAlgorithm::Median;
+    const PixelBuf medOut = pixelateRgba(src, W, H, mp);
+    expect(medOut[1] == dark, "pixelate median rejects single bright outlier and returns source pixel");
+
+    // Every output pixel of Mode and Median on a rich photo-like gradient/noise
+    // buffer is an exact pixel color from its own source cell.
+    const int SW = 37, SH = 29;
+    PixelBuf rich(size_t(SW) * SH);
+    for (int y = 0; y < SH; ++y)
+      for (int x = 0; x < SW; ++x) {
+        const uint32_t h = hashU32(99, x, y);
+        rich[size_t(y) * SW + x] = Color{
+          uint8_t((x * 6 + y * 3 + int(h & 31)) & 255),
+          uint8_t((x * 2 + y * 9 + int((h >> 5) & 31)) & 255),
+          uint8_t((h >> 11) & 255), 255
+        };
+      }
+    for (int algo = 3; algo <= 4; ++algo) {
+      PixelateParams q; q.gw = 11; q.gh = 8;
+      q.algorithm = static_cast<PixelateAlgorithm>(algo);
+      const PixelBuf out = pixelateRgba(rich, SW, SH, q);
+      const PixelBuf out2 = pixelateRgba(rich, SW, SH, q);
+      bool cellMember = out.size() == size_t(88) && out == out2;
+      for (int cy = 0; cy < q.gh; ++cy) {
+        const int y0 = std::min(SH - 1, int(cy * (double(SH) / q.gh)));
+        const int y1 = std::min(SH, std::max(y0 + 1, int((cy + 1) * (double(SH) / q.gh))));
+        for (int cx = 0; cx < q.gw; ++cx) {
+          const int x0 = std::min(SW - 1, int(cx * (double(SW) / q.gw)));
+          const int x1 = std::min(SW, std::max(x0 + 1, int((cx + 1) * (double(SW) / q.gw))));
+          bool found = false;
+          for (int yy = y0; yy < y1; ++yy)
+            for (int xx = x0; xx < x1; ++xx)
+              if (rich[size_t(yy) * SW + xx] == out[size_t(cy) * q.gw + cx]) found = true;
+          if (!found) cellMember = false;
+        }
+      }
+      expect(cellMember, "pixelate mode/median deterministic and every output is exact source-cell pixel");
+      // Also non-divisible / upscaling grid size does not crash or sample OOB.
+      PixelateParams up = q; up.gw = 41; up.gh = 33;
+      const PixelBuf upOut = pixelateRgba(rich, SW, SH, up);
+      expect(upOut.size() == size_t(41 * 33), "pixelate mode/median grid larger than source safe");
+    }
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;
