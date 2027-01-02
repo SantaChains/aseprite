@@ -341,6 +341,37 @@ ok_result({ pure = pure })
     expect(okClamped.pure).toBe(true);
   });
 
+  it("quantize_palette space=ciede2000 snaps to CIEDE2000-closest palette color", async () => {
+    const qFile = join(dir, "quant-ciede2000.aseprite");
+    expect((await call("create_sprite", { file: qFile, width: 8, height: 8, colorMode: "rgb" })).isError).toBeFalsy();
+    expect((await call("set_palette", { file: qFile, colors: ["#0a3c82", "#4e4462"] })).isError).toBeFalsy();
+    await luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+for y = 0, 7 do for x = 0, 7 do
+  im:putPixel(x, y, app.pixelColor.rgba(40, 80, 120, 255))
+end end
+save(spr)
+ok_result({ ok = true })
+`);
+    const r = await call("quantize_palette", { file: qFile, space: "ciede2000" });
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
+    const stats = await luaOk(`
+${luaOpen(qFile)}
+local im = spr.layers[1]:cel(spr.frames[1]).image
+local blueHits = 0
+for y = 0, 7 do for x = 0, 7 do
+  local v = im:getPixel(x, y)
+  if app.pixelColor.rgbaR(v) == 10 and app.pixelColor.rgbaG(v) == 60 and app.pixelColor.rgbaB(v) == 130 then
+    blueHits = blueHits + 1
+  end
+end end
+ok_result({ blueHits = blueHits })
+`);
+    // CIEDE2000 favors hue-family blue (#0a3c82) over gray-purple (#4e4462) for #284e78.
+    expect(stats.blueHits).toBe(64);
+  });
+
   it("fixes legacy quantize_palette skipping palette[0] on RGB and palette_index out-of-range fallback", async () => {
     const qFile = join(dir, "quant-rgb-black.aseprite");
     expect((await call("create_sprite", { file: qFile, width: 4, height: 4, colorMode: "rgb" })).isError).toBeFalsy();

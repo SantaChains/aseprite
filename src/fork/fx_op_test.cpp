@@ -1801,6 +1801,153 @@ int main()
            rotateRotspriteRgba(one, 1, 1, 30.0, false).size() == 1, "rotsprite 1x1 safe");
   }
 
+  // Commit D: G6 CIEDE2000 (Sharma 34 pairs + two-stage shortlist) + gamutMapOklch.
+  {
+    static constexpr double sharma34[][7] = {
+      { 50.0000, 2.6772, -79.7751, 50.0000, 0.0000, -82.7485, 2.0425 },
+      { 50.0000, 3.1571, -77.2803, 50.0000, 0.0000, -82.7485, 2.8615 },
+      { 50.0000, 2.8361, -74.0200, 50.0000, 0.0000, -82.7485, 3.4412 },
+      { 50.0000, -1.3802, -84.2814, 50.0000, 0.0000, -82.7485, 1.0000 },
+      { 50.0000, -1.1848, -84.8006, 50.0000, 0.0000, -82.7485, 1.0000 },
+      { 50.0000, -0.9009, -85.5211, 50.0000, 0.0000, -82.7485, 1.0000 },
+      { 50.0000, 0.0000, 0.0000, 50.0000, -1.0000, 2.0000, 2.3669 },
+      { 50.0000, -1.0000, 2.0000, 50.0000, 0.0000, 0.0000, 2.3669 },
+      { 50.0000, 2.4900, -0.0010, 50.0000, -2.4900, 0.0009, 7.1792 },
+      { 50.0000, 2.4900, -0.0010, 50.0000, -2.4900, 0.0010, 7.1792 },
+      { 50.0000, 2.4900, -0.0010, 50.0000, -2.4900, 0.0011, 7.2195 },
+      { 50.0000, 2.4900, -0.0010, 50.0000, -2.4900, 0.0012, 7.2195 },
+      { 50.0000, -0.0010, 2.4900, 50.0000, 0.0009, -2.4900, 4.8045 },
+      { 50.0000, -0.0010, 2.4900, 50.0000, 0.0010, -2.4900, 4.8045 },
+      { 50.0000, -0.0010, 2.4900, 50.0000, 0.0011, -2.4900, 4.7461 },
+      { 50.0000, 2.5000, 0.0000, 50.0000, 0.0000, -2.5000, 4.3065 },
+      { 50.0000, 2.5000, 0.0000, 73.0000, 25.0000, -18.0000, 27.1492 },
+      { 50.0000, 2.5000, 0.0000, 61.0000, -5.0000, 29.0000, 22.8977 },
+      { 50.0000, 2.5000, 0.0000, 56.0000, -27.0000, -3.0000, 31.9030 },
+      { 50.0000, 2.5000, 0.0000, 58.0000, 24.0000, 15.0000, 19.4535 },
+      { 50.0000, 2.5000, 0.0000, 50.0000, 3.1736, 0.5854, 1.0000 },
+      { 50.0000, 2.5000, 0.0000, 50.0000, 3.2972, 0.0000, 1.0000 },
+      { 50.0000, 2.5000, 0.0000, 50.0000, 1.8634, 0.5757, 1.0000 },
+      { 50.0000, 2.5000, 0.0000, 50.0000, 3.2592, 0.3350, 1.0000 },
+      { 60.2574, -34.0099, 36.2677, 60.4626, -34.1751, 39.4387, 1.2644 },
+      { 63.0109, -31.0961, -5.8663, 62.8187, -29.7946, -4.0864, 1.2630 },
+      { 61.2901, 3.7196, -5.3901, 61.4292, 2.2480, -4.9620, 1.8731 },
+      { 35.0831, -44.1164, 3.7933, 35.0232, -40.0716, 1.5901, 1.8645 },
+      { 22.7233, 20.0904, -46.6940, 23.0331, 14.9730, -42.5619, 2.0373 },
+      { 36.4612, 47.8580, 18.3852, 36.2715, 50.5065, 21.2231, 1.4146 },
+      { 90.8027, -2.0831, 1.4410, 91.1528, -1.6435, 0.0447, 1.4441 },
+      { 90.9257, -0.5406, -0.9208, 88.6381, -0.8985, -0.7239, 1.5381 },
+      { 6.7747, -0.2908, -2.4247, 5.8714, -0.0985, -2.2286, 0.6377 },
+      { 2.0776, 0.0795, -1.1350, 0.9033, -0.0636, -0.5514, 0.9082 },
+    };
+    double maxSharmaErr = 0.0;
+    for (const auto& row : sharma34) {
+      const Lab x{ row[0], row[1], row[2] }, y{ row[3], row[4], row[5] };
+      const double err = std::fabs(deltaE2000(x, y) - row[6]);
+      if (err > maxSharmaErr) maxSharmaErr = err;
+      const double revErr = std::fabs(deltaE2000(y, x) - row[6]);
+      if (revErr > maxSharmaErr) maxSharmaErr = revErr;
+    }
+    std::printf("  ciede2000 sharma 34-pair max abs err (both directions): %.7f\n", maxSharmaErr);
+    expect(maxSharmaErr < 1e-4, "CIEDE2000 matches all 34 Sharma reference pairs within 1e-4 (incl. pair 14 and symmetry)");
+
+    const Lab wLab = rgbToLab(1.0, 1.0, 1.0), bLab = rgbToLab(0.0, 0.0, 0.0), gLab = rgbToLab(0.5, 0.5, 0.5);
+    expect(std::fabs(wLab.L - 100.0) < 0.05 && std::fabs(wLab.a) < 0.05 && std::fabs(wLab.b) < 0.05,
+           "rgbToLab white -> L~100, a,b~0");
+    expect(std::fabs(bLab.L) < 1e-6 && std::fabs(gLab.a) < 0.05 && std::fabs(gLab.b) < 0.05,
+           "rgbToLab black L~0 and mid gray a,b~0");
+
+    // Two-stage CIEDE2000 shortlist (m=16) vs exact brute force (m >= palette size)
+    // and independent nearestColor(..., Ciede2000) consistency check.
+    uint32_t rngState = 0x9E3779B9u;
+    auto nextRand = [&]() -> uint32_t {
+      rngState ^= rngState << 13; rngState ^= rngState >> 17; rngState ^= rngState << 5;
+      return rngState;
+    };
+    std::vector<Color> bigPal;
+    for (int i = 0; i < 256; ++i) {
+      bigPal.push_back(Color{ uint8_t(nextRand() & 255), uint8_t(nextRand() & 255), uint8_t(nextRand() & 255), 255 });
+    }
+    PixelBuf qbuf(4096);
+    for (size_t i = 0; i < qbuf.size(); ++i) {
+      qbuf[i] = Color{ uint8_t(nextRand() & 255), uint8_t(nextRand() & 255), uint8_t(nextRand() & 255), 255 };
+    }
+    MapPaletteParams mp16, mpFull;
+    mp16.space = MatchSpace::Ciede2000; mp16.dither = MapPaletteDither::Nearest;
+    mp16.ciedeShortlist = 16;
+    mpFull = mp16; mpFull.ciedeShortlist = 100000;
+    const PixelBuf out16 = mapPaletteRgba(qbuf, 64, 64, bigPal, mp16);
+    const PixelBuf outFull = mapPaletteRgba(qbuf, 64, 64, bigPal, mpFull);
+    int match16 = 0, matchNearest = 0;
+    for (size_t i = 0; i < qbuf.size(); ++i) {
+      if (out16[i] == outFull[i]) ++match16;
+      const int idxFull = nearestColor(bigPal, qbuf[i], MatchSpace::Ciede2000, -1);
+      if (idxFull >= 0 && outFull[i] == bigPal[size_t(idxFull)]) ++matchNearest;
+    }
+    const double agree16 = double(match16) / double(qbuf.size());
+    std::printf("  ciede2000 two-stage m=16 vs brute (256-color pal, 4096 queries): agreement=%.4f%%\n", agree16 * 100.0);
+    expect(matchNearest == int(qbuf.size()), "mapPalette full brute CIEDE2000 agrees 100% with nearestColor(Ciede2000)");
+    expect(agree16 >= 0.995, "mapPalette CIEDE2000 m=16 shortlist agrees >=99.5% with brute force on 256 colors");
+    // Skip-transparent + member-of-palette invariant on CIEDE2000 nearest.
+    bool palOnly = true;
+    for (const Color& c : out16) {
+      bool found = false;
+      for (const Color& pc : bigPal) if (pc == c) { found = true; break; }
+      if (!found) palOnly = false;
+    }
+    expect(palOnly, "mapPalette CIEDE2000 emits exact palette colors only");
+    std::vector<Color> smallPal(bigPal.begin(), bigPal.begin() + 8);
+    const PixelBuf s16 = mapPaletteRgba(qbuf, 64, 64, smallPal, mp16);
+    const PixelBuf sFull = mapPaletteRgba(qbuf, 64, 64, smallPal, mpFull);
+    expect(s16 == sFull, "CIEDE2000 m=16 is exact (100% brute match) when active palette <= 16");
+
+    // gamutMapOklch: gamut membership, fixed hue, non-increasing chroma, passthrough.
+    constexpr double kPiT = 3.14159265358979323846;
+    bool allInGamut = true, hueKept = true, chromaNotGrown = true, inGamutUnchanged = true;
+    double maxHueErrDeg = 0.0;
+    for (double L : { 0.15, 0.25, 0.4, 0.55, 0.7, 0.82, 0.92 }) {
+      for (int h = 0; h < 360; h += 20) {
+        const double C = 0.36;
+        const Color c = gamutMapOklch(L, C, double(h), 200);
+        if (c.a != 200) allInGamut = false; // alpha byte preserved (checked separately)
+        const OkLab back = rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0);
+        double hd = std::atan2(back.b, back.a) / kPiT * 180.0;
+        if (hd < 0.0) hd += 360.0;
+        double dh = std::fabs(hd - double(h));
+        if (dh > 180.0) dh = 360.0 - dh;
+        if (dh > maxHueErrDeg) maxHueErrDeg = dh;
+        if (L >= 0.2 && L <= 0.85 && dh > 2.0) hueKept = false;
+        if (std::hypot(back.a, back.b) > C + 0.004) chromaNotGrown = false;
+        // Already in-gamut chroma passes through byte-identical.
+        const double Csmall = 0.01;
+        const Color direct = okLabToRgb(L, Csmall * std::cos(double(h) * kPiT / 180.0), Csmall * std::sin(double(h) * kPiT / 180.0), 200);
+        if (gamutMapOklch(L, Csmall, double(h), 200) != direct) inGamutUnchanged = false;
+      }
+    }
+    std::printf("  gamutMapOklch max hue shift (L 0.15..0.92, C=0.36 -> sRGB): %.4f deg\n", maxHueErrDeg);
+    // Every mapped color must be a valid byte RGB (uint8_t by construction); also
+    // verify L=0/L=1 extremes do not crash and stay achromatic near black/white.
+    const Color atZero = gamutMapOklch(0.0, 0.3, 120.0, 128);
+    const Color atOne = gamutMapOklch(1.0, 0.3, 120.0, 128);
+    expect(allInGamut && hueKept && chromaNotGrown && inGamutUnchanged,
+           "gamutMapOklch fits sRGB gamut, preserves hue (<2 deg in L 0.2..0.85) and never grows C");
+    expect(atZero.r < 3 && atZero.g < 3 && atZero.b < 3 && atOne.r > 252 && atOne.g > 252 && atOne.b > 252,
+           "gamutMapOklch L=0 / L=1 collapse to black / white");
+
+    // Ramp gamutMap=true: OKLab L stays monotone even on vivid hues where direct
+    // per-channel clipping flattens highlight L.
+    RampParams rpMap; rpMap.minL = 0.2; rpMap.maxL = 0.96; rpMap.gamutMap = true;
+    const std::vector<Color> rm = hueShiftRamp(Color{ 30, 255, 40, 255 }, 16, rpMap);
+    bool lMono = rm.size() == 16;
+    for (size_t i = 1; i < rm.size(); ++i) {
+      const OkLab prev = rgbToOkLab(rm[i-1].r / 255.0, rm[i-1].g / 255.0, rm[i-1].b / 255.0);
+      const OkLab cur = rgbToOkLab(rm[i].r / 255.0, rm[i].g / 255.0, rm[i].b / 255.0);
+      if (cur.L < prev.L - 0.005) lMono = false;
+    }
+    expect(lMono, "ramp gamutMap=true keeps OKLab L monotone on vivid green base");
+    expect(hueShiftRamp(Color{ 200, 70, 60, 255 }, 12, RampParams{}) ==
+           hueShiftRamp(Color{ 200, 70, 60, 255 }, 12, RampParams{}), "ramp default gamutMap=false unchanged/deterministic");
+  }
+
   if (failures) {
     std::fprintf(stderr, "fx-op-tests: %d failure(s)\n", failures);
     return 1;

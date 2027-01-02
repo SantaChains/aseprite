@@ -169,7 +169,7 @@ void rgbToOkLabImpl(double r, double g, double b, double& L, double& A, double& 
   B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
 }
 
-Color okLabToRgbImpl(double L, double A, double B, uint8_t a)
+void okLabToLinearRgbImpl(double L, double A, double B, double& r, double& g, double& b)
 {
   const double l_ = L + 0.3963377774 * A + 0.2158037573 * B;
   const double m_ = L - 0.1055613458 * A - 0.0638541728 * B;
@@ -177,9 +177,15 @@ Color okLabToRgbImpl(double L, double A, double B, uint8_t a)
   const double l = l_ * l_ * l_;
   const double m = m_ * m_ * m_;
   const double s = s_ * s_ * s_;
-  const double r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const double g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const double b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  b = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+}
+
+Color okLabToRgbImpl(double L, double A, double B, uint8_t a)
+{
+  double r, g, b;
+  okLabToLinearRgbImpl(L, A, B, r, g, b);
   return Color{toByte(linearToSrgbImpl(r)), toByte(linearToSrgbImpl(g)), toByte(linearToSrgbImpl(b)), a};
 }
 
@@ -2127,11 +2133,83 @@ double deltaEOkLab(const OkLab& x, const OkLab& y)
   return std::sqrt(dl * dl + da * da + db * db);
 }
 
+Lab rgbToLab(double r, double g, double b)
+{
+  const double rl = srgbToLinearImpl(clamp01(r));
+  const double gl = srgbToLinearImpl(clamp01(g));
+  const double bl = srgbToLinearImpl(clamp01(b));
+  const double x = 0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl;
+  const double y = 0.2126729 * rl + 0.7151522 * gl + 0.0721750 * bl;
+  const double z = 0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl;
+  const double xn = x / 0.95047, yn = y, zn = z / 1.08883;
+  const double d = (6.0 / 29.0) * (6.0 / 29.0) * (6.0 / 29.0);
+  auto f = [&](double t) {
+    return t > d ? std::cbrt(t) : (841.0 / 108.0) * t + 4.0 / 29.0;
+  };
+  const double fx = f(xn), fy = f(yn), fz = f(zn);
+  return Lab{ 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz) };
+}
+
+// CIEDE2000 per Sharma, Wu & Dalal (2005) reference MATLAB code (deltaE2000.m).
+// Radians internally; strict `>` / `<` for the 180-degree wrap branches.
+double deltaE2000(const Lab& x, const Lab& y)
+{
+  const double pi = kPi;
+  const double Cabstd = std::hypot(x.a, x.b);
+  const double Cabsample = std::hypot(y.a, y.b);
+  const double Cabmean = (Cabstd + Cabsample) * 0.5;
+  const double c7 = Cabmean * Cabmean * Cabmean * Cabmean * Cabmean * Cabmean * Cabmean;
+  const double G = 0.5 * (1.0 - std::sqrt(c7 / (c7 + 6103515625.0))); // 25^7
+  const double apstd = (1.0 + G) * x.a, apsample = (1.0 + G) * y.a;
+  const double Cpstd = std::hypot(apstd, x.b), Cpsample = std::hypot(apsample, y.b);
+  const double Cpprod = Cpsample * Cpstd;
+  const bool zcidx = (Cpprod == 0.0);
+
+  double hpstd = std::atan2(x.b, apstd);
+  if (hpstd < 0.0) hpstd += 2.0 * pi;
+  if (std::abs(apstd) + std::abs(x.b) == 0.0) hpstd = 0.0;
+  double hpsample = std::atan2(y.b, apsample);
+  if (hpsample < 0.0) hpsample += 2.0 * pi;
+  if (std::abs(apsample) + std::abs(y.b) == 0.0) hpsample = 0.0;
+
+  const double dL = y.L - x.L;
+  const double dC = Cpsample - Cpstd;
+  double dhp = hpsample - hpstd;
+  if (dhp > pi) dhp -= 2.0 * pi;
+  if (dhp < -pi) dhp += 2.0 * pi;
+  if (zcidx) dhp = 0.0;
+
+  const double dH = 2.0 * std::sqrt(Cpprod) * std::sin(dhp * 0.5);
+  const double Lp = (y.L + x.L) * 0.5;
+  const double Cp = (Cpstd + Cpsample) * 0.5;
+  double hp = (hpstd + hpsample) * 0.5;
+  if (std::abs(hpstd - hpsample) > pi) hp -= pi;
+  if (hp < 0.0) hp += 2.0 * pi;
+  if (zcidx) hp = hpsample + hpstd;
+
+  const double Lpm502 = (Lp - 50.0) * (Lp - 50.0);
+  const double Sl = 1.0 + 0.015 * Lpm502 / std::sqrt(20.0 + Lpm502);
+  const double Sc = 1.0 + 0.045 * Cp;
+  const double T = 1.0 - 0.17 * std::cos(hp - pi / 6.0) + 0.24 * std::cos(2.0 * hp)
+    + 0.32 * std::cos(3.0 * hp + pi / 30.0) - 0.20 * std::cos(4.0 * hp - 63.0 * pi / 180.0);
+  const double Sh = 1.0 + 0.015 * Cp * T;
+  const double dthetaDeg = (180.0 / pi * hp - 275.0) / 25.0;
+  const double delthetarad = (30.0 * pi / 180.0) * std::exp(-(dthetaDeg * dthetaDeg));
+  const double cp7 = Cp * Cp * Cp * Cp * Cp * Cp * Cp;
+  const double Rc = 2.0 * std::sqrt(cp7 / (cp7 + 6103515625.0));
+  const double RT = -std::sin(2.0 * delthetarad) * Rc;
+
+  const double tL = dL / Sl, tC = dC / Sc, tH = dH / Sh;
+  return std::sqrt(tL * tL + tC * tC + tH * tH + RT * tC * tH);
+}
+
 int nearestColor(const std::vector<Color>& palette, const Color& c,
                  MatchSpace space, int skip)
 {
   int best = -1;
   double bd = 1e30;
+  const Lab qLab = space == MatchSpace::Ciede2000
+    ? rgbToLab(c.r / 255.0, c.g / 255.0, c.b / 255.0) : Lab{0, 0, 0};
   for (int i = 0; i < int(palette.size()); ++i) {
     if (i == skip) continue;
     const Color& pc = palette[size_t(i)];
@@ -2143,6 +2221,9 @@ int nearestColor(const std::vector<Color>& palette, const Color& c,
     else if (space == MatchSpace::OkLab) {
       d = deltaEOkLab(rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0),
                       rgbToOkLab(pc.r / 255.0, pc.g / 255.0, pc.b / 255.0));
+    }
+    else if (space == MatchSpace::Ciede2000) {
+      d = deltaE2000(qLab, rgbToLab(pc.r / 255.0, pc.g / 255.0, pc.b / 255.0));
     }
     else { // Yiq
       const double r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
@@ -2302,13 +2383,20 @@ PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
   if (active.empty())
     for (size_t i = 0; i < palette.size(); ++i) active.push_back(int(i));
 
-  // Precompute OkLab coordinates once when matching perceptually.
+  // Precompute OkLab (and CIELAB for CIEDE2000) coordinates once per call.
   std::vector<OkLab> palLab;
-  if (p.space == MatchSpace::OkLab) {
+  if (p.space == MatchSpace::OkLab || p.space == MatchSpace::Ciede2000) {
     palLab.reserve(palette.size());
     for (const Color& c : palette)
       palLab.push_back(rgbToOkLab(c.r / 255.0, c.g / 255.0, c.b / 255.0));
   }
+  std::vector<Lab> palCieLab;
+  if (p.space == MatchSpace::Ciede2000) {
+    palCieLab.reserve(palette.size());
+    for (const Color& c : palette)
+      palCieLab.push_back(rgbToLab(c.r / 255.0, c.g / 255.0, c.b / 255.0));
+  }
+  std::vector<std::pair<double, int>> candBuf;
 
   auto nearestToRgb = [&](double r, double g, double b) -> int {
     int best = active[0];
@@ -2318,6 +2406,31 @@ PixelBuf mapPaletteRgba(const PixelBuf& src, int w, int h,
         const double dr = r - palette[idx].r, dg = g - palette[idx].g, db = b - palette[idx].b;
         const double d = dr * dr + dg * dg + db * db;
         if (d < bd) { bd = d; best = idx; }
+      }
+    } else if (p.space == MatchSpace::Ciede2000) {
+      const double cr = clamp01(r / 255.0), cg = clamp01(g / 255.0), cb = clamp01(b / 255.0);
+      const OkLab ql = rgbToOkLab(cr, cg, cb);
+      const Lab qLab = rgbToLab(cr, cg, cb);
+      int m = p.ciedeShortlist;
+      if (m < 1) m = 1;
+      if (m > int(active.size())) m = int(active.size());
+      candBuf.clear();
+      candBuf.reserve(active.size());
+      for (int idx : active) {
+        const double dl = ql.L - palLab[idx].L;
+        const double da = ql.a - palLab[idx].a;
+        const double db = ql.b - palLab[idx].b;
+        candBuf.emplace_back(dl * dl + da * da + db * db, idx);
+      }
+      // Shortlist m nearest in squared OkLab; ties broken by palette index so
+      // strict '<' on deltaE2000 below keeps the lowest palette index.
+      std::partial_sort(candBuf.begin(), candBuf.begin() + m, candBuf.end(),
+                        [](const std::pair<double, int>& a, const std::pair<double, int>& b) {
+                          return a.first != b.first ? a.first < b.first : a.second < b.second;
+                        });
+      for (int i = 0; i < m; ++i) {
+        const double d = deltaE2000(qLab, palCieLab[size_t(candBuf[size_t(i)].second)]);
+        if (d < bd) { bd = d; best = candBuf[size_t(i)].second; }
       }
     } else {
       const OkLab lab = rgbToOkLab(clamp01(r / 255.0), clamp01(g / 255.0), clamp01(b / 255.0));
@@ -2684,9 +2797,34 @@ std::vector<Color> hueShiftRamp(const Color& base, int steps, const RampParams& 
     const double chromaScale = (1.0 - shadowLoss * (1.0 - t) * (1.0 - t)) * (1.0 - 0.15 * t * t);
     const double C = baseC * chromaScale;
     const double hr = hue * kDegToRad;
-    out.push_back(okLabToRgb(L, C * std::cos(hr), C * std::sin(hr), base.a));
+    if (p.gamutMap) out.push_back(gamutMapOklch(L, C, hue, base.a));
+    else out.push_back(okLabToRgb(L, C * std::cos(hr), C * std::sin(hr), base.a));
   }
   return out;
+}
+
+Color gamutMapOklch(double L, double C, double hDeg, uint8_t alpha)
+{
+  L = clamp01(L);
+  if (!(C > 0.0)) C = 0.0;
+  double h = std::fmod(hDeg, 360.0);
+  if (h < 0.0) h += 360.0;
+  const double hr = h * kDegToRad;
+  const double cosH = std::cos(hr), sinH = std::sin(hr);
+  auto fits = [&](double c) {
+    double r, g, b;
+    okLabToLinearRgbImpl(L, c * cosH, c * sinH, r, g, b);
+    const double eps = 1e-7;
+    return r >= -eps && r <= 1.0 + eps && g >= -eps && g <= 1.0 + eps && b >= -eps && b <= 1.0 + eps;
+  };
+  if (fits(C)) return okLabToRgbImpl(L, C * cosH, C * sinH, alpha);
+  double lo = 0.0, hi = C;
+  for (int i = 0; i < 24; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return okLabToRgbImpl(L, lo * cosH, lo * sinH, alpha);
 }
 
 PaletteMergeResult mergePalettes(const std::vector<std::vector<Color>>& palettes,

@@ -155,11 +155,12 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
     domain: "palette_ext",
     description:
       "Snap opaque pixels to palette colors. By default uses squared-RGB nearest color with no dithering. " +
-      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra, riemersma) or space='oklab' to run the C++ fxd.map_palette " +
-      "kernel (perceptual OkLab matching, serpentine error diffusion, Bayer dithering, or Riemersma Hilbert-curve balanced " +
+      "Set dither (bayer, fs, jjn, atkinson, stucki, burkes, sierra, riemersma) or space='oklab'/'ciede2000' to run the C++ fxd.map_palette " +
+      "kernel (perceptual OkLab or CIEDE2000 matching, serpentine error diffusion, Bayer dithering, or Riemersma Hilbert-curve balanced " +
       "dithering that preserves fine structures without hue/mean drift; transparent pixels are kept). " +
       "In OkLab mode lweight defaults to 0.35 so bright saturated hues are not washed out to grey/white on sparse palettes " +
-      "(pass lweight=1 for classic unweighted OkLab distance). Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
+      "(pass lweight=1 for classic unweighted OkLab distance). space='ciede2000' uses exact CIEDE2000 delta-E over a 16-candidate OkLab shortlist " +
+      "(lweight is ignored there; strong on blue/purple and near-neutral hue fidelity). Run after apply_palette_preset or set_palette to make existing art conform to the palette.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -168,13 +169,13 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
       end_frame: z.number().int().min(1).optional().describe("Default: last frame"),
       dither: z.enum(["none", "bayer", "fs", "jjn", "atkinson", "stucki", "burkes", "sierra", "riemersma"]).default("none").optional()
         .describe("Dithering mode: 'none' (default) snaps without dithering; 'bayer' ordered dithering; 'riemersma' Hilbert-curve balanced dithering (structure-preserving, normalized weights); others are error-diffusion kernels (fs=Floyd-Steinberg, jjn, atkinson, stucki, burkes, sierra)"),
-      space: z.enum(["rgb", "oklab"]).optional()
-        .describe("Color match space for palette snapping: 'rgb' squared distance (legacy default) or 'oklab' perceptual (recommended with dithering; defaults to oklab when dither is used, rgb otherwise)"),
+      space: z.enum(["rgb", "oklab", "ciede2000"]).optional()
+        .describe("Color match space for palette snapping: 'rgb' squared distance (legacy default), 'oklab' perceptual (recommended with dithering; defaults to oklab when dither is used, rgb otherwise), or 'ciede2000' (CIELAB CIEDE2000 via 16-candidate OkLab shortlist)"),
       serpentine: z.boolean().optional().describe("Snake scan direction on alternate rows for error-diffusion kernels (default true)"),
       amount: z.number().min(0).max(255).optional().describe("Bayer dithering perturbation strength in 0..255 RGB units (default 64; only used with dither='bayer')"),
       clamp_error: z.number().min(0).max(255).optional().describe("Error-diffusion kernels only: clamp diffused per-channel error to +/- clamp_error in 0..255 RGB units before pushing to neighbors (default 0 = unclamped; 32..64 reduces dark-region worm artifacts)"),
       riemersma_queue: z.number().int().min(1).max(64).optional().describe("dither='riemersma' ring buffer slot count in 1..64 (default 16)"),
-      lweight: z.number().min(0).max(8).optional().describe("OkLab lightness L^2 weight in 0..8 (used when space='oklab'; defaults to 0.35 in fxd.map_palette path to preserve saturated hues on sparse palettes, or 1 for classic OkLab distance)"),
+      lweight: z.number().min(0).max(8).optional().describe("OkLab lightness L^2 weight in 0..8 (only used when space='oklab', ignored for 'ciede2000'; defaults to 0.35 in fxd.map_palette path to preserve saturated hues on sparse palettes, or 1 for classic OkLab distance)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -196,7 +197,7 @@ ok_result({ palette = out, size = #p, transparentColor = spr.transparentColor, c
         if (args.amount !== undefined) optsLua.push(`amount = ${args.amount}`);
         if (mode === "diffuse" && args.clamp_error !== undefined) optsLua.push(`clampError = ${args.clamp_error}`);
         if (mode === "riemersma" && args.riemersma_queue !== undefined) optsLua.push(`riemersmaQueue = ${args.riemersma_queue}`);
-        if (space === "oklab" || args.lweight !== undefined) {
+        if (space === "oklab") {
           const lw = args.lweight ?? 0.35;
           optsLua.push(`lweight = ${lw}`);
         }
