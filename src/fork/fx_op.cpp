@@ -4290,15 +4290,21 @@ PixelizePhotoResult pixelizePhoto(const PixelBuf& src, int srcW, int srcH,
 
   res.speckBeforeDespeckle = computeSpeckleStats(cur, gw, gh, 2, false);
 
-  // Stage 7: despeckle (replacement colors come from neighbors only; orphans
-  // are NEVER erased to transparency inside this chain so color set stays in P).
+  // Stage 7: despeckle to local fixed point (up to despecklePasses). Replacement
+  // colors come from neighbors only; orphans are NEVER erased to transparency
+  // inside this chain so color set stays in P.
   if (p.despeckleEnabled) {
     DespeckleParams dp;
     dp.minArea = std::max(1, p.despeckleMinArea);
     dp.connectivity8 = p.despeckleConn8;
     dp.keepSharpCorners = p.keepSharpCorners;
     dp.eraseOrphans = false;
-    cur = despeckleRgba(cur, gw, gh, dp);
+    const int passes = clampInt(p.despecklePasses, 1, 8);
+    for (int k = 0; k < passes; ++k) {
+      PixelBuf nxt = despeckleRgba(cur, gw, gh, dp);
+      if (nxt == cur) break;
+      cur = std::move(nxt);
+    }
     res.stages.push_back("despeckle");
   }
 
@@ -4313,6 +4319,25 @@ PixelizePhotoResult pixelizePhoto(const PixelBuf& src, int srcW, int srcH,
     sp.maxDeltaE = p.seloutMaxDeltaE;
     cur = seloutRgba(cur, gw, gh, pooledEdge, P, sp);
     res.stages.push_back("selout");
+  }
+
+  // Optional post-Selout polish: Selout outlines can cut bridge pixels and
+  // isolate unchanged pixels into fresh area<=2 islands (and Selout runs after
+  // despeckle). A light despeckle pass with eraseOrphans=false cleans those
+  // fragments using only neighbor palette colors (output still subset of P).
+  // Set despecklePolish=false to keep the strict 8-stage sequence untouched.
+  if (p.despeckleEnabled && p.despecklePolish && p.seloutEnabled && p.edgeEnabled && !P.empty()) {
+    DespeckleParams dp;
+    dp.minArea = std::max(1, p.despeckleMinArea);
+    dp.connectivity8 = p.despeckleConn8;
+    dp.keepSharpCorners = p.keepSharpCorners;
+    dp.eraseOrphans = false;
+    for (int k = 0; k < 2; ++k) {
+      PixelBuf nxt = despeckleRgba(cur, gw, gh, dp);
+      if (nxt == cur) break;
+      cur = std::move(nxt);
+    }
+    res.stages.push_back("despeckle_polish");
   }
 
   res.image = cur;

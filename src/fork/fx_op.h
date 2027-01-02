@@ -862,6 +862,8 @@ struct PixelizePhotoParams {
   int despeckleMinArea = 3;          // components strictly smaller than minArea (removes area 1..2)
   bool despeckleConn8 = false;
   bool keepSharpCorners = true;
+  int despecklePasses = 3;           // stage-7 fixed-point passes (1..8); single non-cascading pass leaves residuals
+  bool despecklePolish = true;       // after Selout, one polish despeckle pass removes Selout bridge-cut islands
   bool seloutEnabled = true;
   double seloutStepL = 0.09;
   double seloutMinContrast = 0.06;

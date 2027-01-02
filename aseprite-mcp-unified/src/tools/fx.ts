@@ -335,7 +335,8 @@ ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${l
       "(3) OKLCh saturation boost with gamutMapOklch (fixed L, hue) -> (4) source-resolution DoG structural edge mask (max-pooled to target grid) -> " +
       "(5) pixelate (mode/kcentroid/median/box/nearest) -> (6) palette quantize in OkLab with pipeline-local lweight=0.35 -> (7) despeckle -> " +
       "(8) Selout dark-side selective outline (darkens only edge pixels that touch a brighter neighbor, snapping to a deeper same-hue palette ramp entry " +
-      "instead of pure black, with an anti-speckle guard so Selout never spawns area<=2 specks). " +
+      "instead of pure black, with an anti-speckle guard so Selout never spawns area<=2 specks). Despeckle runs up to despeckle_passes passes to convergence; " +
+      "an optional despeckle_polish pass after Selout removes bridge-cut islands (appends 'despeckle_polish' to stages when it changes pixels). " +
       "Center-crops to target aspect ratio by default (fit='crop', never stretches pixel cells non-uniformly). Output non-transparent colors are strictly a " +
       "subset of the effective palette P and 100% reproducible for fixed inputs. Writes a 1x PNG plus an integer NEAREST-enlarged preview PNG (zero interpolation). " +
       "Palette can be locked via palette (hex array), palette_preset (e.g. 'dawnbringer16', 'pico8', 'endesga32'), or auto-extracted with max_colors via varbox.",
@@ -380,6 +381,8 @@ ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${l
       min_area: z.number().int().min(1).max(1024).default(3).describe("Stage 7 connected components with area strictly below min_area are cleaned (default 3 removes area 1 and 2 speckles)"),
       connectivity_8: z.boolean().default(false).describe("Stage 7 component connectivity: false (default 4-connectivity) or true (8-connectivity)"),
       keep_sharp_corners: z.boolean().default(true).describe("Stage 7 protect 45-degree 1px diagonal strokes and sharp tips (default true)"),
+      despeckle_passes: z.number().int().min(1).max(8).default(3).describe("Stage 7 max fixed-point despeckle passes until no pixel changes (1-8, default 3; single pass leaves residual speckles on photos)"),
+      despeckle_polish: z.boolean().default(true).describe("After stage 8 Selout, run an optional despeckle polish (max 2 passes) to remove bridge-cut islands isolated by Selout strokes (default true; requires despeckle=true)"),
       selout: z.boolean().default(true).describe("Enable stage 8 Selout selective outline (default true; requires edge=true)"),
       selout_step_l: z.number().min(0.01).max(0.5).default(0.09).describe("Stage 8 Selout target OkLab lightness drop stepL (default 0.09)"),
       selout_min_contrast: z.number().min(0).max(0.5).default(0.06).describe("Stage 8 minimum OkLab L difference of a brighter 4-neighbor to qualify as dark side (default 0.06)"),
@@ -454,6 +457,7 @@ ok_result({ colors = colors, count = #colors, counts = res.counts, method = "${l
         `bayerSize = ${args.bayer_size ?? 4}`, `lweight = ${args.lweight ?? 0.35}`,
         `despeckle = ${args.despeckle !== false ? "true" : "false"}`, `minArea = ${args.min_area ?? 3}`,
         `connectivity8 = ${args.connectivity_8 === true ? "true" : "false"}`, `keepSharpCorners = ${args.keep_sharp_corners !== false ? "true" : "false"}`,
+        `despecklePasses = ${args.despeckle_passes ?? 3}`, `despecklePolish = ${args.despeckle_polish !== false ? "true" : "false"}`,
         `selout = ${args.selout !== false ? "true" : "false"}`, `seloutStepL = ${args.selout_step_l ?? 0.09}`,
         `seloutMinContrast = ${args.selout_min_contrast ?? 0.06}`, `seloutMaxDeltaE = ${args.selout_max_delta_e ?? 0.24}`,
       ].join(", ");

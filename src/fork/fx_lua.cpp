@@ -1579,6 +1579,8 @@ int Fx_pixelizePhoto(lua_State* L)
     p.despeckleMinArea = optInt(L, t, "minArea", 3);
     p.despeckleConn8 = optBool(L, t, "connectivity8", false);
     p.keepSharpCorners = optBool(L, t, "keepSharpCorners", true);
+    p.despecklePasses = optInt(L, t, "despecklePasses", 3);
+    p.despecklePolish = optBool(L, t, "despecklePolish", true);
     p.seloutEnabled = optBool(L, t, "selout", true);
     p.seloutStepL = optNum(L, t, "seloutStepL", 0.09);
     p.seloutMinContrast = optNum(L, t, "seloutMinContrast", 0.06);
@@ -1622,6 +1624,8 @@ int Fx_pixelizePhoto(lua_State* L)
     return luaL_error(L, "fxd.pixelize_photo: lweight must be in 0..8");
   if (p.despeckleMinArea < 1 || p.despeckleMinArea > 1024)
     return luaL_error(L, "fxd.pixelize_photo: minArea must be an integer in 1..1024");
+  if (p.despecklePasses < 1 || p.despecklePasses > 8)
+    return luaL_error(L, "fxd.pixelize_photo: despecklePasses must be an integer in 1..8");
 
   const fxd::PixelizePhotoResult r = fxd::pixelizePhoto(src, sw, sh, p);
   if (r.image.size() != size_t(p.gw) * size_t(p.gh))
