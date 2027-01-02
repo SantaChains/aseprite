@@ -674,6 +674,7 @@ export const PROCESS_BODY_START_LINE = INNER_BODY_START_LINE + 1;
 // unbuffered, so the node side must not treat the first marker line as completion
 // (post-result side effects like the save=true tail would race with the next op).
 export const WORKER_SCRIPT = `
+_G.__mcp_worker = true
 while true do
   local line = io.read("*l")
   if not line then break end

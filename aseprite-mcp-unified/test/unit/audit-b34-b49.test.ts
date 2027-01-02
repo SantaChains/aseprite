@@ -11,7 +11,7 @@ import { BatchBackend } from "../../src/backend/batch.js";
 import { FakeExtension } from "../helpers/fake-extension.js";
 import { RESULT_MARKER } from "../../src/core/result.js";
 import { parseResult } from "../../src/core/result.js";
-import { gridToPixelMap } from "../../src/core/pixelmap.js";
+import { gridToPixelMap, PALETTE_KEYS } from "../../src/core/pixelmap.js";
 import { BitmapFont, FontError, composeStamp, shape } from "../../src/core/font.js";
 import { encodePng } from "../../src/core/raster.js";
 import { getOrCreateToken, tokenFilePath } from "../../src/core/token.js";
@@ -313,14 +313,15 @@ describe("B38 live target tracking via authoritative bridge state", () => {
 });
 
 describe("B46/B49 pixelmap omitted colors, result marker strictness and font budgets", () => {
-  it("gridToPixelMap counts opaque colors beyond the 62 single-char keys", () => {
-    const cells63 = Array.from({ length: 63 }, (_, i) => `#${(i + 1).toString(16).padStart(2, "0")}0000ff`);
-    const r63 = gridToPixelMap([cells63]);
-    expect(Object.keys(r63.palette)).toHaveLength(62);
-    expect(r63.omittedColors).toBe(1);
+  it("gridToPixelMap counts opaque colors beyond the single-char key pool", () => {
+    const max = PALETTE_KEYS.length;
+    const cellsOver = Array.from({ length: max + 1 }, (_, i) => `#${(i + 1).toString(16).padStart(2, "0")}0000ff`);
+    const rOver = gridToPixelMap([cellsOver]);
+    expect(Object.keys(rOver.palette)).toHaveLength(max);
+    expect(rOver.omittedColors).toBe(1);
 
-    const r62 = gridToPixelMap([cells63.slice(0, 62)]);
-    expect(r62.omittedColors).toBe(0);
+    const rFull = gridToPixelMap([cellsOver.slice(0, max)]);
+    expect(rFull.omittedColors).toBe(0);
   });
 
   it("parseResult only matches RESULT_MARKER at line start (after indentation)", () => {

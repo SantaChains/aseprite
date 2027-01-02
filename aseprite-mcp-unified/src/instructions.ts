@@ -2,12 +2,12 @@
 export const INSTRUCTIONS = `Tools for drawing and animating pixel art in Aseprite (live editor when connected via the bridge, otherwise headless batch backend; check live_status).
 
 Efficient workflow:
-1. create_sprite small (16x16, 24x24, 32x32 typical; bigger = more tokens).
+1. create_sprite small (16x16, 24x24, 32x32 typical; bigger = more tokens). It refuses to overwrite an existing file unless overwrite:true is passed.
 2. Plan a limited palette first: color_ramp (OKLCH, hue-shifted) per material, 4-16 colors total.
 3. Draw with pixel_map: a palette of single-char keys + one text string per row. '.' and space leave a pixel unchanged; map a key to '#00000000' to erase. A single-frame .png sprite can also be edited in place (use .aseprite for layers/animation). This is far cheaper than draw_pixels. Repeated parts: define stamps once, place them with [name, x, y, flip]. Never hand-copy huge matrices or repeat calls per frame: pass rowsFile/jsonFile from disk, or draw many frames in ONE pixel_map call via frames:[{frame, rows}] with createFrames:true.
 4. Build coarse to fine: silhouette with draw_rectangle/draw_circle/fill_area, then refine details with pixel_map.
 5. Look at your work: view_sprite after each pass. critique=true gives one review sheet (color/grayscale/silhouette/color-blind/1x) to judge value and readability. Fix only the rows that are wrong (pixel_map with x/y offset).
-6. read_pixels returns the same palette+rows format, but palette keys are reassigned by frequency on EVERY read (match by hex values in 'palette', not key names — see keyNote).
+6. read_pixels returns the same palette+rows format; palette keys are deterministic for a given color set (sorted by hex value) but may shift when colors change — match by hex value in 'palette', not key name (see keyNote).
 7. Shade from one light (top-left); outline in a dark shade of the fill, not pure black. No dithering/anti-aliasing under 32px.
 8. Animate: add_frames(count, durationMs) or add_frame(durationMs) — durations are MILLISECONDS (83ms typical); never mix durationMs with legacy seconds 'duration'. Use pixel_map frames[] to draw multiple frames in one transaction/save; set_frame_duration(durationMs, or legacy alias duration) is also in ms. Export with export_image (.gif) or export_spritesheet.
 

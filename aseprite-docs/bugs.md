@@ -1824,3 +1824,17 @@ hex 解析无重复（security.parseColor 薄委托 color.hexToRgba）；MCP sch
   - 双向实测校准（`DEFAULT_AUDIT_SPEC` 默认无锁色板参数）：干净球体 `lowContrastBoundaryRatio = 0.0`（0 FAIL / 0 WARN 不回归），干净角色 `0.1863`（0 FAIL / 0 WARN 不回归，证明阈值 0.35 留有充足裕度）；等明度异色三带（OKLCH `L=0.62, C=0.13` 色相 25/145/265）`ratio=1.0` 触发 WARN；隔离动态范围与中间调后低对比门控单独测试 `ratio=0.8209` 触发 WARN、放宽 `lowContrastBoundaryMax=0.99` 后 PASS；四宫格等明度紧贴色块 `ratio=1.0`；稀有字段精确命中。专项测试 `7/7` 通过，既有基线回归 `29/29` 通过。
 - **测试副作用污染仓库工作区（已在测试脚本侧修复）**
   - `try/pixel-skill-test/test_python_suite.py` 原在调用 `pixel_study.py` 时传 `--save`，导致每次跑回归都会改写 `skills/pixel-mastery/references/styles/learned/index.json` 并生成 `test-sphere-style/` 目录污染 `git status`。已移除该测试调用的 `--save`（`files.profile` 本就输出到 `--out` 目录，不依赖 `--save`），验证复跑后工作区干净。
+
+### 2027-01-02（MCP 项目实测 8 条行为坑修复）：擦写安全 / 导出内存一致性 / pixel_map 统计与批写（已修复）
+
+- 来源：两轮真实项目实测（建图集、13 批 `pixel_map`、导出 PNG 与源零差异）无功能性 bug，但暴露一组易踩行为，全部按「默认安全 + 显式逃生口」修复，不破坏既有调用：
+  1. **`create_sprite` 静默覆盖已有文件 → 默认拒绝**：`file` 已存在且未传 `overwrite:true` 时 `fail`（"File already exists"），不再毁掉源文件；`overwrite` 为可选参数（默认 false）。
+  2. **`export_spritesheet`/`export_tag`/`export_godot` live 模式只读磁盘 → 统一为内存快照**：`export.ts` 新增 `resolveCliFile(ctx, file, {fromDisk, label})`，live 下用 `luaPathEquals` 找 `app.sprites` 中打开的精灵，`target:saveCopyAs(临时 .aseprite)` 快照后喂给 CLI，`finally` `unlink` 清理；找不到打开中的文件回退读磁盘。三工具新增 `from_disk`（强制磁盘文件），返回值统一带 `source: "live" | "disk"`；`export_image` 磁盘分支也标 `source:"disk"`。与 live `export_image`（`drawSprite` 内存合成）行为一致。
+  3. **`pixel_map` 的 `drawn`/`erased` 自报虚高 → 按真实写入统计**：写像素循环现按 `0<=x<width, 0<=y<height` 过滤，`drawn` 只计实际落笔数、`erased` 只计实际落笔的全透明像素，越界像素不计并新增 `outOfBounds` 字段；`matrixRows`/`matrixCols` 仍原样返回。
+  4. **索引色外颜色静默吸附 → 新增 `strictColors`**：默认保持吸附并在 `snappedColors`/`paletteWarning` 报告；`strictColors:true` 时在 `app.transaction` 之前直接 error 列出未入板颜色，保证不在画布上留半成品。
+  5. **`pixel_map` 每批一次写盘 → 新增 `save`**：`save:false` 跳过保存（返回 `saved:false`），仅 live 模式与 **batch 常驻 worker** 可用（`rawget(_G, "__mcp_worker")` 判定，worker 通过 `WORKER_SCRIPT` 开头设 `_G.__mcp_worker = true`）；单次进程模式传 `save:false` 会 error（进程结束即丢改动）。多批合并后最后一批 `save:true` 落盘。
+  6. **`jsonFile` 必须内联 `palette`、与 `rowsFile` 互斥 → 支持相对 `rowsFile` 并拒绝未知字段**：`jsonFile` 顶层与 `frames[]` 项均可写 `rowsFile`（相对 JSON 文件所在目录解析、8MB 上限、拒路径穿越），`rows` 与 `rowsFile` 不可同通道混用；`rejectUnknownKeys` 对顶层与每帧未知字段直接报错（不再静默容忍 `colors` 等数字字段），错误消息列出允许字段名。
+  7. **`read_pixels` 调色板键随频率抖动、单字符池仅约 90 → 确定性分配 + 池扩到 91**：`gridToPixelMap` 改为按 hex 升序确定分配键（同色集跨调用稳定，增删色时仍可能移位，按 hex 匹配）；`PALETTE_KEYS` 从 62 扩到 91（排除 `.`、空格、`"`、`'`），`read_pixels` 警告文案用 `PALETTE_KEYS.length`，返回新增 `keyNote`。
+  8. **保留不改为默认的设计**：`pixel_map` 的 `.`/空格仍是「保持原样」（擦除走 `#00000000`），已在描述中写明；单帧 65536 像素、调色板键 91 色属 Aseprite/语法硬约束（超限返回 `omittedColors`/`truncated`）。
+- **静态门禁与踩坑**：core `tools/list` 从 34435 B 涨到 34588 B（预算 35000 B，描述文本多处压缩才过线）；Lua 模板引用 `_G` 新增标记必须 `rawget(_G, "__mcp_worker")`，否则 luacheck W113 未定义全局；`_G.<name> =` 导出须加入 `scripts/static-check.mjs` 的 `ALLOWED_GLOBALS`；`pixel_map` 内 `matrixRows` 等字段保持原字段名兼容。
+- **验证**：单测新增 `test/unit/pixelmap-ergonomics-fixes.test.ts` 10 项（含 `gridToPixelMap` 两布局同色集键一致、91 色无 `omittedColors`、`strictColors` 在事务之前、`save=false` 脚本结构、live 快照 `saveCopyAs`+清理+`source`、`from_disk` 不调 exec）；真机 e2e 新增 `test/e2e/pixelmap-fixes.e2e.test.ts` 5 项（越界/擦除统计、`strictColors` 不落笔、worker `save:false` 延迟写盘与 process 报错、`read_pixels` 确定性键序、相对 `rowsFile`）。`npm run check` 全绿：`params 530`、core 27 工具 34588 B、Luacheck 210 文件 0 告警、44 文件 327 用例（含真机 e2e）。注：`aseprite-mcp.exe` 未重打包（旧 exe 进程锁定），需释放锁后 `npm run compile`。

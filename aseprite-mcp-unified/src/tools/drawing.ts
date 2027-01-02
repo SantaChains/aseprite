@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { composePixelMap, gridToPixelMap, MAX_PIXELS, type Pixel } from "../core/pixelmap.js";
-import { luaColor, luaEscape, resolveUserPath } from "../core/security.js";
+import { composePixelMap, gridToPixelMap, MAX_PIXELS, PALETTE_KEYS, type Pixel } from "../core/pixelmap.js";
+import { luaColor, luaEscape, rejectTraversal, resolveUserPath } from "../core/security.js";
 import { bodyResult, fail, json, type ToolDef } from "./registry.js";
 import { luaOpen, readHexRowsChunked, spritePath } from "./common.js";
 
@@ -59,8 +60,7 @@ const placeShape = z.array(z.tuple([z.string(), z.number().int(), z.number().int
   .optional().describe("Stamp placements: [stampName, originX, originY, optionalFlip]. Later placements overwrite earlier ones.");
 
 const MAX_PIXEL_MAP_FILE_BYTES = 8 * 1024 * 1024;
-function readRowsFile(file: string): string[] {
-  const abs = resolveUserPath(file);
+function readRowsFileAbs(abs: string): string[] {
   const st = statSync(abs);
   if (st.size > MAX_PIXEL_MAP_FILE_BYTES) throw new Error(`rowsFile exceeds ${MAX_PIXEL_MAP_FILE_BYTES} byte limit`);
   let text = readFileSync(abs, "utf-8");
@@ -68,6 +68,22 @@ function readRowsFile(file: string): string[] {
   text = text.replace(/\r\n?/g, "\n");
   if (text.endsWith("\n")) text = text.slice(0, -1);
   return text.length ? text.split("\n") : [];
+}
+function readRowsFile(file: string): string[] {
+  return readRowsFileAbs(resolveUserPath(file));
+}
+// Resolve a rowsFile reference found inside jsonFile: relative paths are
+// relative to the JSON file's directory, absolute paths stay absolute.
+function readRowsFileFrom(ref: unknown, baseDir: string): string[] {
+  if (typeof ref !== "string" || !ref) throw new Error("rowsFile must be a non-empty string path");
+  rejectTraversal(ref);
+  return readRowsFileAbs(resolveUserPath(isAbsolute(ref) ? ref : resolve(baseDir, ref)));
+}
+function rejectUnknownKeys(obj: Record<string, unknown>, allowed: readonly string[], where: string): void {
+  const unknown = Object.keys(obj).filter((k) => !allowed.includes(k));
+  if (unknown.length) {
+    throw new Error(`${where} has unknown field(s): ${unknown.join(", ")}. Allowed fields: ${allowed.join(", ")}`);
+  }
 }
 
 export const drawingTools: ToolDef[] = [
@@ -115,18 +131,15 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
   {
     name: "pixel_map",
     description:
-      "Token-efficient drawing: a palette of single-char keys + one text string per pixel row. " +
-      "`file` may be an .aseprite or a single-frame .png (saved back in place; use .aseprite for layers/animation). " +
-      "'.' and space leave a pixel unchanged — they do NOT erase; map a key to '#00000000' to erase. " +
+      "Token-efficient drawing: single-char palette keys + one string per pixel row (.aseprite or single-frame .png). " +
+      "'.' and space leave pixels unchanged (NOT erase; map a key to '#00000000' to erase). " +
       'Example: palette {"k":"#222034","y":"#fbf236"}, rows ["..kk..",".kyyk.","kyyyyk"]. ' +
-      "Palette keys may be any single characters (not limited to the 62 keys read_pixels emits). " +
-      "Repeated parts: define stamps once, place them with [name, x, y, flip]. " +
-      "Avoid hand-copying large matrices into tool calls: pass rowsFile (text lines) or jsonFile (JSON payload on disk), " +
-      "or draw multiple animation frames in ONE call with `frames` (single transaction + single file save). " +
-      "Cell caps: 65536 per frame and 131072 across frames per call; split larger work into multiple calls. " +
-      "Returned `drawn` counts all written cells INCLUDING erase cells (see `erased` for the erase-only count); '.'/space are never counted. " +
-      "Compare returned matrixRows/matrixCols with spriteHeight/spriteWidth to spot a dropped row immediately. " +
-      "On INDEXED sprites, palette keys outside the palette snap to nearest non-transparent entry and are reported in snappedColors/paletteWarning.",
+      "Any single Unicode char works as a key. Repeat parts via stamps + place [name,x,y,flip]. " +
+      "Large inputs: rowsFile (text lines), jsonFile (JSON; may contain rowsFile relative to the JSON dir), " +
+      "or frames:[{frame,rows}] for multi-frame draws in ONE transaction/save. " +
+      "Caps: 65536 pixels/frame, 131072/call. drawn = actual in-bounds writes (including erase cells; see erased/outOfBounds); '.'/space never count. " +
+      "Check matrixRows/matrixCols vs spriteWidth/spriteHeight for dropped rows. " +
+      "INDEXED sprites: out-of-palette colors snap to nearest entry and report snappedColors/paletteWarning (strictColors=true errors before writing).",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -137,7 +150,7 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
       stamps: stampsShape,
       place: placeShape,
       rowsFile: z.string().optional().describe("Path to a local text file with one pixel row per line (CRLF/LF ok). Requires inline `palette`. Mutually exclusive with rows/jsonFile/frames."),
-      jsonFile: z.string().optional().describe("Path to a local JSON file holding a pixel_map payload ({palette, rows, stamps, place, x, y} or {palette, frames}). Inline x/y/layer may override. Mutually exclusive with rows/rowsFile/frames."),
+      jsonFile: z.string().optional().describe("Path to a local JSON object holding a pixel_map payload ({palette, rows|rowsFile, stamps, place, x, y} or {palette, frames}). Unknown fields are rejected. Inline x/y/layer may override. Mutually exclusive with rows/rowsFile/frames."),
       frames: z.array(z.object({
         frame: z.number().int().min(1).describe("Target frame number (1-based)"),
         palette: paletteShape.describe("Optional per-frame palette merged over the top-level palette"),
@@ -147,6 +160,8 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
         place: placeShape,
       })).optional().describe("Batch multi-frame drawing: draw many frames in one transaction/save. Uses shared top-level palette unless overridden per frame. Mutually exclusive with top-level rows/rowsFile."),
       createFrames: z.boolean().optional().describe("When true, auto-append empty frames up to the highest requested frame index (default false: out-of-range frames error before any mutation)"),
+      strictColors: z.boolean().optional().describe("INDEXED sprites: when true, error before drawing if any color is missing from the palette (default false: snap to nearest + report)"),
+      save: z.boolean().optional().describe("Save the file after drawing in batch mode (default true). Worker/live: false skips this call's disk write; flush later with save=true"),
       layer: layerArg,
       frame: frameArg,
     },
@@ -182,20 +197,43 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
             return fail("pixel_map jsonFile must contain a JSON object");
           }
           const fj = parsedJson as Record<string, any>;
+          const jsonDir = dirname(abs);
+          rejectUnknownKeys(fj, ["palette", "rows", "rowsFile", "stamps", "place", "x", "y", "frames"], "pixel_map jsonFile");
           const mergedPalette = { ...(fj.palette ?? {}), ...(args.palette ?? {}) };
-          if (Array.isArray(fj.frames)) {
+          if (fj.frames !== undefined) {
+            if (!Array.isArray(fj.frames)) throw new Error("jsonFile.frames must be an array");
             if (args.frame !== undefined) return fail("pixel_map: do not pass top-level frame together with jsonFile.frames.");
-            for (const entry of fj.frames) {
-              const rows = Array.isArray(entry.rows) ? entry.rows as string[] : [];
+            fj.frames.forEach((entry: any, idx: number) => {
+              if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+                throw new Error(`jsonFile.frames[${idx}] must be an object`);
+              }
+              rejectUnknownKeys(entry, ["frame", "palette", "rows", "rowsFile", "stamps", "x", "y", "place"], `jsonFile.frames[${idx}]`);
+              if (entry.rows !== undefined && entry.rowsFile !== undefined) {
+                throw new Error(`jsonFile.frames[${idx}]: rows cannot be combined with rowsFile`);
+              }
+              let rows: string[];
+              if (entry.rowsFile !== undefined) rows = readRowsFileFrom(entry.rowsFile, jsonDir);
+              else if (entry.rows !== undefined) {
+                if (!Array.isArray(entry.rows)) throw new Error(`jsonFile.frames[${idx}].rows must be an array of strings`);
+                rows = entry.rows as string[];
+              } else rows = [];
               const pixels = composePixelMap({
                 palette: { ...mergedPalette, ...(entry.palette ?? {}) }, rows,
                 x: entry.x ?? args.x ?? 0, y: entry.y ?? args.y ?? 0,
                 stamps: entry.stamps ?? fj.stamps, place: entry.place,
               });
               groups.push({ frame: entry.frame, rows, cols: rowCols(rows), pixels });
-            }
+            });
           } else {
-            const rows = Array.isArray(fj.rows) ? fj.rows as string[] : [];
+            if (fj.rows !== undefined && fj.rowsFile !== undefined) {
+              throw new Error("jsonFile: rows cannot be combined with rowsFile");
+            }
+            let rows: string[];
+            if (fj.rowsFile !== undefined) rows = readRowsFileFrom(fj.rowsFile, jsonDir);
+            else if (fj.rows !== undefined) {
+              if (!Array.isArray(fj.rows)) throw new Error("jsonFile.rows must be an array of strings");
+              rows = fj.rows as string[];
+            } else rows = [];
             const hasRows = rows.length > 0;
             const hasPlace = Array.isArray(fj.place) && fj.place.length > 0;
             if (!hasRows && !hasPlace) return failNeeds();
@@ -252,8 +290,14 @@ ok_result({ drawn = #pts, symmetry = "${args.symmetry}" })
       const { colsLua, groupsLua } = encodeGroups(nonEmpty.map((g) => ({ frame: g.frame, pixels: g.pixels })));
       const layerLua = args.layer ? `"${luaEscape(args.layer)}"` : "nil";
       const first = nonEmpty[0];
+      const doSave = args.save !== false;
+      const strictColors = args.strictColors === true;
       const body = `
 ${luaOpen(file)}
+local __do_save = ${doSave ? "true" : "false"}
+if not __do_save and SAVE_FILE ~= false and not rawget(_G, "__mcp_worker") then
+  error("pixel_map save=false requires live mode or the batch worker (per-call process mode would discard edits)")
+end
 local cols = ${colsLua}
 local groups = ${groupsLua}
 local maxFrame = 1
@@ -285,7 +329,10 @@ if spr.colorMode == ColorMode.INDEXED then
     end
   end
 end
-local written, erased = 0, 0
+if ${strictColors ? "true" : "false"} and __snappedCount > 0 then
+  error("pixel_map strictColors: " .. __snappedCount .. " color(s) are not in the INDEXED palette: " .. table.concat(__snapped, ", "))
+end
+local written, erased, clipped = 0, 0, 0
 local writtenFrames = {}
 app.transaction(function()
   while #spr.frames < maxFrame do spr:newEmptyFrame() end
@@ -293,15 +340,23 @@ app.transaction(function()
     local fi = g.frame or ${defaultFrame}
     local cel = target_cel(spr, ${layerLua}, fi, true)
     local img, commit_img = cel_img(cel)
-    for _, p in ipairs(g.pts) do pset(img, p[1], p[2], cols[p[3]]) end
+    for _, p in ipairs(g.pts) do
+      if p[1] >= 0 and p[2] >= 0 and p[1] < img.width and p[2] < img.height then
+        local c = cols[p[3]]
+        pset(img, p[1], p[2], c)
+        written = written + 1
+        if c.red == 0 and c.green == 0 and c.blue == 0 and c.alpha == 0 then erased = erased + 1 end
+      else
+        clipped = clipped + 1
+      end
+    end
     commit_img()
-    written = written + #g.pts
-    erased = erased + g.erased
     writtenFrames[#writtenFrames + 1] = fi
   end
 end)
-save(spr)
-local out = { drawn = written, erased = erased, matrixRows = ${first.rows.length}, matrixCols = ${first.cols}, spriteWidth = spr.width, spriteHeight = spr.height, spriteFrames = #spr.frames, writtenFrames = writtenFrames }
+if __do_save then save(spr) end
+local out = { drawn = written, erased = erased, matrixRows = ${first.rows.length}, matrixCols = ${first.cols}, spriteWidth = spr.width, spriteHeight = spr.height, spriteFrames = #spr.frames, writtenFrames = writtenFrames, saved = __do_save }
+if clipped > 0 then out.outOfBounds = clipped end
 if ${groups.length > 1} then out.perFrame = #groups end
 if __snappedCount > 0 then
   out.snappedColors = __snapped
@@ -315,10 +370,10 @@ ok_result(out)
   {
     name: "read_pixels",
     description:
-      "Read a rectangle back as a compact palette + char rows (same format pixel_map accepts). Edit rows and send back. " +
-      "Read-only (does not create/normalize cels). Colors beyond 62 single-char keys are reported via omittedColors/warning. " +
-      "IMPORTANT: palette keys (a..Z0..9) are assigned locally by color frequency for THIS response and are NOT stable across reads — " +
-      "match colors by hex value in `palette`, not by key name (see keyNote in result).",
+      "Read a rectangle back as compact palette + char rows (same format pixel_map accepts). " +
+      "Read-only (no cel mutation). Colors beyond " + PALETTE_KEYS.length + " single-char keys are reported via omittedColors/warning. " +
+      "Keys are assigned deterministically by ascending hex value (stable while the color set is unchanged); " +
+      "still match colors by hex in `palette`, not key name (see keyNote).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -350,9 +405,9 @@ local OX, OY = -CX, -CY`;
       return json({
         x: r.value.x, y: r.value.y, width: r.value.w, height: r.value.h,
         ...pm,
-        keyNote: "Keys a..Z0..9 are local to this response (ordered by frequency) and change between reads; map by hex value in palette. '.' = transparent (and 'leave unchanged' if sent back to pixel_map).",
+        keyNote: "Keys are deterministic for a given color set (sorted by hex value) but may shift when colors are added/removed; map by hex value in palette. '.' = transparent (and 'leave unchanged' if sent back to pixel_map).",
         ...(pm.omittedColors > 0
-          ? { warning: `${pm.omittedColors} distinct opaque colors exceed the 62 single-char keys and are shown as '.' (keep unchanged); this pixel_map is LOSSY if moved — use pixel positions or a smaller crop.` }
+          ? { warning: `${pm.omittedColors} distinct opaque colors exceed the ${PALETTE_KEYS.length} single-char keys and are shown as '.' (keep unchanged); this pixel_map is LOSSY if moved — use pixel positions or a smaller crop.` }
           : {}),
       });
     },

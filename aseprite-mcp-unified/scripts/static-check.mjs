@@ -164,7 +164,7 @@ const ALLOWED_GLOBALS = new Set([
   "color_mode_name", "blend_mode_name", "ani_dir_name",
   "parse_color", "palette_index", "pixel_value", "pixel_rgba", "hex_rows",
   "render_layers", "ease", "fxd_gen_filter", "fxd_gen_bake_cable",
-  "__mcp_disk_fp", "__mcp_spr",
+  "__mcp_disk_fp", "__mcp_spr", "__mcp_worker",
 ]);
 
 function stripLuaComments(lua) {

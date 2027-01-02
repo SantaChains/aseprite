@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 import { luaEscape } from "../../src/core/security.js";
 import { hexToRgba, rgbaToHex, normHex, rgbToOklch, oklchToRgb } from "../../src/core/color.js";
-import { gridToPixelMap, composePixelMap } from "../../src/core/pixelmap.js";
+import { gridToPixelMap, composePixelMap, PALETTE_KEYS } from "../../src/core/pixelmap.js";
 import { packBta, parseBta, NO_IMAGE, type BtaSprite } from "../../src/core/bta.js";
 import { parseResult, RESULT_MARKER } from "../../src/core/result.js";
 import { renderRowChunk, stripOutputWidth, MAX_VIEW_PIXELS, PANEL_GAP } from "../../src/core/raster.js";
@@ -124,7 +124,7 @@ describe("property-based fuzzing (fast-check, deterministic seeds)", () => {
     }), { ...PARAMS, numRuns: 500 });
   });
 
-  it("gridToPixelMap + composePixelMap invert within 62-key budget and count omitted colors exactly", () => {
+  it("gridToPixelMap + composePixelMap invert within the single-char key budget and count omitted colors exactly", () => {
     fc.assert(fc.property(
       fc.array(hex6(), { minLength: 1, maxLength: 80 }).map((arr) => [...new Set(arr)]),
       fc.integer({ min: 1, max: 20 }),
@@ -135,7 +135,7 @@ describe("property-based fuzzing (fast-check, deterministic seeds)", () => {
         const grid = makeHexGrid(w, h, colors);
         const distinctOpaque = new Set(grid.flat().filter((x) => !x.endsWith("00"))).size;
         const pm = gridToPixelMap(grid);
-        if (pm.omittedColors !== Math.max(0, distinctOpaque - 62)) return false;
+        if (pm.omittedColors !== Math.max(0, distinctOpaque - PALETTE_KEYS.length)) return false;
         for (const v of Object.values(pm.palette)) if (!/^#[0-9a-f]{8}$/.test(v)) return false;
         const reconstructed = composePixelMap({ palette: pm.palette, rows: pm.rows });
         const map = new Map(reconstructed.map(([x, y, c]) => [`${x},${y}`, c]));

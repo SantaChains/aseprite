@@ -1,15 +1,52 @@
 import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { buildGodotTres, type GodotAnimation, type GodotRect } from "../core/godot.js";
 import { buildLdtkProject, type LdtkTile } from "../core/ldtk.js";
 import { packBta, parseBta, type BtaSprite } from "../core/bta.js";
 import { luaEscape, luaPath, resolveUserPath } from "../core/security.js";
-import { fail, json, text, type ToolDef } from "./registry.js";
+import { fail, json, text, type ToolContext, type ToolDef } from "./registry.js";
 import { luaOpen, luaPathEquals, spritePath } from "./common.js";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const fileArg = z.string().describe("Sprite .aseprite file path");
+
+// Live-mode CLI exports: CLI reads only the disk file, so when the sprite is
+// open in the live editor (with unsaved edits) snapshot it via saveCopyAs
+// (which keeps filename/modified state untouched) to a temp .aseprite and run
+// the CLI on that copy. Returns the file to pass to the CLI plus cleanup().
+async function resolveCliFile(
+  ctx: ToolContext, file: string, opts: { fromDisk?: boolean; label: string },
+): Promise<{ ok: true; file: string; source: "live" | "disk"; cleanup: () => void } | { ok: false; error: string }> {
+  if (opts.fromDisk || ctx.backend.kind !== "live") {
+    return { ok: true, file, source: "disk", cleanup: () => {} };
+  }
+  const snap = join(tmpdir(), `aseprite-mcp-${opts.label}-${randomUUID()}.aseprite`);
+  const body = `
+local target = nil
+for _, s in ipairs(app.sprites) do
+  if ${luaPathEquals('(s.filename or ""):gsub("\\\\", "/")', file)} then target = s break end
+end
+if not target then
+  ok_result({ fallback = true })
+else
+  local ok, err = pcall(function() target:saveCopyAs("${luaPath(snap)}") end)
+  if not ok or not app.fs.isFile("${luaPath(snap)}") then
+    error("Live ${opts.label} snapshot failed: " .. tostring(err or "saveCopyAs produced no file"))
+  end
+  ok_result({ snapshot = true })
+end
+`;
+  const r = await ctx.backend.exec(body, { mutating: false });
+  if (!r.ok) return { ok: false, error: r.error ?? `Live ${opts.label} snapshot failed` };
+  if (!r.data?.snapshot) return { ok: true, file, source: "disk", cleanup: () => {} };
+  return {
+    ok: true, file: snap, source: "live",
+    cleanup: () => { try { unlinkSync(snap); } catch { /* already removed */ } },
+  };
+}
 
 // Export via the Aseprite CLI; format is inferred from the output extension.
 export const exportTools: ToolDef[] = [
@@ -17,8 +54,7 @@ export const exportTools: ToolDef[] = [
     name: "export_image",
     description:
       "Export the sprite to PNG/GIF/etc. Format follows the output extension. Optional integer upscale. " +
-      "In live mode, if this file is open in the editor it exports the CURRENT IN-MEMORY canvas (including unsaved edits); " +
-      "otherwise (or with from_disk=true) it runs Aseprite CLI on the file on disk.",
+      "Live mode exports the open editor's in-memory canvas (including unsaved edits); otherwise (or from_disk=true) runs CLI on the disk file.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -89,7 +125,7 @@ end
         if (!existsSync(output) || statSync(output).size <= 0) {
           return fail(`Export produced no output at ${output}`, ["Check the frame range and layer visibility", "Check the output directory exists"]);
         }
-        return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }) });
+        return json({ exported: output, scale: args.scale ?? 1, ...(ext === "gif" && args.frame === undefined ? {} : { frame }), source: "disk" });
       } catch (err) {
         return fail(`Export failed: ${(err as Error).message}`, ["Check the output directory exists", "For GIF ensure the sprite has frames"]);
       }
@@ -98,7 +134,7 @@ end
   {
     name: "export_spritesheet",
     description: "Export a sprite sheet PNG with optional JSON metadata. type: horizontal/vertical/rows/columns/packed. " +
-      "Reads the ON-DISK file via Aseprite CLI (does NOT include unsaved live-canvas edits).",
+      "In live mode an open sprite is snapshotted from memory (including unsaved edits) unless from_disk=true; otherwise reads the file on disk via CLI.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -106,11 +142,14 @@ end
       type: z.enum(["horizontal", "vertical", "rows", "columns", "packed"]).default("horizontal").describe("Spritesheet layout arrangement: horizontal, vertical, rows, columns, or packed (default 'horizontal')"),
       data: z.string().optional().describe("Optional JSON metadata output path"),
       scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for spritesheet cells (1-64, default 1)"),
+      from_disk: z.boolean().optional().describe("Force reading the on-disk file instead of the live in-memory snapshot"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const output = resolveUserPath(args.output);
-      const cliArgs = ["-b", file, "--sheet", output, "--sheet-type", args.type ?? "horizontal"];
+      const src = await resolveCliFile(ctx, file, { fromDisk: args.from_disk, label: "sheet" });
+      if (!src.ok) return fail(src.error);
+      const cliArgs = ["-b", src.file, "--sheet", output, "--sheet-type", args.type ?? "horizontal"];
       if (args.data) cliArgs.push("--data", resolveUserPath(args.data), "--format", "json-array");
       if ((args.scale ?? 1) !== 1) cliArgs.push("--scale", String(args.scale));
       try {
@@ -121,9 +160,11 @@ end
         if (args.data && !existsSync(resolveUserPath(args.data))) {
           return fail(`Spritesheet metadata was not written: ${args.data}`);
         }
-        return json({ sheet: output, type: args.type ?? "horizontal", data: args.data ?? null, source: "disk" });
+        return json({ sheet: output, type: args.type ?? "horizontal", data: args.data ?? null, source: src.source });
       } catch (err) {
         return fail(`Spritesheet export failed: ${(err as Error).message}`);
+      } finally {
+        src.cleanup();
       }
     },
   },
@@ -194,7 +235,7 @@ ok_result({ exported = "${outLua}", width = img.width, height = img.height })
     description:
       "Export an animation tag's frames. mode 'frames' writes frame-numbered PNGs (name1.png, name2.png, ...) " +
       "from a path template ending in .png; mode 'sheet' writes one horizontal strip PNG. " +
-      "Tag range is looked up on the active sprite, but rendering runs via Aseprite CLI on the ON-DISK file (unsaved live edits are not included).",
+      "In live mode an open sprite is snapshotted from memory (including unsaved edits) unless from_disk=true; otherwise CLI reads the disk file.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     schema: {
       file: fileArg,
@@ -202,10 +243,14 @@ ok_result({ exported = "${outLua}", width = img.width, height = img.height })
       output: z.string().describe("Output path template (.png); sheet mode writes exactly this path, frames mode appends 1-based sequence numbers over the tag range (a single-frame tag writes the bare path)"),
       mode: z.enum(["frames", "sheet"]).default("frames").describe("'frames' writes one numbered PNG per tag frame (base1.png..baseN.png), 'sheet' writes a single combined sprite sheet PNG (default 'frames')"),
       scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor (1-64, default 1)"),
+      from_disk: z.boolean().optional().describe("Force reading the on-disk file instead of the live in-memory snapshot"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
       const output = resolveUserPath(args.output);
+      if (args.mode !== "sheet" && !/\.png$/i.test(output)) {
+        return fail("mode=frames requires a .png output path (sequence numbers are appended before the extension)");
+      }
       const probe = `
 ${luaOpen(file)}
 for _, t in ipairs(spr.tags) do
@@ -219,9 +264,11 @@ error("Tag not found: ${luaEscape(args.tag)}")
       const r = await ctx.backend.exec(probe);
       if (!r.ok) return fail(r.error ?? "tag lookup failed");
       const { from, to } = r.data as { from: number; to: number };
+      const src = await resolveCliFile(ctx, file, { fromDisk: args.from_disk, label: "tag" });
+      if (!src.ok) return fail(src.error);
       // Tool arguments and reports use 1-based frame numbers (Lua frameNumber);
       // the CLI's --frame-range is 0-based in this build.
-      const cliArgs = ["-b", file, "--frame-range", `${from - 1},${to - 1}`];
+      const cliArgs = ["-b", src.file, "--frame-range", `${from - 1},${to - 1}`];
       const frameCount = to - from + 1;
       if (args.mode === "sheet") {
         cliArgs.push("--sheet", output, "--sheet-type", "horizontal");
@@ -229,7 +276,6 @@ error("Tag not found: ${luaEscape(args.tag)}")
         // Per-frame --save-as appends a 1-based sequence number over the
         // exported range before the extension (file.cpp outputFrame + {frame1});
         // a single-frame range writes the bare path with no number. Pin .png.
-        if (!/\.png$/i.test(output)) return fail("mode=frames requires a .png output path (sequence numbers are appended before the extension)");
         // --scale must precede --save-as: the CLI executes --save-as immediately
         // inside the option loop (saveFile), so a later --scale never applies
         // (same ordering bug class as B54 on export_image).
@@ -244,7 +290,7 @@ error("Tag not found: ${luaEscape(args.tag)}")
           }
           return json({
             tag: args.tag, from, to, mode: args.mode,
-            output, source: "disk",
+            output, source: src.source,
           });
         }
         const firstOut = frameCount === 1 ? output : output.replace(/\.png$/i, "1.png");
@@ -254,10 +300,12 @@ error("Tag not found: ${luaEscape(args.tag)}")
         }
         return json({
           tag: args.tag, from, to, mode: args.mode, frames: frameCount,
-          output: firstOut, source: "disk",
+          output: firstOut, source: src.source,
         });
       } catch (err) {
         return fail(`Tag export failed: ${(err as Error).message}`);
+      } finally {
+        src.cleanup();
       }
     },
   },
@@ -427,7 +475,8 @@ ok_result(out)
     domain: "advanced_export",
     description:
       "Export as a Godot 4 SpriteFrames resource (.tres) plus a horizontal spritesheet PNG beside it, ready to " +
-      "drop into a Godot project root. Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
+      "drop into a Godot project root. In live mode an open sprite is snapshotted from memory (including unsaved edits) unless from_disk=true; otherwise CLI reads the disk file. " +
+      "Tags become SpriteFrames animations; untagged frames become a 'default' animation. " +
       "Variable frame timing is preserved via per-frame duration multipliers (speed = fps of the shortest frame). " +
       "Uses a horizontal sheet (not packed) so frame order stays deterministic; the PNG path in .tres is res://<basename>.",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -435,6 +484,7 @@ ok_result(out)
       file: fileArg,
       output: z.string().describe("Output .tres path (the sheet PNG is written next to it with the same basename)"),
       scale: z.number().int().min(1).max(64).default(1).describe("Integer nearest-neighbor upscale factor for the Godot SpriteFrames sheet PNG (1-64, default 1)"),
+      from_disk: z.boolean().optional().describe("Force reading the on-disk file instead of the live in-memory snapshot"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
@@ -454,75 +504,82 @@ ok_result({ frames = #spr.frames, tags = tags })
       const p = await ctx.backend.exec(probe);
       if (!p.ok) return fail(p.error ?? "frame/tag probe failed");
       const d = p.data as { frames: number; tags: { name: string; from: number; to: number }[] };
+      const src = await resolveCliFile(ctx, file, { fromDisk: args.from_disk, label: "godot" });
+      if (!src.ok) return fail(src.error);
 
-      const sheetPath = output.replace(/\.tres$/i, "") + ".png";
-      const dataTmp = output + ".frames.json";
-      // Horizontal sheet (not packed): packed packing reorders/merges duplicate
-      // frames, breaking the 1:1 source-frame -> rect index mapping below.
-      const cliArgs = ["-b", file, "--sheet", sheetPath, "--sheet-type", "horizontal", "--data", dataTmp, "--format", "json-array"];
-      if (scale !== 1) cliArgs.push("--scale", String(scale));
       try {
-        await ctx.backend.cli(cliArgs);
-      } catch (err) {
-        return fail(`Spritesheet export failed: ${(err as Error).message}`);
-      }
-      if (!existsSync(sheetPath)) {
-        try { unlinkSync(dataTmp); } catch { /* ignore */ }
-        return fail(`Spritesheet PNG was not written at ${sheetPath}`);
-      }
-
-      let rects: GodotRect[];
-      let durations: number[];
-      try {
-        const data = JSON.parse(readFileSync(dataTmp, "utf8"));
-        unlinkSync(dataTmp);
-        const frames = data.frames as { frame: { x: number; y: number; w: number; h: number }; duration: number }[];
-        if (!Array.isArray(frames) || frames.length !== d.frames) {
-          return fail(`Sheet data frame count ${frames?.length} != sprite frame count ${d.frames}`);
+        const sheetPath = output.replace(/\.tres$/i, "") + ".png";
+        const dataTmp = output + ".frames.json";
+        // Horizontal sheet (not packed): packed packing reorders/merges duplicate
+        // frames, breaking the 1:1 source-frame -> rect index mapping below.
+        const cliArgs = ["-b", src.file, "--sheet", sheetPath, "--sheet-type", "horizontal", "--data", dataTmp, "--format", "json-array"];
+        if (scale !== 1) cliArgs.push("--scale", String(scale));
+        try {
+          await ctx.backend.cli(cliArgs);
+        } catch (err) {
+          return fail(`Spritesheet export failed: ${(err as Error).message}`);
         }
-        rects = frames.map((f) => ({ x: f.frame.x, y: f.frame.y, w: f.frame.w, h: f.frame.h }));
-        durations = frames.map((f) => Math.max(1, Math.round(f.duration)));
-      } catch (err) {
-        try { unlinkSync(dataTmp); } catch { /* already gone */ }
-        return fail(`Failed to read sheet frame data: ${(err as Error).message}`);
-      }
-
-      const covered = new Set<number>();
-      const anims: GodotAnimation[] = [];
-      for (const t of d.tags) {
-        const idxs: number[] = [];
-        const durs: number[] = [];
-        for (let n = t.from; n <= t.to; n++) {
-          idxs.push(n - 1);
-          durs.push(durations[n - 1]);
-          covered.add(n);
+        if (!existsSync(sheetPath)) {
+          try { unlinkSync(dataTmp); } catch { /* ignore */ }
+          return fail(`Spritesheet PNG was not written at ${sheetPath}`);
         }
-        anims.push({ name: t.name, frameIndices: idxs, durationMs: durs, loop: true });
-      }
-      const rest: number[] = [];
-      for (let n = 1; n <= d.frames; n++) if (!covered.has(n)) rest.push(n);
-      if (rest.length > 0) {
-        anims.push({ name: "default", frameIndices: rest.map((n) => n - 1), durationMs: rest.map((n) => durations[n - 1]), loop: true });
-      }
 
-      const sheetBasename = sheetPath.split(/[\\/]/).pop()!;
-      let tres: string;
-      try {
-        tres = buildGodotTres(sheetBasename, rects, anims);
-      } catch (err) {
-        return fail((err as Error).message);
+        let rects: GodotRect[];
+        let durations: number[];
+        try {
+          const data = JSON.parse(readFileSync(dataTmp, "utf8"));
+          unlinkSync(dataTmp);
+          const frames = data.frames as { frame: { x: number; y: number; w: number; h: number }; duration: number }[];
+          if (!Array.isArray(frames) || frames.length !== d.frames) {
+            return fail(`Sheet data frame count ${frames?.length} != sprite frame count ${d.frames}`);
+          }
+          rects = frames.map((f) => ({ x: f.frame.x, y: f.frame.y, w: f.frame.w, h: f.frame.h }));
+          durations = frames.map((f) => Math.max(1, Math.round(f.duration)));
+        } catch (err) {
+          try { unlinkSync(dataTmp); } catch { /* already gone */ }
+          return fail(`Failed to read sheet frame data: ${(err as Error).message}`);
+        }
+
+        const covered = new Set<number>();
+        const anims: GodotAnimation[] = [];
+        for (const t of d.tags) {
+          const idxs: number[] = [];
+          const durs: number[] = [];
+          for (let n = t.from; n <= t.to; n++) {
+            idxs.push(n - 1);
+            durs.push(durations[n - 1]);
+            covered.add(n);
+          }
+          anims.push({ name: t.name, frameIndices: idxs, durationMs: durs, loop: true });
+        }
+        const rest: number[] = [];
+        for (let n = 1; n <= d.frames; n++) if (!covered.has(n)) rest.push(n);
+        if (rest.length > 0) {
+          anims.push({ name: "default", frameIndices: rest.map((n) => n - 1), durationMs: rest.map((n) => durations[n - 1]), loop: true });
+        }
+
+        const sheetBasename = sheetPath.split(/[\\/]/).pop()!;
+        let tres: string;
+        try {
+          tres = buildGodotTres(sheetBasename, rects, anims);
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+        writeFileSync(output, tres);
+        return json({
+          tres: output,
+          sheet: sheetPath,
+          scale,
+          source: src.source,
+          animations: anims.map((a) => ({
+            name: a.name,
+            frames: a.frameIndices.length,
+            fps: +(1000 / Math.min(...a.durationMs)).toFixed(3),
+          })),
+        });
+      } finally {
+        src.cleanup();
       }
-      writeFileSync(output, tres);
-      return json({
-        tres: output,
-        sheet: sheetPath,
-        scale,
-        animations: anims.map((a) => ({
-          name: a.name,
-          frames: a.frameIndices.length,
-          fps: +(1000 / Math.min(...a.durationMs)).toFixed(3),
-        })),
-      });
     },
   },
   {

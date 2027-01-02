@@ -11,6 +11,13 @@ export type Place = [string, number, number, ("h" | "v" | "hv")?];
 
 export const MAX_PIXELS = 65536;
 const SKIP_CHARS = new Set([".", " "]);
+// Single-char key pool emitted by read_pixels: 62 alphanumerics + 29 safe
+// punctuation chars (".", space, '"' and "\\" excluded so rows stay JSON/Lua
+// friendly). pixel_map itself accepts any single Unicode code point as a key;
+// this pool only bounds lossless read_pixels round-trips (91 colors, was 62).
+export const PALETTE_KEYS =
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" +
+  "!#$%&'()*+,-/:;<=>?@[]^_`{|}~";
 
 export interface PixelMapInput {
   palette?: Palette;
@@ -89,19 +96,21 @@ export function composePixelMap(input: PixelMapInput): Pixel[] {
 
 // Readback: a grid of bare rrggbbaa hex strings (no '#' prefix, as hex_rows emits)
 // -> compact palette + char rows (inverse of draw).
-// Reuses frequent colors as single-char keys; '.' for fully transparent.
-// `omittedColors` reports distinct opaque colors beyond the 62 single-char keys:
+// Assigns keys deterministically by ascending hex value (independent of pixel
+// frequency/layout) so repeated reads of the same color set keep identical
+// keys. '.' for fully transparent.
+// `omittedColors` reports distinct opaque colors beyond the PALETTE_KEYS pool:
 // callers MUST surface a lossy warning when it is > 0 ('.' means keep-in-place
 // in pixel_map, so replaying a lossy map with offsets silently drops those colors).
 export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: string[]; omittedColors: number } {
-  const freq = new Map<string, number>();
-  for (const row of grid) for (const h of row) if (!h.endsWith("00")) freq.set(h, (freq.get(h) ?? 0) + 1);
-  const keys = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  const distinct = new Set<string>();
+  for (const row of grid) for (const h of row) if (!h.endsWith("00")) distinct.add(h);
+  const colors = [...distinct].sort();
   const palette: Palette = {};
   const colorToKey = new Map<string, string>();
-  [...freq.entries()].sort((a, b) => b[1] - a[1]).forEach(([color], i) => {
-    if (i < keys.length) {
-      const k = keys.charAt(i);
+  colors.forEach((color, i) => {
+    if (i < PALETTE_KEYS.length) {
+      const k = PALETTE_KEYS.charAt(i);
       palette[k] = "#" + color;
       colorToKey.set(color, k);
     }
@@ -109,5 +118,5 @@ export function gridToPixelMap(grid: string[][]): { palette: Palette; rows: stri
   const rows = grid.map((row) =>
     row.map((h) => (h.endsWith("00") ? "." : colorToKey.get(h) ?? ".")).join("")
   );
-  return { palette, rows, omittedColors: Math.max(0, freq.size - colorToKey.size) };
+  return { palette, rows, omittedColors: Math.max(0, colors.length - colorToKey.size) };
 }

@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { z } from "zod";
 import { luaColor, luaPath } from "../core/security.js";
-import { bodyResult, type ToolDef } from "./registry.js";
+import { bodyResult, fail, type ToolDef } from "./registry.js";
 import { luaOpen, luaPathEquals, MODE_MAP, spritePath } from "./common.js";
 
 const fileArg = z.string().describe("Sprite .aseprite file path (relative to cwd or absolute)");
@@ -8,8 +9,8 @@ const fileArg = z.string().describe("Sprite .aseprite file path (relative to cwd
 export const canvasTools: ToolDef[] = [
   {
     name: "create_sprite",
-    description: "Create a new .aseprite sprite with one layer. Optionally fill the background. " +
-      "WARNING: silently overwrites an existing file at that path — batch rebuild pipelines rely on this; check before pointing it at source files.",
+    description: "Create a .aseprite sprite with one layer; optionally fill the background. " +
+      "Fails if `file` exists unless overwrite=true (prevents destroying source art).",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     schema: {
       file: z.string().describe("Output .aseprite path"),
@@ -17,9 +18,13 @@ export const canvasTools: ToolDef[] = [
       height: z.number().int().min(1).max(4096).default(32).describe("Canvas height in pixels (1-4096, default 32)"),
       colorMode: z.enum(["rgb", "grayscale", "indexed"]).default("rgb").describe("Initial sprite color mode: 'rgb', 'grayscale', or 'indexed' (default 'rgb')"),
       background: z.string().optional().describe("Optional hex color to fill the canvas"),
+      overwrite: z.boolean().optional().describe("Allow replacing an existing file (default false: fail if it exists)"),
     },
     handler: async (args, ctx) => {
       const file = spritePath(args.file);
+      if (existsSync(file) && !args.overwrite) {
+        return fail(`File already exists: ${file}`, ["Pass overwrite: true to replace it", "Choose a different output path"]);
+      }
       const mode = MODE_MAP[args.colorMode ?? "rgb"];
       const bg = args.background ? `do local c=${luaColor(args.background)} local img=spr.layers[1]:cel(1).image for y=0,spr.height-1 do for x=0,spr.width-1 do img:putPixel(x,y,c) end end end` : "";
       const body = `
